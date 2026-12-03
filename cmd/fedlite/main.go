@@ -18,7 +18,7 @@
 
 package main
 
-import "github.com/rock-lab/fedlight/internal/tui"
+import "github.com/rock-lab/fedlite/internal/tui"
 
 func main() {
 	tui.RunCLI(tui.CLIOptions{
