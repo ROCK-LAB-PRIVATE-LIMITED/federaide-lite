@@ -2,66 +2,100 @@ name: Release & Publish
 
 on:
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: 'Release tag (e.g. v1.0.0)'
-        required: true
-        default: 'v1.0.0'
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths:
+      - VERSION
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read release version
+        id: version
+        run: |
+          tag=$(<VERSION)
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$tag" =~ ^v$number\.$number\.$number$ ]]; then
+            echo "VERSION must contain a release tag such as v1.0.7." >&2
+            exit 1
+          fi
+
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "Tag $tag already exists. Skipping release."
+            exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
+        if: steps.version.outputs.publish == 'true'
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27'
-          check-latest: true
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
 
       - name: Tidy Go modules
+        if: steps.version.outputs.publish == 'true'
         run: go mod tidy
 
       - name: Build all targets
-        run: |
-          chmod +x build.sh
-          ./build.sh all
+        if: steps.version.outputs.publish == 'true'
+        run: bash build.sh all
 
-      - name: Generate Checksums
+      - name: Package and checksum versioned release assets
+        if: steps.version.outputs.publish == 'true'
+        working-directory: build
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          cd build
-          sha256sum * > checksums.txt
-          cat checksums.txt
-
-      - name: Determine Tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "RELEASE_TAG=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
-          else
-            echo "RELEASE_TAG=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-          fi
+          mkdir -p release
+          assets=()
+          for binary in fedlite fedlite.exe fedlite-darwin-amd64 fedlite-darwin-arm64 \
+            fedlite-android-arm64 fedlite-iphone; do
+            case "$binary" in
+              *.exe) asset="${binary%.exe}-$RELEASE_TAG.exe" ;;
+              *) asset="$binary-$RELEASE_TAG" ;;
+            esac
+            cp "$binary" "release/$asset"
+            assets+=("$asset")
+          done
+          cd release
+          sha256sum "${assets[@]}" > checksums.txt
+          sha256sum --check checksums.txt
 
       - name: Publish GitHub Release
+        if: steps.version.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.RELEASE_TAG }}
-          name: FED-LITE ${{ steps.tag.outputs.RELEASE_TAG }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: FED-LITE ${{ steps.version.outputs.tag }}
           draft: false
           prerelease: false
+          fail_on_unmatched_files: true
           files: |
-            build/fedlite
-            build/fedlite.exe
-            build/fedlite-android-arm64
-            build/fedlite-iphone
-            build/checksums.txt
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            build/release/fedlite-${{ steps.version.outputs.tag }}
+            build/release/fedlite-${{ steps.version.outputs.tag }}.exe
+            build/release/fedlite-darwin-amd64-${{ steps.version.outputs.tag }}
+            build/release/fedlite-darwin-arm64-${{ steps.version.outputs.tag }}
+            build/release/fedlite-android-arm64-${{ steps.version.outputs.tag }}
+            build/release/fedlite-iphone-${{ steps.version.outputs.tag }}
+            build/release/checksums.txt
