@@ -37,8 +37,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
 )
 
 type fontFaceSpec struct {

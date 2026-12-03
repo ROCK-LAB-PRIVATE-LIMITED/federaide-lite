@@ -27,17 +27,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/compress"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/llm"
-	"github.com/rock-lab/fedlight/internal/mcp"
-	"github.com/rock-lab/fedlight/internal/memory"
-	"github.com/rock-lab/fedlight/internal/mesh"
-	"github.com/rock-lab/fedlight/internal/session"
-	"github.com/rock-lab/fedlight/internal/store"
-	"github.com/rock-lab/fedlight/internal/tools"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/compress"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/mcp"
+	"github.com/rock-lab/fedlite/internal/memory"
+	"github.com/rock-lab/fedlite/internal/mesh"
+	"github.com/rock-lab/fedlite/internal/session"
+	"github.com/rock-lab/fedlite/internal/store"
+	"github.com/rock-lab/fedlite/internal/tools"
 )
 
 type OperatingMode string

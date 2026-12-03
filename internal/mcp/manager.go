@@ -33,8 +33,8 @@ import (
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/llm"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/llm"
 )
 
 type ServerConfig struct {

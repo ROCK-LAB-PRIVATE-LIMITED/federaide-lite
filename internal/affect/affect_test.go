@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/rock-lab/fedlight/internal/config"
+	"github.com/rock-lab/fedlite/internal/config"
 )
 
 func TestStreamFilterPartialAndComplete(t *testing.T) {

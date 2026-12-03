@@ -1,6 +1,6 @@
 FEDERaiDE-LITE Architecture & iPhone/iSH Rules
 
-This repository builds both the desktop CLI (`./cmd/fedlight`) and the iPhone/iSH binary (`./cmd/iphone` -> `./fedlite-iphone`). Never break `./cmd/iphone` or regress iSH compatibility when modifying shared packages.
+This repository builds both the desktop CLI (`./cmd/fedlite`) and the iPhone/iSH binary (`./cmd/iphone` -> `./fedlite-iphone`). Never break `./cmd/iphone` or regress iSH compatibility when modifying shared packages.
 
 ## 1. Build & Runtime Target (`buildiphone.sh`)
 - Build command:
@@ -35,18 +35,18 @@ This repository builds both the desktop CLI (`./cmd/fedlight`) and the iPhone/iS
 
 ## 4. PDF & Document Pipeline (`internal/tools/`)
 - **PDF -> PNG (`pdf.go`, `tools.SetLowMemoryPDF(true)`)**:
-  - iPhone mode renders via `--render-pdf` subprocess at `72 DPI`, `MaxPixels: 1_200_000`, `png.BestSpeed`, cached by SHA-256 + `count.txt` in `~/.fedlight/pdf_pages/`.
+  - iPhone mode renders via `--render-pdf` subprocess at `72 DPI`, `MaxPixels: 1_200_000`, `png.BestSpeed`, cached by SHA-256 + `count.txt` in `~/.fedlite/pdf_pages/`.
   - Desktop runs in-process at `150 DPI`, `MaxPixels: 40_000_000`.
 - **Markdown -> PDF (`mkpdf.go`, `pdffont.go`, `pdfmath.go`)**:
   - Pure Go stdlib only (no external PDF/font/Brotli/CSS dependencies).
   - Stream PDF objects directly to a `.tmp` file via `bufio.Writer`; never assemble the whole uncompressed PDF in RAM.
   - In `lowMem` mode: run via `--make-pdf` subprocess, downscale images to max `1200px` / `1_200_000` pixels (desktop: `2400px` / `4_000_000`), use `zlib.BestSpeed` (desktop: `zlib.DefaultCompression`), and `runtime.GC()` + `runtime.Gosched()` after each image/font.
-  - Custom fonts (`pdfstyle.css` `@page`, `@font-face`, `@import`, `font-family`): check local/workspace/OS `.ttf`/`.woff` first, then Google Fonts CSS2 API (using `User-Agent: Go-http-client/1.1` to receive `.ttf` URLs, preferring the `latin` / `U+0000-00FF` subset, decoding WOFF1 via `compress/zlib`, capped at `6 MiB`, cached in `~/.fedlight/fonts/`). Built-in Type1 fonts must use exact Adobe AFM width tables and coalesce same-style `Tj` runs.
+  - Custom fonts (`pdfstyle.css` `@page`, `@font-face`, `@import`, `font-family`): check local/workspace/OS `.ttf`/`.woff` first, then Google Fonts CSS2 API (using `User-Agent: Go-http-client/1.1` to receive `.ttf` URLs, preferring the `latin` / `U+0000-00FF` subset, decoding WOFF1 via `compress/zlib`, capped at `6 MiB`, cached in `~/.fedlite/fonts/`). Built-in Type1 fonts must use exact Adobe AFM width tables and coalesce same-style `Tj` runs.
   - Math (`pdfmath.go`): 2D TeX-style `mathBox` layout using built-in `/Symbol` (`/F13`), Type1 `Times`, and vector PDF paths (with recursion depth cap `> 24`).
 
 ## 5. Keystore, Embeddings & Auth Defaults on iPhone
 Configured in `cmd/iphone/main.go`:
-- `config.SetDisableOSKeychain(true)` + `config.SetLightKDF(true)`: Use encrypted file keystore (`~/.fedlight/keystore.enc.json`) with light Argon2id (`8 MiB, 2 iter, 1 thread`) instead of `64 MiB, 3 iter, 4 threads`.
+- `config.SetDisableOSKeychain(true)` + `config.SetLightKDF(true)`: Use encrypted file keystore (`~/.fedlite/keystore.enc.json`) with light Argon2id (`8 MiB, 2 iter, 1 thread`) instead of `64 MiB, 3 iter, 4 threads`.
 - `config.SetDefaultEmbeddingProvider("disabled")` + `memory.SetLocalEmbeddingsDisabled(true)`: Local Cybertron/ONNX embeddings are disabled on iPhone; only online embeddings (`gemini` / `openai`) may be enabled via `/settings`.
 - `llm.SetPreferDeviceOAuth(true)`: Default ChatGPT OAuth to headless/Safari device-code flow instead of `localhost:1455` callback.
 
@@ -63,7 +63,7 @@ To write it straight to your repo root:
 cat <<'EOF' > AGENTS.md
 # AGENTS.md — FEDERaiDE-LITE Architecture & iPhone/iSH Rules
 
-This repository builds both the desktop CLI (`./cmd/fedlight`) and the iPhone/iSH binary (`./cmd/iphone` -> `./fedlite-iphone`). Never break `./cmd/iphone` or regress iSH compatibility when modifying shared packages.
+This repository builds both the desktop CLI (`./cmd/fedlite`) and the iPhone/iSH binary (`./cmd/iphone` -> `./fedlite-iphone`). Never break `./cmd/iphone` or regress iSH compatibility when modifying shared packages.
 
 ## 1. Build & Runtime Target (`buildiphone.sh`)
 - Build command:
@@ -98,18 +98,18 @@ This repository builds both the desktop CLI (`./cmd/fedlight`) and the iPhone/iS
 
 ## 4. PDF & Document Pipeline (`internal/tools/`)
 - **PDF -> PNG (`pdf.go`, `tools.SetLowMemoryPDF(true)`)**:
-  - iPhone mode renders via `--render-pdf` subprocess at `72 DPI`, `MaxPixels: 1_200_000`, `png.BestSpeed`, cached by SHA-256 + `count.txt` in `~/.fedlight/pdf_pages/`.
+  - iPhone mode renders via `--render-pdf` subprocess at `72 DPI`, `MaxPixels: 1_200_000`, `png.BestSpeed`, cached by SHA-256 + `count.txt` in `~/.fedlite/pdf_pages/`.
   - Desktop runs in-process at `150 DPI`, `MaxPixels: 40_000_000`.
 - **Markdown -> PDF (`mkpdf.go`, `pdffont.go`, `pdfmath.go`)**:
   - Pure Go stdlib only (no external PDF/font/Brotli/CSS dependencies).
   - Stream PDF objects directly to a `.tmp` file via `bufio.Writer`; never assemble the whole uncompressed PDF in RAM.
   - In `lowMem` mode: run via `--make-pdf` subprocess, downscale images to max `1200px` / `1_200_000` pixels (desktop: `2400px` / `4_000_000`), use `zlib.BestSpeed` (desktop: `zlib.DefaultCompression`), and `runtime.GC()` + `runtime.Gosched()` after each image/font.
-  - Custom fonts (`pdfstyle.css` `@page`, `@font-face`, `@import`, `font-family`): check local/workspace/OS `.ttf`/`.woff` first, then Google Fonts CSS2 API (using `User-Agent: Go-http-client/1.1` to receive `.ttf` URLs, preferring the `latin` / `U+0000-00FF` subset, decoding WOFF1 via `compress/zlib`, capped at `6 MiB`, cached in `~/.fedlight/fonts/`). Built-in Type1 fonts must use exact Adobe AFM width tables and coalesce same-style `Tj` runs.
+  - Custom fonts (`pdfstyle.css` `@page`, `@font-face`, `@import`, `font-family`): check local/workspace/OS `.ttf`/`.woff` first, then Google Fonts CSS2 API (using `User-Agent: Go-http-client/1.1` to receive `.ttf` URLs, preferring the `latin` / `U+0000-00FF` subset, decoding WOFF1 via `compress/zlib`, capped at `6 MiB`, cached in `~/.fedlite/fonts/`). Built-in Type1 fonts must use exact Adobe AFM width tables and coalesce same-style `Tj` runs.
   - Math (`pdfmath.go`): 2D TeX-style `mathBox` layout using built-in `/Symbol` (`/F13`), Type1 `Times`, and vector PDF paths (with recursion depth cap `> 24`).
 
 ## 5. Keystore, Embeddings & Auth Defaults on iPhone
 Configured in `cmd/iphone/main.go`:
-- `config.SetDisableOSKeychain(true)` + `config.SetLightKDF(true)`: Use encrypted file keystore (`~/.fedlight/keystore.enc.json`) with light Argon2id (`8 MiB, 2 iter, 1 thread`) instead of `64 MiB, 3 iter, 4 threads`.
+- `config.SetDisableOSKeychain(true)` + `config.SetLightKDF(true)`: Use encrypted file keystore (`~/.fedlite/keystore.enc.json`) with light Argon2id (`8 MiB, 2 iter, 1 thread`) instead of `64 MiB, 3 iter, 4 threads`.
 - `config.SetDefaultEmbeddingProvider("disabled")` + `memory.SetLocalEmbeddingsDisabled(true)`: Local Cybertron/ONNX embeddings are disabled on iPhone; only online embeddings (`gemini` / `openai`) may be enabled via `/settings`.
 - `llm.SetPreferDeviceOAuth(true)`: Default ChatGPT OAuth to headless/Safari device-code flow instead of `localhost:1455` callback.
 

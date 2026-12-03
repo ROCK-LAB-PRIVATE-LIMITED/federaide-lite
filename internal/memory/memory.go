@@ -41,10 +41,10 @@ import (
 	"github.com/nlpodyssey/cybertron/pkg/tasks/textencoding"
 	"github.com/rs/zerolog"
 
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/llm"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/llm"
 	_ "modernc.org/sqlite"
 )
 
@@ -430,11 +430,6 @@ func NewEngine(dbPath string, ks *config.Keystore) (*Engine, error) {
 func (e *Engine) Reconnect(dbPath string) error {
 	e.dbMu.Lock()
 	defer e.dbMu.Unlock()
-	if e.conn != nil {
-		_, _ = e.conn.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
-		_ = e.conn.Close()
-		e.conn = nil
-	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return err
 	}
@@ -489,6 +484,10 @@ func (e *Engine) Reconnect(dbPath string) error {
 	}
 	if !cols["salience"] {
 		_, _ = conn.Exec(`ALTER TABLE embeddings ADD COLUMN salience REAL DEFAULT 0.0;`)
+	}
+	if e.conn != nil {
+		_, _ = e.conn.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
+		_ = e.conn.Close()
 	}
 	e.conn = conn
 	e.dbPath = dbPath

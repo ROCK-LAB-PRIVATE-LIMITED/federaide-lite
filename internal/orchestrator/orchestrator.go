@@ -32,19 +32,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/compress"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/llm"
-	"github.com/rock-lab/fedlight/internal/mcp"
-	"github.com/rock-lab/fedlight/internal/memory"
-	"github.com/rock-lab/fedlight/internal/mesh"
-	"github.com/rock-lab/fedlight/internal/react"
-	"github.com/rock-lab/fedlight/internal/session"
-	"github.com/rock-lab/fedlight/internal/store"
-	"github.com/rock-lab/fedlight/internal/teamgit"
-	"github.com/rock-lab/fedlight/internal/tools"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/compress"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/mcp"
+	"github.com/rock-lab/fedlite/internal/memory"
+	"github.com/rock-lab/fedlite/internal/mesh"
+	"github.com/rock-lab/fedlite/internal/react"
+	"github.com/rock-lab/fedlite/internal/session"
+	"github.com/rock-lab/fedlite/internal/store"
+	"github.com/rock-lab/fedlite/internal/teamgit"
+	"github.com/rock-lab/fedlite/internal/tools"
 )
 
 type Orchestrator struct {
@@ -907,18 +907,21 @@ func (o *Orchestrator) sessionGitCommitTimes() map[string]int64 {
 func sessionFileTime(fp string, gitTimes map[string]int64) int64 {
 	clean := filepath.Clean(fp)
 	if ts, ok := gitTimes[clean]; ok && ts > 0 {
-		return ts
+		return ts * 1_000_000
 	}
 	base := strings.TrimSuffix(filepath.Base(fp), ".json")
 	for _, p := range strings.Split(base, "_") {
 		if len(p) >= 9 {
 			if ts, err := strconv.ParseInt(p, 10, 64); err == nil {
+				if len(p) < 15 {
+					return ts * 1_000_000
+				}
 				return ts
 			}
 		}
 	}
 	if info, err := os.Stat(fp); err == nil {
-		return info.ModTime().Unix()
+		return info.ModTime().UnixMicro()
 	}
 	return 0
 }
@@ -1136,15 +1139,16 @@ func (o *Orchestrator) CheckMeshInbox() {
 func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 	o.Abort()
 	absDir := config.ExpandPath(teamDir)
-	o.Paths.SetTeamDir(absDir)
-	o.Keystore.InvalidateSecretsCache()
-
-	if o.Memory != nil {
-		_ = o.Memory.Reconnect(filepath.Join(o.Paths.TeamDir(), "episodic_memory.db"))
-	}
-	if err := o.DB.Reconnect(o.Paths.DBPath()); err != nil {
+	if err := o.DB.Reconnect(config.TeamDBPath(absDir), func() error {
+		if o.Memory == nil {
+			return nil
+		}
+		return o.Memory.Reconnect(filepath.Join(absDir, "episodic_memory.db"))
+	}); err != nil {
 		return err
 	}
+	o.Paths.SetTeamDir(absDir)
+	o.Keystore.InvalidateSecretsCache()
 	teamgit.InitTeamGitRepo(o.Paths, o.Keystore, o.DB, o.alertFn())
 
 	gs := config.LoadGlobalSettings()

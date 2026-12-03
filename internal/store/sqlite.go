@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/llm"
+	"github.com/rock-lab/fedlite/internal/llm"
 	_ "modernc.org/sqlite"
 )
 
@@ -134,71 +134,28 @@ func (d *DB) FlushWAL() error {
 	return err
 }
 
-func (d *DB) Reconnect(newPath string) error {
+// Reconnect initializes the new database before running prepare and replacing
+// the current connection. A failure in either step leaves the current DB usable.
+func (d *DB) Reconnect(newPath string, prepare func() error) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.conn != nil {
-		_, _ = d.conn.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
-		_ = d.conn.Close()
-		d.conn = nil
-	}
-	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
-		return err
-	}
-	conn, err := sql.Open("sqlite", newPath)
+
+	next, err := Open(newPath)
 	if err != nil {
 		return err
 	}
-	conn.SetMaxOpenConns(1)
-	if err := conn.Ping(); err != nil {
-		_ = conn.Close()
-		return err
-	}
-	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA busy_timeout=60000;",
-	} {
-		if _, err := conn.Exec(pragma); err != nil {
-			_ = conn.Close()
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			_ = next.Close()
 			return err
 		}
 	}
-	d.conn = conn
-	d.path = newPath
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS checkpoints (
-			thread_id TEXT NOT NULL,
-			checkpoint_id TEXT NOT NULL,
-			step INTEGER NOT NULL DEFAULT 0,
-			messages_json TEXT NOT NULL,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (thread_id, checkpoint_id)
-		);`,
-		`CREATE TABLE IF NOT EXISTS writes (
-			thread_id TEXT NOT NULL,
-			checkpoint_id TEXT NOT NULL,
-			task_id TEXT NOT NULL,
-			idx INTEGER NOT NULL,
-			channel TEXT NOT NULL,
-			value TEXT NOT NULL,
-			PRIMARY KEY (thread_id, checkpoint_id, task_id, idx)
-		);`,
-		`CREATE TABLE IF NOT EXISTS global_tool_results (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			session_id TEXT,
-			agent_name TEXT,
-			tool_name TEXT,
-			args TEXT,
-			output TEXT,
-			timestamp TEXT,
-			is_public INTEGER DEFAULT 0
-		);`,
+	if d.conn != nil {
+		_, _ = d.conn.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
+		_ = d.conn.Close()
 	}
-	for _, s := range stmts {
-		if _, err := d.conn.Exec(s); err != nil {
-			return err
-		}
-	}
+	d.conn = next.conn
+	d.path = next.path
 	return nil
 }
 

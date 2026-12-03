@@ -26,8 +26,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/config"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/config"
 )
 
 type CompletionCandidate struct {

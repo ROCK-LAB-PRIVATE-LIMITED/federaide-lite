@@ -25,9 +25,9 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/memory"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/memory"
 )
 
 var agentSettingKeySet = map[string]bool{

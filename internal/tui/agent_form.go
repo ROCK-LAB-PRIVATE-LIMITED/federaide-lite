@@ -29,9 +29,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/llm"
-	"github.com/rock-lab/fedlight/internal/session"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/session"
 )
 
 type presetDef struct {

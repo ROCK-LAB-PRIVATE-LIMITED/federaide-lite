@@ -27,7 +27,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/rock-lab/fedlight/internal/config"
+	"github.com/rock-lab/fedlite/internal/config"
 )
 
 // --- Overlay Pickers (Themes, Agents, Sessions) ---

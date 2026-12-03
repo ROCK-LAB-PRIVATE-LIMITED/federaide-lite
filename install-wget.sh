@@ -27,7 +27,11 @@ else
             esac
             ;;
         darwin)
-            TARGET_ASSET="fedlite"
+            case "$ARCH" in
+                x86_64|amd64) TARGET_ASSET="fedlite-darwin-amd64" ;;
+                aarch64|arm64) TARGET_ASSET="fedlite-darwin-arm64" ;;
+                *) echo "[-] Unsupported macOS architecture: $ARCH"; exit 1 ;;
+            esac
             ;;
         *)
             echo "[-] Unsupported OS: $OS"; exit 1

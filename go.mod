@@ -1,4 +1,4 @@
-module github.com/rock-lab/fedlight
+module github.com/rock-lab/fedlite
 
 go 1.27.4
 
@@ -13,8 +13,14 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/huh v1.0.0
 	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/x/ansi v0.11.6
+	github.com/charmbracelet/x/term v0.2.2
 	github.com/doug/termtex v0.0.0-20260918165034-c407d5cf5251
+	github.com/go-opentype/opentype v0.22.0
+	github.com/go-pdfkit/reader v0.22.0
+	github.com/go-pdfkit/render v0.71.0
 	github.com/modelcontextprotocol/go-sdk v1.4.0
+	github.com/muesli/termenv v0.16.0
 	github.com/neurosnap/sentences v1.1.2
 	github.com/nlpodyssey/cybertron v0.2.1
 	github.com/rs/zerolog v1.31.0
@@ -31,10 +37,8 @@ require (
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/catppuccin/go v0.3.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.1 // indirect
-	github.com/charmbracelet/x/ansi v0.11.6 // indirect
 	github.com/charmbracelet/x/cellbuf v0.0.15 // indirect
 	github.com/charmbracelet/x/exp/strings v0.0.0-20240722160745-212f7b056ed0 // indirect
-	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.9.0 // indirect
 	github.com/clipperhouse/stringish v0.1.1 // indirect
 	github.com/clipperhouse/uax29/v2 v2.5.0 // indirect
@@ -48,10 +52,7 @@ require (
 	github.com/go-images/jpeg v0.3.0 // indirect
 	github.com/go-images/jpeg2000 v0.14.0 // indirect
 	github.com/go-opentype/fonts v0.14.0 // indirect
-	github.com/go-opentype/opentype v0.22.0 // indirect
 	github.com/go-pdfkit/pdffont v0.4.0 // indirect
-	github.com/go-pdfkit/reader v0.22.0 // indirect
-	github.com/go-pdfkit/render v0.71.0 // indirect
 	github.com/go-simd/highway v0.0.14 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/flatbuffers v23.5.26+incompatible // indirect
@@ -65,7 +66,6 @@ require (
 	github.com/mitchellh/hashstructure/v2 v2.0.2 // indirect
 	github.com/muesli/ansi v0.0.0-20230316100256-276c6243b2f6 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
-	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/ncruces/go-strftime v0.1.9 // indirect
 	github.com/nlpodyssey/gopickle v0.2.0 // indirect
 	github.com/nlpodyssey/gotokenizers v0.2.0 // indirect

@@ -26,7 +26,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/debuglog"
 )
 
 var bareURLRe = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `]+`)

@@ -27,10 +27,12 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/gitauth"
-	"github.com/rock-lab/fedlight/internal/orchestrator"
-	"github.com/rock-lab/fedlight/internal/tools"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/gitauth"
+	"github.com/rock-lab/fedlite/internal/orchestrator"
+	"github.com/rock-lab/fedlite/internal/tools"
 )
 
 type CLIOptions struct {
@@ -189,7 +191,17 @@ func RunCLI(opts CLIOptions) {
 	hooks.SetProgram(p)
 
 	debuglog.SetPhase("tui_running")
-	if _, err := p.Run(); err != nil {
+	// Keep the main screen's keyboard mode on its own stack so modal
+	// alternate screens and the shell retain their original modes.
+	extendedKeys := !opts.UseAltScreen && term.IsTerminal(os.Stdout.Fd())
+	if extendedKeys {
+		_, _ = os.Stdout.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+	}
+	_, err = p.Run()
+	if extendedKeys {
+		_, _ = os.Stdout.WriteString(ansi.PopKittyKeyboard(1))
+	}
+	if err != nil {
 		debuglog.Log("p.Run failed: %s", debuglog.CompactErr(err))
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)

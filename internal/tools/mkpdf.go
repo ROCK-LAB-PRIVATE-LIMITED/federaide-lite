@@ -40,7 +40,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/debuglog"
 )
 
 type makePDFJob struct {
@@ -86,7 +86,7 @@ func RenderMarkdownToPDF(ctx context.Context, workspaceDir, markdown, markdownPa
 		return res
 	}
 
-	tmpDir, err := os.MkdirTemp("", "fedlight-mkpdf-")
+	tmpDir, err := os.MkdirTemp("", "fedlite-mkpdf-")
 	if err != nil {
 		return fmt.Sprintf("Error rendering PDF: %v", err)
 	}

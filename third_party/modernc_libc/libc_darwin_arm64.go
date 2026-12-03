@@ -35,7 +35,7 @@ func Xsigaction(t *TLS, signum int32, act, oldact uintptr) int32 {
 		panic(todo(""))
 	}
 
-	if _, _, err := ishSyscall6(unix.SYS_SIGACTION, uintptr(signum), kact, koldact, unsafe.Sizeof(signal.Sigset_t(0)), 0, 0); err != 0 {
+	if _, _, err := unix.Syscall6(unix.SYS_SIGACTION, uintptr(signum), kact, koldact, unsafe.Sizeof(signal.Sigset_t(0)), 0, 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -229,7 +229,7 @@ func Xalarm(t *TLS, seconds uint32) uint32 {
 		trc("t=%v seconds=%v, (%v:)", t, seconds, origin(2))
 	}
 	panic(todo(""))
-	// n, _, err := ishSyscall(unix.SYS_ALARM, uintptr(seconds), 0, 0)
+	// n, _, err := unix.Syscall(unix.SYS_ALARM, uintptr(seconds), 0, 0)
 	// if err != 0 {
 	// 	panic(todo(""))
 	// }
@@ -251,7 +251,7 @@ func Xtime(t *TLS, tloc uintptr) types.Time_t {
 
 // // int getrlimit(int resource, struct rlimit *rlim);
 // func Xgetrlimit64(t *TLS, resource int32, rlim uintptr) int32 {
-// 	if _, _, err := ishSyscall(unix.SYS_GETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
+// 	if _, _, err := unix.Syscall(unix.SYS_GETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
 // 		t.setErrno(err)
 // 		return -1
 // 	}
@@ -404,7 +404,7 @@ func Xmknod(t *TLS, pathname uintptr, mode types.Mode_t, dev types.Dev_t) int32 
 		trc("t=%v pathname=%v mode=%v dev=%v, (%v:)", t, pathname, mode, dev, origin(2))
 	}
 	panic(todo(""))
-	// if _, _, err := ishSyscall(unix.SYS_MKNOD, pathname, uintptr(mode), uintptr(dev)); err != 0 {
+	// if _, _, err := unix.Syscall(unix.SYS_MKNOD, pathname, uintptr(mode), uintptr(dev)); err != 0 {
 	// 	t.setErrno(err)
 	// 	return -1
 	// }
@@ -418,7 +418,7 @@ func Xchown(t *TLS, pathname uintptr, owner types.Uid_t, group types.Gid_t) int3
 		trc("t=%v pathname=%v owner=%v group=%v, (%v:)", t, pathname, owner, group, origin(2))
 	}
 	panic(todo(""))
-	// if _, _, err := ishSyscall(unix.SYS_CHOWN, pathname, uintptr(owner), uintptr(group)); err != 0 {
+	// if _, _, err := unix.Syscall(unix.SYS_CHOWN, pathname, uintptr(owner), uintptr(group)); err != 0 {
 	// 	t.setErrno(err)
 	// 	return -1
 	// }
@@ -431,7 +431,7 @@ func Xlink(t *TLS, oldpath, newpath uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v newpath=%v, (%v:)", t, newpath, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_LINK, oldpath, newpath, 0); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_LINK, oldpath, newpath, 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -445,7 +445,7 @@ func Xdup2(t *TLS, oldfd, newfd int32) int32 {
 		trc("t=%v newfd=%v, (%v:)", t, newfd, origin(2))
 	}
 	panic(todo(""))
-	// n, _, err := ishSyscall(unix.SYS_DUP2, uintptr(oldfd), uintptr(newfd), 0)
+	// n, _, err := unix.Syscall(unix.SYS_DUP2, uintptr(oldfd), uintptr(newfd), 0)
 	// if err != 0 {
 	// 	t.setErrno(err)
 	// 	return -1

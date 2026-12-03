@@ -31,12 +31,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/memory"
-	"github.com/rock-lab/fedlight/internal/mesh"
-	"github.com/rock-lab/fedlight/internal/store"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/memory"
+	"github.com/rock-lab/fedlite/internal/mesh"
+	"github.com/rock-lab/fedlite/internal/store"
 )
 
 const BaseSystemPrompt = `
@@ -384,7 +384,7 @@ func BuildFullSystemPrompt(paths *config.Paths, host config.AgentConfig, allAgen
 				lowerMap[strings.ToLower(ent.Name())] = ent.Name()
 			}
 		}
-		for _, candidate := range []string{"fed-lite.md", "fedlight.md", "agents.md", "claude.md"} {
+		for _, candidate := range []string{"fedlite.md", "agents.md", "claude.md"} {
 			if orig, ok := lowerMap[candidate]; ok {
 				if raw, err := os.ReadFile(filepath.Join(wsRoot, orig)); err == nil {
 					if rules := strings.TrimSpace(string(raw)); rules != "" {
@@ -490,7 +490,7 @@ func NewSessionManager(paths *config.Paths, db *store.DB, ks *config.Keystore, a
 		agentMgr:         am,
 		mem:              mem,
 		activeSessions:   map[string][]HistoryMessage{},
-		currentSessionID: fmt.Sprintf("sess_%d", time.Now().Unix()),
+		currentSessionID: fmt.Sprintf("sess_%d", time.Now().UnixMicro()),
 		abortedBatchIDs:  map[int64]bool{},
 	}
 	go sm.SyncAllSessions()
@@ -600,7 +600,7 @@ func (sm *SessionManager) ClearAllContexts(noMemory bool) {
 	if noMemory {
 		prefix = "sess_nomem"
 	}
-	sm.currentSessionID = fmt.Sprintf("%s_%d", prefix, time.Now().Unix())
+	sm.currentSessionID = fmt.Sprintf("%s_%d", prefix, time.Now().UnixMicro())
 }
 
 func (sm *SessionManager) sessionPath(agentName string) string {

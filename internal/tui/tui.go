@@ -45,18 +45,18 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/compress"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/llm"
-	"github.com/rock-lab/fedlight/internal/mcp"
-	"github.com/rock-lab/fedlight/internal/memory"
-	"github.com/rock-lab/fedlight/internal/mesh"
-	"github.com/rock-lab/fedlight/internal/orchestrator"
-	"github.com/rock-lab/fedlight/internal/react"
-	"github.com/rock-lab/fedlight/internal/session"
-	"github.com/rock-lab/fedlight/internal/teamgit"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/compress"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/mcp"
+	"github.com/rock-lab/fedlite/internal/memory"
+	"github.com/rock-lab/fedlite/internal/mesh"
+	"github.com/rock-lab/fedlite/internal/orchestrator"
+	"github.com/rock-lab/fedlite/internal/react"
+	"github.com/rock-lab/fedlite/internal/session"
+	"github.com/rock-lab/fedlite/internal/teamgit"
 )
 
 var (
@@ -1011,6 +1011,10 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	msg = normalizeTerminalKey(msg)
+	if msg == nil {
+		return m, nil
+	}
 	_, cmd := m.updateInner(msg)
 	if m.quitting {
 		return m, cmd
@@ -1041,6 +1045,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case noMemoryShortcutMsg:
+		if m.mode == modeChat && m.overlay == overlayNone {
+			return m, m.startFreshChat(true)
+		}
+		return m, nil
+
 	case altScreenEnteredMsg:
 		m.altScreenPending = false
 		m.resizeActiveHuhForms()
@@ -1569,22 +1579,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 
 		case "ctrl+k":
-			m.orch.ClearAllContexts(false)
-			m.drainPendingReqsOnAbort()
-			m.activeAI = map[string]*AIMsgItem{}
-			m.activeTools = map[string][]*ToolCallItem{}
-			m.agentTurns = map[string]*agentTurnState{}
-			m.items = []ChatItem{m.newBannerItem()}
-			m.flushedCount = 0
-			m.pendingClearBeforeFlush = true
-			m.lastMoodAt = time.Time{}
-			m.lastCtxAt = time.Time{}
-			m.pastedBlocks = nil
-			m.resetActiveInput()
-			m.compOpen = false
-			m.refreshPromptAndSuggestions()
-			m.syncLayout()
-			return m, m.showToast(toastSuccess, "Started new session")
+			if m.mode == modeChat {
+				return m, m.startFreshChat(false)
+			}
+		case "ctrl+l":
+			if m.mode == modeChat {
+				m.openLoadChat()
+				return m, nil
+			}
 
 		case "ctrl+t":
 			if m.mode == modeChat {
@@ -2193,6 +2195,47 @@ func (m *Model) popNextInteractiveReq() {
 	m.refreshPromptAndSuggestions()
 }
 
+func (m *Model) openLoadChat() {
+	m.sessionList = LoadSessionEntries(m.orch.Paths)
+	m.overlayCursor = 0
+	m.overlay = overlaySessions
+}
+
+func (m *Model) startFreshChat(noMemory bool) tea.Cmd {
+	m.orch.ClearAllContexts(noMemory)
+	m.resetChatView()
+	if noMemory {
+		return m.showToast(toastInfo, "Started new no-memory session")
+	}
+	return m.showToast(toastSuccess, "Started new session")
+}
+
+func (m *Model) resetChatAfterTeamSwitch() {
+	m.applyTheme(m.orch.Paths.LoadTeamSettings().Theme, false)
+	m.history = nil
+	m.resetChatView()
+}
+
+func (m *Model) resetChatView() {
+	m.drainPendingReqsOnAbort()
+	m.activeAI = map[string]*AIMsgItem{}
+	m.activeTools = map[string][]*ToolCallItem{}
+	m.agentTurns = map[string]*agentTurnState{}
+	m.items = []ChatItem{m.newBannerItem()}
+	m.flushedCount = 0
+	m.pendingClearBeforeFlush = true
+	m.lastMoodAt = time.Time{}
+	m.lastCtxAt = time.Time{}
+	m.wasBusy = false
+	m.idleTicks = 0
+	m.pastedBlocks = nil
+	m.histIdx = -1
+	m.resetActiveInput()
+	m.compOpen = false
+	m.refreshPromptAndSuggestions()
+	m.syncLayout()
+}
+
 func (m *Model) drainPendingReqsOnAbort() {
 	sendCancel := func(r any) {
 		switch req := r.(type) {
@@ -2678,9 +2721,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return nil, false
 
 	case "/sessions":
-		m.sessionList = LoadSessionEntries(m.orch.Paths)
-		m.overlayCursor = 0
-		m.overlay = overlaySessions
+		m.openLoadChat()
 		return nil, false
 
 	case "/expand":
@@ -2941,30 +2982,10 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}, false
 
 	case "/new", "/clear", "/clear_all":
-		m.orch.ClearAllContexts(false)
-		m.activeAI = map[string]*AIMsgItem{}
-		m.activeTools = map[string][]*ToolCallItem{}
-		m.agentTurns = map[string]*agentTurnState{}
-		m.items = []ChatItem{m.newBannerItem()}
-		m.flushedCount = 0
-		m.pendingClearBeforeFlush = true
-		m.lastMoodAt = time.Time{}
-		m.lastCtxAt = time.Time{}
-		m.refreshPromptAndSuggestions()
-		return m.showToast(toastSuccess, "Started new session"), false
+		return m.startFreshChat(false), false
 
 	case "/new_nomem", "/clear_nomem":
-		m.orch.ClearAllContexts(true)
-		m.activeAI = map[string]*AIMsgItem{}
-		m.activeTools = map[string][]*ToolCallItem{}
-		m.agentTurns = map[string]*agentTurnState{}
-		m.items = []ChatItem{m.newBannerItem()}
-		m.flushedCount = 0
-		m.pendingClearBeforeFlush = true
-		m.lastMoodAt = time.Time{}
-		m.lastCtxAt = time.Time{}
-		m.refreshPromptAndSuggestions()
-		return m.showToast(toastInfo, "Started new no-memory session"), false
+		return m.startFreshChat(true), false
 
 	case "/backstory":
 		go m.orch.ForceUpdateAllBackstories(context.Background())
@@ -2972,9 +2993,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/load":
 		if len(args) == 0 {
-			m.sessionList = LoadSessionEntries(m.orch.Paths)
-			m.overlayCursor = 0
-			m.overlay = overlaySessions
+			m.openLoadChat()
 			return nil, false
 		}
 		if err := m.orch.LoadChatFile(strings.Join(args, " ")); err != nil {
@@ -3117,7 +3136,9 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /consolidate           Consolidate and prune core memorylets
   /reindex_memory        Re-index episodic memory DB (resumes automatically; pass fresh to reset)
   /compress              Compress active agent conversation history
-  /new | /new_nomem      Start fresh chat session (or press Ctrl+K)
+  /new                   Start a fresh chat (Ctrl+K)
+  /new_nomem             Start a no-memory chat (Ctrl+Shift+K)
+  /load [path]           Open the saved-chat picker (Ctrl+L) or load a path
   /expand                Toggle expanded tool & thinking outputs (Ctrl+E)
   /copy                  Copy last AI response to clipboard (Ctrl+Y)
   /mouse                 Toggle mouse wheel scrolling vs terminal select
@@ -3399,7 +3420,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		if err := m.orch.SwitchTeam(folder, name); err != nil {
 			return m.showToast(toastError, "Create failed: "+err.Error())
 		}
-		m.refreshPromptAndSuggestions()
+		m.resetChatAfterTeamSwitch()
 		oCmd := m.maybeStartOnboarding()
 		return tea.Batch(m.showToast(toastSuccess, "Created & switched to "+name), oCmd)
 
@@ -3424,8 +3445,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		if err := m.orch.SwitchTeam(resolvedPath, resolvedName); err != nil {
 			return m.showToast(toastError, "Switch failed: "+err.Error())
 		}
-		m.applyTheme(m.orch.Paths.LoadTeamSettings().Theme, false)
-		m.refreshPromptAndSuggestions()
+		m.resetChatAfterTeamSwitch()
 		return m.showToast(toastSuccess, "Team: "+m.orch.Paths.TeamName())
 
 	case "delete":
@@ -3451,12 +3471,15 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		if delPath == "" {
 			return m.showToast(toastError, "Team not found: "+target)
 		}
+		if delPath == m.orch.Paths.TeamDir() {
+			if err := m.orch.SwitchTeam(kept[0].Path, kept[0].Name); err != nil {
+				return m.showToast(toastError, "Switch failed: "+err.Error())
+			}
+			m.resetChatAfterTeamSwitch()
+			gs = config.LoadGlobalSettings()
+		}
 		gs.RegisteredTeams = kept
 		_ = config.SaveGlobalSettings(gs)
-		if delPath == m.orch.Paths.TeamDir() {
-			_ = m.orch.SwitchTeam(kept[0].Path, kept[0].Name)
-			m.refreshPromptAndSuggestions()
-		}
 		go mesh.UnpublishTeam(m.orch.Paths, m.orch.Keystore, delName, delPath, alertFn)
 		if purge && len(delPath) > 3 && delPath != config.HomeDir() {
 			_ = os.RemoveAll(mesh.RelayLocalDir(m.orch.Paths, delPath))
@@ -3823,6 +3846,7 @@ func (m *Model) renderBottomArea() string {
 		{"ctrl+e", "expand"},
 		{"ctrl+y", "copy"},
 		{"ctrl+k", "new"},
+		{"ctrl+l", "load"},
 		{"/theme", "themes"},
 		{"/help", "help"},
 	}

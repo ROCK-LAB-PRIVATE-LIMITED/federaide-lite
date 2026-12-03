@@ -1,12 +1,16 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,6 +34,9 @@ func ReadPath(ctx context.Context, workspaceDir, targetPath string, startLine, e
 	slashDisp := filepath.ToSlash(dispPath)
 
 	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return fmt.Sprintf("Error reading '%s': expected a regular file.", slashDisp)
+		}
 		ext := strings.ToLower(filepath.Ext(safePath))
 		if ampersandImageExts[ext] {
 			if logFn != nil {
@@ -42,209 +49,358 @@ func ReadPath(ctx context.Context, workspaceDir, targetPath string, startLine, e
 			if logFn != nil {
 				logFn("Reading PDF '" + slashDisp + "'...")
 			}
-			pages, pErr := renderPDFToPNGs(ctx, safePath, 0, func(page, total int) {
-				if logFn != nil && total > 1 && (page == 1 || page%5 == 0 || page == total) {
+			maxPerCall, limit := 20, 0
+			if lowMem {
+				maxPerCall, limit = 6, 10
+			}
+			request := pdfPageRange{first: startPage, last: endPage, defaultCount: maxPerCall, maxCount: limit}
+			result, pErr := renderPDFToPNGs(ctx, safePath, 0, request, func(page, total int) {
+				if logFn != nil && total > 1 && (page == max(1, startPage) || page%5 == 0 || page == total) {
 					logFn(fmt.Sprintf("Rendering PDF '%s': page %d/%d...", slashDisp, page, total))
 				}
 			})
 			if pErr != nil {
 				return fmt.Sprintf("Error reading PDF '%s': %v", slashDisp, pErr)
 			}
-			totalPages := len(pages)
-			if totalPages == 0 {
-				return fmt.Sprintf("Error reading PDF '%s': PDF contains no pages.", slashDisp)
-			}
-
-			sPage := startPage
-			if sPage < 1 {
-				sPage = 1
-			}
-			if sPage > totalPages {
-				return fmt.Sprintf("Error reading PDF '%s': start_page %d exceeds total pages (%d).", slashDisp, sPage, totalPages)
-			}
-			maxPerCall := 20
-			if lowMem {
-				maxPerCall = 6
-			}
-			ePage := endPage
-			if ePage <= 0 {
-				ePage = sPage + maxPerCall - 1
-			}
-			if ePage > totalPages {
-				ePage = totalPages
-			}
-			if ePage < sPage {
-				ePage = sPage
-			}
-			if lowMem && ePage-sPage+1 > 10 {
-				ePage = sPage + 9
-			}
+			sPage, totalPages := result.first, result.total
+			ePage := sPage + len(result.paths) - 1
 
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("PDF '%s' (pages %d-%d of %d rendered as PNG):\n", slashDisp, sPage, ePage, totalPages))
-			for idx := sPage - 1; idx < ePage; idx++ {
-				sb.WriteString(fmt.Sprintf("[Attached Image: %s]\n", pages[idx]))
+			for _, page := range result.paths {
+				sb.WriteString(fmt.Sprintf("[Attached Image: %s]\n", page))
 			}
 			if ePage < totalPages {
 				sb.WriteString(fmt.Sprintf("\n(Showing pages %d-%d of %d. Call read(path=%q, start_page=%d, end_page=%d) for more pages.)",
-					sPage, ePage, totalPages, slashDisp, ePage+1, minInt(totalPages, ePage+maxPerCall)))
+					sPage, ePage, totalPages, slashDisp, ePage+1, ePage+min(totalPages-ePage, maxPerCall)))
 			}
 			return strings.TrimRight(sb.String(), "\n")
 		}
 
-		maxFileBytes := int64(2 * 1024 * 1024)
+		maxBytes, maxLines := 2*1024*1024, 3000
 		if lowMem {
-			maxFileBytes = 512 * 1024
+			maxBytes, maxLines = 512*1024, 1500
 		}
-		if info.Size() > maxFileBytes && startLine <= 0 && endLine <= 0 {
-			// Read head slice cleanly without loading huge files into RAM
-			f, fErr := os.Open(safePath)
-			if fErr != nil {
-				return fmt.Sprintf("Error reading '%s': %v", slashDisp, fErr)
+		first := max(1, startLine)
+		last := endLine
+		if last <= 0 || (lowMem && last-first >= maxLines) {
+			last = first + min(maxLines-1, math.MaxInt-first)
+		}
+		if startLine <= 0 && endLine <= 0 && info.Size() > int64(maxBytes) {
+			data, clipped, err := readTextPrefix(safePath, maxBytes)
+			if err != nil {
+				return fmt.Sprintf("Error reading '%s': %v", slashDisp, err)
 			}
-			buf := make([]byte, maxFileBytes)
-			n, rErr := f.Read(buf)
-			_ = f.Close()
-			if rErr != nil && n == 0 {
-				return fmt.Sprintf("Error reading '%s': %v", slashDisp, rErr)
+			lines, extraLines := textLines(data, maxLines)
+			clipped = clipped || extraLines
+			if clipped {
+				if logFn != nil {
+					logFn(fmt.Sprintf("Read '%s' (first %d lines, truncated from %.1f KB)", slashDisp, len(lines), float64(info.Size())/1024.0))
+				}
+				return fmt.Sprintf("--- %s (first %d lines; file is %.1f KB, truncated) ---\n%s",
+					slashDisp, len(lines), float64(info.Size())/1024.0, FormatNumberedLines(lines, 1, len(lines)))
 			}
-			buf = buf[:n]
-			if bytes.IndexByte(buf, 0) != -1 || !utf8.Valid(buf) {
-				return fmt.Sprintf("Error reading '%s': binary or non-UTF8 file (only UTF-8 text, images, and PDFs are supported).", slashDisp)
-			}
-			lines := strings.Split(strings.ReplaceAll(string(buf), "\r\n", "\n"), "\n")
-			if logFn != nil {
-				logFn(fmt.Sprintf("Read '%s' (first %d lines, truncated from %.1f KB)", slashDisp, len(lines), float64(info.Size())/1024.0))
-			}
-			return fmt.Sprintf("--- %s (first %d lines; file is %.1f KB, truncated) ---\n%s",
-				slashDisp, len(lines), float64(info.Size())/1024.0, FormatNumberedLines(lines, 1, len(lines)))
 		}
 
-		rawBytes, rErr := os.ReadFile(safePath)
-		if rErr != nil {
-			return fmt.Sprintf("Error reading '%s': %v", slashDisp, rErr)
+		last = max(first, last)
+		data, selectedLast, total, lineClipped, err := readTextRange(ctx, safePath, first, last, maxBytes, lowMem)
+		if err != nil {
+			return fmt.Sprintf("Error reading '%s': %v", slashDisp, err)
 		}
-		if bytes.IndexByte(rawBytes, 0) != -1 || !utf8.Valid(rawBytes) {
-			return fmt.Sprintf("Error reading '%s': binary or non-UTF8 file (only UTF-8 text, images, and PDFs are supported).", slashDisp)
+		if first > total {
+			return fmt.Sprintf("Error reading '%s': start_line %d exceeds total lines (%d).", slashDisp, first, total)
 		}
-
-		allLines := strings.Split(strings.ReplaceAll(string(rawBytes), "\r\n", "\n"), "\n")
-		totalLines := len(allLines)
-		sLine := startLine
-		if sLine < 1 {
-			sLine = 1
-		}
-		if sLine > totalLines {
-			return fmt.Sprintf("Error reading '%s': start_line %d exceeds total lines (%d).", slashDisp, sLine, totalLines)
-		}
-
-		maxLines := 3000
-		if lowMem {
-			maxLines = 1500
-		}
-		eLine := endLine
-		if eLine <= 0 {
-			eLine = sLine + maxLines - 1
-		}
-		if eLine > totalLines {
-			eLine = totalLines
-		}
-		if eLine < sLine {
-			eLine = sLine
-		}
-
-		slice := allLines[sLine-1 : eLine]
-		numbered := FormatNumberedLines(slice, sLine, totalLines)
+		lines, _ := textLines(data, selectedLast-first+1)
 		if logFn != nil {
-			logFn(fmt.Sprintf("Read '%s' (lines %d-%d of %d)", slashDisp, sLine, eLine, totalLines))
+			logFn(fmt.Sprintf("Read '%s' (lines %d-%d of %d)", slashDisp, first, selectedLast, total))
 		}
 		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("--- %s (lines %d-%d of %d) ---\n%s", slashDisp, sLine, eLine, totalLines, numbered))
-		if eLine < totalLines {
-			sb.WriteString(fmt.Sprintf("\n\n... (%d more lines — call read(path=%q, start_line=%d, end_line=%d) to continue)",
-				totalLines-eLine, slashDisp, eLine+1, minInt(totalLines, eLine+maxLines)))
+		fmt.Fprintf(&sb, "--- %s (lines %d-%d of %d) ---\n%s", slashDisp, first, selectedLast, total, FormatNumberedLines(lines, first, total))
+		if lineClipped {
+			sb.WriteString("\n\n... (Last displayed line truncated due to size cap.)")
+		}
+		if selectedLast < total {
+			nextEnd := selectedLast + min(total-selectedLast, maxLines)
+			fmt.Fprintf(&sb, "\n\n... (%d more lines — call read(path=%q, start_line=%d, end_line=%d) to continue)",
+				total-selectedLast, slashDisp, selectedLast+1, nextEnd)
 		}
 		return sb.String()
 	}
 
-	// Directory: mirror &folder (attach UTF-8 text files + list images/PDFs) with iPhone-safe byte cap
-	maxTotalBytes := 300 * 1024
-	if lowMem {
-		maxTotalBytes = 120 * 1024
+	folder, err := readTextFolder(ctx, safePath, true, lowMem, textFolderBudget(lowMem))
+	if err != nil {
+		return fmt.Sprintf("Error reading '%s': %v", slashDisp, err)
 	}
-	usedBytes := 0
-	var chunks []string
-	var mediaNotes []string
-	var skippedMore []string
-	seen := map[string]bool{}
+	if logFn != nil {
+		logFn(fmt.Sprintf("Read directory '%s' (%d text file(s), %d media file(s))", slashDisp, len(folder.names), len(folder.media)))
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "Directory '%s':\n", slashDisp)
+	if len(folder.media) > 0 {
+		fmt.Fprintf(&out, "Media/PDF files (call read on individual paths to inspect): %s\n\n", strings.Join(folder.media, ", "))
+	}
+	if len(folder.names) > 0 {
+		out.WriteString(folder.text)
+	} else if len(folder.media) == 0 && folder.skipped == 0 && !folder.incomplete {
+		out.WriteString("(No readable UTF-8 text, image, or PDF files found.)")
+	}
+	out.WriteString(folder.omissionNote())
+	return strings.TrimSpace(out.String())
+}
 
-	_ = filepath.WalkDir(safePath, func(p string, d fs.DirEntry, wErr error) error {
+func textLines(data []byte, limit int) ([]string, bool) {
+	lines := strings.SplitN(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n", limit+1)
+	return lines[:min(len(lines), limit)], len(lines) > limit
+}
+
+func validateText(data []byte, clipped bool) ([]byte, error) {
+	if clipped {
+		for i := len(data) - 1; i >= max(0, len(data)-utf8.UTFMax+1); i-- {
+			if utf8.RuneStart(data[i]) {
+				if !utf8.FullRune(data[i:]) {
+					data = data[:i]
+				}
+				break
+			}
+		}
+	}
+	if bytes.IndexByte(data, 0) != -1 || !utf8.Valid(data) {
+		return nil, fmt.Errorf("binary or non-UTF8 file (only UTF-8 text, images, and PDFs are supported)")
+	}
+	return data, nil
+}
+
+func readTextPrefix(path string, limit int) (data []byte, clipped bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, false, err
+	}
+	clipped = len(data) > limit
+	data, err = validateText(data[:min(len(data), limit)], clipped)
+	return data, clipped, err
+}
+
+// readTextRange counts lines with a fixed-size buffer, retaining only the
+// requested range up to limit bytes. ReadSlice also handles very long lines.
+func readTextRange(ctx context.Context, path string, first, last, limit int, lowMem bool) (data []byte, selectedLast, total int, clipped bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 32*1024)
+	line := 1
+	for iteration := 0; ; iteration++ {
+		if iteration%64 == 0 {
+			if lowMem {
+				runtime.Gosched()
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return nil, 0, 0, false, ctx.Err()
+			}
+		}
+		part, readErr := r.ReadSlice('\n')
+		if readErr != nil && readErr != io.EOF && readErr != bufio.ErrBufferFull {
+			return nil, 0, 0, false, readErr
+		}
+		if line >= first && line <= last {
+			remaining := limit - len(data)
+			if remaining > 0 {
+				selectedLast = line
+				data = append(data, part[:min(remaining, len(part))]...)
+			}
+			if line == selectedLast {
+				contentBytes := len(part)
+				if readErr == nil {
+					contentBytes-- // The newline is only needed between displayed lines.
+				}
+				clipped = clipped || contentBytes > remaining
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr == nil {
+			line++
+		}
+	}
+	data, err = validateText(data, clipped)
+	return data, selectedLast, line, clipped, err
+}
+
+func textFolderBudget(lowMem bool) int {
+	if lowMem {
+		return 120 * 1024
+	}
+	return 300 * 1024
+}
+
+type textFolder struct {
+	text       string
+	names      []string
+	media      []string
+	skipped    int
+	incomplete bool
+}
+
+func (f textFolder) omissionNote() string {
+	if f.incomplete {
+		return "\n\n(Directory scan stopped at the processing limit. Read individual paths to inspect more.)"
+	}
+	if f.skipped > 0 {
+		return fmt.Sprintf("\n\n(Skipped %d additional/large file(s) due to size cap. Read individual paths to inspect.)", f.skipped)
+	}
+	return ""
+}
+
+func readTextFolder(ctx context.Context, dir string, listMedia, lowMem bool, budget int) (textFolder, error) {
+	var folder textFolder
+	var out strings.Builder
+	seen := map[string]bool{}
+	visited := 0
+	// Limit work on iSH even if a directory is mostly empty or binary files.
+	inspectBudget := 4 * budget
+	walk := filepath.WalkDir
+	if lowMem {
+		walk = walkTextFolderInBatches
+	}
+	err := walk(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if lowMem && visited%64 == 0 {
+			runtime.Gosched()
+		}
+		visited++
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if wErr != nil {
+		if lowMem && (visited > 4096 || inspectBudget <= 0) {
+			folder.incomplete = true
+			return filepath.SkipAll
+		}
+		if walkErr != nil {
+			if path == dir {
+				return walkErr
+			}
 			return nil
 		}
-		if d.IsDir() {
-			if p != safePath && ampersandIgnoreDirs[d.Name()] {
+		if entry.IsDir() {
+			if path != dir && ampersandIgnoreDirs[entry.Name()] {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		resolved := filepath.Clean(p)
-		if realP, rErr := filepath.EvalSymlinks(p); rErr == nil {
-			resolved = realP
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
 		}
-		if seen[resolved] {
+		name := filepath.ToSlash(rel)
+		ext := strings.ToLower(filepath.Ext(path))
+		if listMedia && (ampersandImageExts[ext] || ext == ".pdf") {
+			if budget < len(name)+2 {
+				folder.skipped++
+			} else {
+				budget -= len(name) + 2
+				folder.media = append(folder.media, name)
+			}
 			return nil
 		}
-		seen[resolved] = true
-
-		relHeader, rErr := filepath.Rel(safePath, p)
-		if rErr != nil {
-			relHeader = filepath.Base(p)
-		}
-		relSlash := filepath.ToSlash(relHeader)
-		ext := strings.ToLower(filepath.Ext(p))
-		if ampersandImageExts[ext] || ext == ".pdf" {
-			mediaNotes = append(mediaNotes, relSlash)
+		header := "--- " + name + " ---\n"
+		remaining := budget - len(header) - 2
+		if remaining < 0 {
+			folder.skipped++
 			return nil
 		}
-
-		fInfo, sErr := d.Info()
-		if sErr != nil || fInfo.Size() > int64(maxTotalBytes) {
-			skippedMore = append(skippedMore, relSlash)
+		// Stat follows symlinks, so size and type describe what Open reads.
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
-		rawBytes, rErr := os.ReadFile(p)
-		if rErr != nil || bytes.IndexByte(rawBytes, 0) != -1 || !utf8.Valid(rawBytes) {
+		if info.Size() > int64(remaining) {
+			folder.skipped++
 			return nil
 		}
-		if usedBytes+len(rawBytes) > maxTotalBytes {
-			skippedMore = append(skippedMore, relSlash)
+		realPath, err := filepath.EvalSymlinks(path)
+		if err == nil && seen[realPath] {
 			return nil
 		}
-		usedBytes += len(rawBytes)
-		chunks = append(chunks, fmt.Sprintf("--- %s ---\n%s", relSlash, string(rawBytes)))
+		if lowMem {
+			readLimit := max(1, int(info.Size()))
+			if readLimit > inspectBudget {
+				folder.incomplete = true
+				return filepath.SkipAll
+			}
+			inspectBudget -= readLimit
+			remaining = min(remaining, readLimit)
+		}
+		data, clipped, err := readTextPrefix(path, remaining)
+		if clipped {
+			folder.skipped++
+			return nil
+		}
+		if err != nil {
+			return nil
+		}
+		if realPath != "" {
+			seen[realPath] = true
+		}
+		budget -= len(header) + len(data) + 2
+		if len(folder.names) > 0 {
+			out.WriteString("\n\n")
+		}
+		folder.names = append(folder.names, name)
+		out.WriteString(header)
+		out.Write(data)
 		return nil
 	})
+	if err == nil && ctx != nil {
+		err = ctx.Err()
+	}
+	folder.text = out.String()
+	return folder, err
+}
 
-	if logFn != nil {
-		logFn(fmt.Sprintf("Read directory '%s' (%d text file(s), %d media file(s))", slashDisp, len(chunks), len(mediaNotes)))
+// walkTextFolderInBatches keeps even very wide directories within the iSH
+// memory budget. Desktop walks retain filepath.WalkDir's lexical order.
+func walkTextFolderInBatches(root string, visit fs.WalkDirFunc) error {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return visit(root, nil, err)
 	}
-	var out strings.Builder
-	out.WriteString(fmt.Sprintf("Directory '%s':\n", slashDisp))
-	if len(mediaNotes) > 0 {
-		out.WriteString(fmt.Sprintf("Media/PDF files (call read on individual paths to inspect): %s\n\n", strings.Join(mediaNotes, ", ")))
+	var walk func(string, fs.DirEntry) error
+	walk = func(path string, entry fs.DirEntry) error {
+		err := visit(path, entry, nil)
+		if err == filepath.SkipDir && entry.IsDir() {
+			return nil
+		}
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			return visit(path, entry, err)
+		}
+		defer dir.Close()
+		for {
+			children, err := dir.ReadDir(64)
+			for _, child := range children {
+				if err := walk(filepath.Join(path, child.Name()), child); err != nil {
+					return err
+				}
+			}
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return visit(path, entry, err)
+			}
+		}
 	}
-	if len(chunks) > 0 {
-		out.WriteString(strings.Join(chunks, "\n\n"))
-	} else if len(mediaNotes) == 0 && len(skippedMore) == 0 {
-		out.WriteString("(No readable UTF-8 text, image, or PDF files found.)")
+	if err := walk(root, fs.FileInfoToDirEntry(info)); err != filepath.SkipAll {
+		return err
 	}
-	if len(skippedMore) > 0 {
-		out.WriteString(fmt.Sprintf("\n\n(Skipped %d additional/large text file(s) due to size cap — call read on individual paths: %s)",
-			len(skippedMore), strings.Join(skippedMore, ", ")))
-	}
-	return strings.TrimSpace(out.String())
+	return nil
 }

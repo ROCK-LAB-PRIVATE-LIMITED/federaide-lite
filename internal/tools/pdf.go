@@ -37,8 +37,7 @@ import (
 
 	"github.com/go-pdfkit/reader"
 	"github.com/go-pdfkit/render"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/config"
 )
 
 var lowMemoryPDF atomic.Bool
@@ -47,41 +46,76 @@ func SetLowMemoryPDF(v bool) {
 	lowMemoryPDF.Store(v)
 }
 
-func renderSinglePDFPage(doc *reader.Document, pageNum int, outPath string, options render.Options) (retErr error) {
+type pdfPageRange struct {
+	first, last, defaultCount, maxCount int
+}
+
+func (r pdfPageRange) bounds(total int) (first, last int, err error) {
+	if total <= 0 {
+		return 0, 0, fmt.Errorf("PDF contains no pages")
+	}
+	first = max(1, r.first)
+	if first > total {
+		return 0, 0, fmt.Errorf("start_page %d exceeds total pages (%d)", first, total)
+	}
+	last = r.last
+	if last <= 0 {
+		last = total
+		if r.defaultCount > 0 {
+			last = first + min(r.defaultCount-1, total-first)
+		}
+	}
+	last = min(total, max(first, last))
+	if r.maxCount > 0 {
+		last = first + min(r.maxCount-1, last-first)
+	}
+	return first, last, nil
+}
+
+type renderedPDF struct {
+	paths []string
+	first int
+	total int
+}
+
+func renderSinglePDFPage(doc *reader.Document, pageNum int, outPath, tempDir string, options render.Options) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			retErr = fmt.Errorf("panic rendering page %d: %v", pageNum, r)
 		}
 	}()
+	if err := preparePDFPageFonts(doc, pageNum); err != nil {
+		return err
+	}
 	img, err := render.Page(doc, pageNum, options)
 	if err != nil {
 		return fmt.Errorf("render page %d: %w", pageNum, err)
 	}
-	f, err := os.Create(outPath)
+	f, err := os.CreateTemp(tempDir, "page-*.tmp")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	encErr := enc.Encode(f, img.ToNRGBA())
-	clsErr := f.Close()
-	if encErr != nil {
-		_ = os.Remove(outPath)
-		return encErr
+	if err := enc.Encode(f, img.ToNRGBA()); err != nil {
+		return err
 	}
-	if clsErr != nil {
-		_ = os.Remove(outPath)
-		return clsErr
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), outPath); err != nil && !isCachedPDFPage(outPath) {
+		return err
 	}
 	return nil
 }
 
 func RunPDFRenderWorker(args []string) int {
-	if len(args) < 4 {
-		fmt.Fprintln(os.Stderr, "usage: --render-pdf <pdf> <outDir> <dpi> <maxPixels>")
+	if len(args) != 4 && len(args) != 9 {
+		fmt.Fprintln(os.Stderr, "usage: --render-pdf <pdf> <outDir> <dpi> <maxPixels> [<first> <last> <defaultCount> <maxCount> <tempDir>]")
 		return 2
 	}
-	pdfPath := args[0]
-	outDir := args[1]
 	dpi, err := strconv.ParseFloat(args[2], 64)
 	if err != nil || dpi <= 0 {
 		dpi = 72
@@ -90,132 +124,150 @@ func RunPDFRenderWorker(args []string) int {
 	if err != nil || maxPixels <= 0 {
 		maxPixels = 1_200_000
 	}
-	data, err := os.ReadFile(pdfPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "read PDF: %v\n", err)
-		return 1
-	}
-	doc, err := reader.Open(data)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "open PDF: %v\n", err)
-		return 1
-	}
-	pageCount := doc.PageCount()
-	if pageCount <= 0 {
-		fmt.Fprintln(os.Stderr, "PDF contains no pages")
-		return 1
-	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "mkdir: %v\n", err)
-		return 1
-	}
-	options := render.Options{
-		DPI:       dpi,
-		MaxPixels: maxPixels,
-	}
-	for i := 1; i <= pageCount; i++ {
-		outPath := filepath.Join(outDir, fmt.Sprintf("page-%04d.png", i))
-		if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
-			fmt.Printf("OUT %s\n", outPath)
-			continue
+	request := pdfPageRange{}
+	tempDir := args[1]
+	if len(args) == 9 {
+		for i, target := range []*int{&request.first, &request.last, &request.defaultCount, &request.maxCount} {
+			*target, err = strconv.Atoi(args[i+4])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 		}
-		fmt.Printf("PAGE %d %d\n", i, pageCount)
-		runtime.Gosched()
-		if err := renderSinglePDFPage(doc, i, outPath, options); err != nil {
-			fmt.Fprintf(os.Stderr, "%v\n", err)
-			return 1
-		}
-		fmt.Printf("OUT %s\n", outPath)
-		runtime.GC()
-		runtime.Gosched()
+		tempDir = args[8]
+	}
+	options := render.Options{DPI: dpi, MaxPixels: maxPixels}
+	_, err = renderPDFPages(context.Background(), args[0], args[1], tempDir, options, request, true, func(page, total int) {
+		fmt.Printf("PAGE %d %d\n", page, total)
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	return 0
 }
 
-func hashFilePrefix(path string) (string, error) {
+func hashFilePrefix(ctx context.Context, path string, lowMem bool) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := f.Read(buf)
+		_, _ = h.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if lowMem {
+			runtime.Gosched()
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8]), nil
 }
 
-func loadCachedPDFPages(outDir string) ([]string, bool) {
-	raw, err := os.ReadFile(filepath.Join(outDir, "count.txt"))
-	if err != nil {
-		return nil, false
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || n <= 0 {
-		return nil, false
-	}
-	paths := make([]string, 0, n)
-	for i := 1; i <= n; i++ {
-		p := filepath.Join(outDir, fmt.Sprintf("page-%04d.png", i))
-		info, statErr := os.Stat(p)
-		if statErr != nil || info.Size() <= 0 {
-			return nil, false
-		}
-		paths = append(paths, p)
-	}
-	return paths, true
+func pdfPagePath(outDir string, page int) string {
+	return filepath.Join(outDir, fmt.Sprintf("page-%04d.png", page))
 }
 
-func runPDFSubprocess(ctx context.Context, pdfPath, outDir string, dpi float64, maxPixels int, onPage func(page, total int)) ([]string, error) {
+func isCachedPDFPage(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func loadCachedPDFPages(ctx context.Context, outDir string, request pdfPageRange) (renderedPDF, bool, error) {
+	raw, err := os.ReadFile(filepath.Join(outDir, "count.txt"))
+	if err != nil {
+		return renderedPDF{}, false, nil
+	}
+	total, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || total <= 0 {
+		return renderedPDF{}, false, nil
+	}
+	first, last, err := request.bounds(total)
+	if err != nil {
+		return renderedPDF{}, false, err
+	}
+	result := renderedPDF{first: first, total: total}
+	for page := first; page <= last; page++ {
+		if err := ctx.Err(); err != nil {
+			return renderedPDF{}, false, err
+		}
+		p := pdfPagePath(outDir, page)
+		if !isCachedPDFPage(p) {
+			return renderedPDF{}, false, nil
+		}
+		result.paths = append(result.paths, p)
+	}
+	return result, true, nil
+}
+
+func runPDFSubprocess(ctx context.Context, pdfPath, outDir string, dpi float64, maxPixels int, request pdfPageRange, onPage func(page, total int)) error {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	tempDir, err := os.MkdirTemp(outDir, "render-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tempDir)
+
 	exePath, err := os.Executable()
 	if err != nil {
 		exePath = os.Args[0]
 	}
-	cmd := exec.CommandContext(ctx, exePath, "--render-pdf", pdfPath, outDir, strconv.FormatFloat(dpi, 'f', 0, 64), strconv.Itoa(maxPixels))
+	cmd := exec.CommandContext(ctx, exePath, "--render-pdf", pdfPath, outDir, strconv.FormatFloat(dpi, 'f', -1, 64),
+		strconv.Itoa(maxPixels), strconv.Itoa(request.first), strconv.Itoa(request.last), strconv.Itoa(request.defaultCount),
+		strconv.Itoa(request.maxCount), tempDir)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return err
 	}
-	var paths []string
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "PAGE ") {
-			var p, tot int
-			if _, sErr := fmt.Sscanf(line, "PAGE %d %d", &p, &tot); sErr == nil && onPage != nil {
-				onPage(p, tot)
-			}
-		} else if strings.HasPrefix(line, "OUT ") {
-			p := strings.TrimSpace(strings.TrimPrefix(line, "OUT "))
-			if p != "" {
-				paths = append(paths, p)
+		if onPage != nil {
+			var page, total int
+			if _, err := fmt.Sscanf(scanner.Text(), "PAGE %d %d", &page, &total); err == nil {
+				onPage(page, total)
 			}
 		}
+	}
+	if scanner.Err() != nil {
+		_ = cmd.Process.Kill()
 	}
 	waitErr := cmd.Wait()
-	if ctx != nil && ctx.Err() != nil {
-		return nil, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := scanner.Err(); err != nil {
+		return err
 	}
 	if waitErr != nil {
-		msg := strings.TrimSpace(stderrBuf.String())
-		if msg != "" {
-			return nil, fmt.Errorf("%s (%w)", msg, waitErr)
+		if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+			return fmt.Errorf("%s (%w)", msg, waitErr)
 		}
-		return nil, waitErr
+		return waitErr
 	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("PDF renderer produced no pages")
-	}
-	_ = os.WriteFile(filepath.Join(outDir, "count.txt"), []byte(strconv.Itoa(len(paths))), 0o644)
-	return paths, nil
+	return nil
 }
 
-func renderPDFToPNGs(ctx context.Context, pdfPath string, dpi float64, onPage func(page, total int)) ([]string, error) {
+func renderPDFToPNGs(ctx context.Context, pdfPath string, dpi float64, request pdfPageRange, onPage func(page, total int)) (renderedPDF, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	lowMem := lowMemoryPDF.Load()
 	maxPixels := 40_000_000
 	if lowMem {
@@ -227,59 +279,70 @@ func renderPDFToPNGs(ctx context.Context, pdfPath string, dpi float64, onPage fu
 		dpi = 200
 	}
 
-	hashPrefix, err := hashFilePrefix(pdfPath)
+	hashPrefix, err := hashFilePrefix(ctx, pdfPath, lowMem)
 	if err != nil {
-		return nil, fmt.Errorf("read PDF: %w", err)
+		return renderedPDF{}, fmt.Errorf("read PDF: %w", err)
 	}
-	outDir := filepath.Join(config.SysDir(), "pdf_pages", fmt.Sprintf("%s_%ddpi_%dpx", hashPrefix, int(dpi), maxPixels))
-	if cached, ok := loadCachedPDFPages(outDir); ok {
-		debuglog.Log("pdf.cacheHit path=%s pages=%d", filepath.Base(pdfPath), len(cached))
-		return cached, nil
+	// Older cache entries can be missing glyphs from Symbol and embedded math fonts.
+	outDir := filepath.Join(config.SysDir(), "pdf_pages", fmt.Sprintf("v3_%s_%gdpi_%dpx", hashPrefix, dpi, maxPixels))
+	if result, ok, err := loadCachedPDFPages(ctx, outDir, request); ok || err != nil {
+		return result, err
 	}
+	if !lowMem {
+		return renderPDFPages(ctx, pdfPath, outDir, outDir, render.Options{DPI: dpi, MaxPixels: maxPixels}, request, false, onPage)
+	}
+	if err := runPDFSubprocess(ctx, pdfPath, outDir, dpi, maxPixels, request, onPage); err != nil {
+		return renderedPDF{}, err
+	}
+	result, ok, err := loadCachedPDFPages(ctx, outDir, request)
+	if err == nil && !ok {
+		err = fmt.Errorf("PDF renderer did not produce the requested pages")
+	}
+	return result, err
+}
 
-	debuglog.Log("pdf.read path=%s dpi=%.0f maxPixels=%d lowMem=%v", filepath.Base(pdfPath), dpi, maxPixels, lowMem)
-	if lowMem {
-		return runPDFSubprocess(ctx, pdfPath, outDir, dpi, maxPixels, onPage)
-	}
-
+func renderPDFPages(ctx context.Context, pdfPath, outDir, tempDir string, options render.Options, request pdfPageRange, worker bool, onPage func(page, total int)) (renderedPDF, error) {
 	data, err := os.ReadFile(pdfPath)
 	if err != nil {
-		return nil, fmt.Errorf("read PDF: %w", err)
+		return renderedPDF{}, fmt.Errorf("read PDF: %w", err)
 	}
 	doc, err := reader.Open(data)
 	if err != nil {
-		return nil, fmt.Errorf("open PDF: %w", err)
+		return renderedPDF{}, fmt.Errorf("open PDF: %w", err)
 	}
-	pageCount := doc.PageCount()
-	if pageCount <= 0 {
-		return nil, fmt.Errorf("PDF contains no pages")
+	total := doc.PageCount()
+	first, last, err := request.bounds(total)
+	if err != nil {
+		return renderedPDF{}, err
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return nil, err
+		return renderedPDF{}, err
 	}
-	options := render.Options{
-		DPI:       dpi,
-		MaxPixels: maxPixels,
+	result := renderedPDF{first: first, total: total}
+	for page := first; page <= last; page++ {
+		if err := ctx.Err(); err != nil {
+			return renderedPDF{}, err
+		}
+		outPath := pdfPagePath(outDir, page)
+		if !isCachedPDFPage(outPath) {
+			if onPage != nil {
+				onPage(page, total)
+			}
+			if err := renderSinglePDFPage(doc, page, outPath, tempDir, options); err != nil {
+				return renderedPDF{}, err
+			}
+			if worker {
+				runtime.GC()
+				runtime.Gosched()
+			}
+		}
+		result.paths = append(result.paths, outPath)
 	}
-	paths := make([]string, 0, pageCount)
-	for i := 1; i <= pageCount; i++ {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		outPath := filepath.Join(outDir, fmt.Sprintf("page-%04d.png", i))
-		if info, statErr := os.Stat(outPath); statErr == nil && info.Size() > 0 {
-			paths = append(paths, outPath)
-			continue
-		}
-		if onPage != nil {
-			onPage(i, pageCount)
-		}
-		debuglog.Log("pdf.render page=%d/%d", i, pageCount)
-		if err := renderSinglePDFPage(doc, i, outPath, options); err != nil {
-			return nil, err
-		}
-		paths = append(paths, outPath)
+	if err := ctx.Err(); err != nil {
+		return renderedPDF{}, err
 	}
-	_ = os.WriteFile(filepath.Join(outDir, "count.txt"), []byte(strconv.Itoa(len(paths))), 0o644)
-	return paths, nil
+	if err := config.AtomicWriteFile(filepath.Join(outDir, "count.txt"), []byte(strconv.Itoa(total)), 0o644); err != nil {
+		return renderedPDF{}, err
+	}
+	return result, nil
 }

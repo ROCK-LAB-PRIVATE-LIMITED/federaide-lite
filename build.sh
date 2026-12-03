@@ -62,6 +62,17 @@ build_win() {
         -o "$OUT_DIR/fedlite.exe" ./cmd/fedlite
 }
 
+build_macos() {
+    local arch asset
+    for arch in amd64 arm64; do
+        asset="fedlite-darwin-$arch"
+        echo "==> Building macOS $arch ($asset)..."
+        GOOS=darwin GOARCH="$arch" CGO_ENABLED=0 go build "${COMMON_FLAGS[@]}" \
+            ${COMMON_LDFLAGS:+-ldflags="$COMMON_LDFLAGS"} \
+            -o "$OUT_DIR/$asset" ./cmd/fedlite
+    done
+}
+
 build_android_arm64() {
     echo "==> Building Android arm64 (fedlite-android-arm64)..."
     GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build "${COMMON_FLAGS[@]}" \
@@ -88,6 +99,7 @@ build_iphone() {
 build_all() {
     build_host
     build_win
+    build_macos
     build_android_arm64
     build_iphone
     echo ""
@@ -105,6 +117,9 @@ case "$TARGET" in
     win|windows)
         build_win
         ;;
+    mac|macos|darwin)
+        build_macos
+        ;;
     droid|droid64|android-arm64|android)
         build_android_arm64
         ;;
@@ -116,7 +131,7 @@ case "$TARGET" in
         rm -rf "$OUT_DIR"
         ;;
     *)
-        echo "Usage: $0 [all|host|win|android|droid64|iphone|clean] [-bloated]"
+        echo "Usage: $0 [all|host|win|macos|android|droid64|iphone|clean] [-bloated]"
         exit 1
         ;;
 esac

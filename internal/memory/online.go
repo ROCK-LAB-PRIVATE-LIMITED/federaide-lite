@@ -37,9 +37,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/neurosnap/sentences/english"
-	"github.com/rock-lab/fedlight/internal/affect"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/llm"
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/llm"
 )
 
 var localEmbeddingsDisabled atomic.Bool

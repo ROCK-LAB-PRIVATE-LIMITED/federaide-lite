@@ -30,10 +30,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
-	"github.com/rock-lab/fedlight/internal/gitauth"
-	"github.com/rock-lab/fedlight/internal/store"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/gitauth"
+	"github.com/rock-lab/fedlite/internal/store"
 )
 
 var commitMu sync.Mutex

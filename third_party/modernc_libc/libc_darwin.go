@@ -202,7 +202,7 @@ func Xgethostuuid(t *TLS, id uintptr, wait uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v id=%v wait=%v, (%v:)", t, id, wait, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_GETHOSTUUID, id, wait, 0); err != 0 { // Cannot avoid the syscall here.
+	if _, _, err := unix.Syscall(unix.SYS_GETHOSTUUID, id, wait, 0); err != 0 { // Cannot avoid the syscall here.
 		if dmesgs {
 			dmesg("%v: %v FAIL", origin(1), err)
 		}
@@ -241,7 +241,7 @@ func Xfsctl(t *TLS, path uintptr, request ulong, data uintptr, options uint32) i
 		trc("t=%v path=%v request=%v data=%v options=%v, (%v:)", t, path, request, data, options, origin(2))
 	}
 	panic(todo(""))
-	// if _, _, err := ishSyscall6(unix.SYS_FSCTL, path, uintptr(request), data, uintptr(options), 0, 0); err != 0 {
+	// if _, _, err := unix.Syscall6(unix.SYS_FSCTL, path, uintptr(request), data, uintptr(options), 0, 0); err != 0 {
 	// 	t.setErrno(err)
 	// 	return -1
 	// }
@@ -282,7 +282,7 @@ func Xgetrusage(t *TLS, who int32, usage uintptr) int32 {
 		trc("t=%v who=%v usage=%v, (%v:)", t, who, usage, origin(2))
 	}
 	panic(todo(""))
-	// if _, _, err := ishSyscall(unix.SYS_GETRUSAGE, uintptr(who), usage, 0); err != 0 {
+	// if _, _, err := unix.Syscall(unix.SYS_GETRUSAGE, uintptr(who), usage, 0); err != 0 {
 	// 	t.setErrno(err)
 	// 	return -1
 	// }
@@ -620,7 +620,7 @@ func Xfchown(t *TLS, fd int32, owner types.Uid_t, group types.Gid_t) int32 {
 	if __ccgo_strace {
 		trc("t=%v fd=%v owner=%v group=%v, (%v:)", t, fd, owner, group, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_FCHOWN, uintptr(fd), uintptr(owner), uintptr(group)); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_FCHOWN, uintptr(fd), uintptr(owner), uintptr(group)); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -646,7 +646,7 @@ func Xmmap(t *TLS, addr uintptr, length types.Size_t, prot, flags, fd int32, off
 		trc("t=%v addr=%v length=%v fd=%v offset=%v, (%v:)", t, addr, length, fd, offset, origin(2))
 	}
 	// Cannot avoid the syscall here, addr sometimes matter.
-	data, _, err := ishSyscall6(unix.SYS_MMAP, addr, uintptr(length), uintptr(prot), uintptr(flags), uintptr(fd), uintptr(offset))
+	data, _, err := unix.Syscall6(unix.SYS_MMAP, addr, uintptr(length), uintptr(prot), uintptr(flags), uintptr(fd), uintptr(offset))
 	if err != 0 {
 		if dmesgs {
 			dmesg("%v: %v FAIL", origin(1), err)
@@ -666,7 +666,7 @@ func Xmunmap(t *TLS, addr uintptr, length types.Size_t) int32 {
 	if __ccgo_strace {
 		trc("t=%v addr=%v length=%v, (%v:)", t, addr, length, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_MUNMAP, addr, uintptr(length), 0); err != 0 { // Cannot avoid the syscall here, must pair with mmap.
+	if _, _, err := unix.Syscall(unix.SYS_MUNMAP, addr, uintptr(length), 0); err != 0 { // Cannot avoid the syscall here, must pair with mmap.
 		if dmesgs {
 			dmesg("%v: %v FAIL", origin(1), err)
 		}
@@ -705,7 +705,7 @@ func Xgetsockopt(t *TLS, sockfd, level, optname int32, optval, optlen uintptr) i
 	if __ccgo_strace {
 		trc("t=%v optname=%v optlen=%v, (%v:)", t, optname, optlen, origin(2))
 	}
-	if _, _, err := ishSyscall6(unix.SYS_GETSOCKOPT, uintptr(sockfd), uintptr(level), uintptr(optname), optval, optlen, 0); err != 0 {
+	if _, _, err := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(sockfd), uintptr(level), uintptr(optname), optval, optlen, 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -718,7 +718,7 @@ func Xsetsockopt(t *TLS, sockfd, level, optname int32, optval uintptr, optlen so
 	if __ccgo_strace {
 		trc("t=%v optname=%v optval=%v optlen=%v, (%v:)", t, optname, optval, optlen, origin(2))
 	}
-	if _, _, err := ishSyscall6(unix.SYS_SETSOCKOPT, uintptr(sockfd), uintptr(level), uintptr(optname), optval, uintptr(optlen), 0); err != 0 {
+	if _, _, err := unix.Syscall6(unix.SYS_SETSOCKOPT, uintptr(sockfd), uintptr(level), uintptr(optname), optval, uintptr(optlen), 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -735,7 +735,7 @@ func Xioctl(t *TLS, fd int32, request ulong, va uintptr) int32 {
 	if va != 0 {
 		argp = VaUintptr(&va)
 	}
-	n, _, err := ishSyscall(unix.SYS_IOCTL, uintptr(fd), uintptr(request), argp)
+	n, _, err := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(request), argp)
 	if err != 0 {
 		t.setErrno(err)
 		return -1
@@ -749,7 +749,7 @@ func Xgetsockname(t *TLS, sockfd int32, addr, addrlen uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v sockfd=%v addrlen=%v, (%v:)", t, sockfd, addrlen, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_GETSOCKNAME, uintptr(sockfd), addr, addrlen); err != 0 { // Cannot avoid the syscall here.
+	if _, _, err := unix.Syscall(unix.SYS_GETSOCKNAME, uintptr(sockfd), addr, addrlen); err != 0 { // Cannot avoid the syscall here.
 		if dmesgs {
 			dmesg("%v: fd %v: %v FAIL", origin(1), sockfd, err)
 		}
@@ -812,7 +812,7 @@ func Xumask(t *TLS, mask types.Mode_t) types.Mode_t {
 
 // // int execvp(const char *file, char *const argv[]);
 // func Xexecvp(t *TLS, file, argv uintptr) int32 {
-// 	if _, _, err := ishSyscall(unix.SYS_EXECVE, file, argv, Environ()); err != 0 {
+// 	if _, _, err := unix.Syscall(unix.SYS_EXECVE, file, argv, Environ()); err != 0 {
 // 		t.setErrno(err)
 // 		return -1
 // 	}
@@ -864,7 +864,7 @@ func Xrecv(t *TLS, sockfd int32, buf uintptr, len types.Size_t, flags int32) typ
 	if __ccgo_strace {
 		trc("t=%v sockfd=%v buf=%v len=%v flags=%v, (%v:)", t, sockfd, buf, len, flags, origin(2))
 	}
-	n, _, err := ishSyscall6(unix.SYS_RECVFROM, uintptr(sockfd), buf, uintptr(len), uintptr(flags), 0, 0)
+	n, _, err := unix.Syscall6(unix.SYS_RECVFROM, uintptr(sockfd), buf, uintptr(len), uintptr(flags), 0, 0)
 	if err != 0 {
 		t.setErrno(err)
 		return -1
@@ -878,7 +878,7 @@ func Xsend(t *TLS, sockfd int32, buf uintptr, len types.Size_t, flags int32) typ
 	if __ccgo_strace {
 		trc("t=%v sockfd=%v buf=%v len=%v flags=%v, (%v:)", t, sockfd, buf, len, flags, origin(2))
 	}
-	n, _, err := ishSyscall6(unix.SYS_SENDTO, uintptr(sockfd), buf, uintptr(len), uintptr(flags), 0, 0)
+	n, _, err := unix.Syscall6(unix.SYS_SENDTO, uintptr(sockfd), buf, uintptr(len), uintptr(flags), 0, 0)
 	if err != 0 {
 		t.setErrno(err)
 		return -1
@@ -892,7 +892,7 @@ func Xshutdown(t *TLS, sockfd, how int32) int32 {
 	if __ccgo_strace {
 		trc("t=%v how=%v, (%v:)", t, how, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_SHUTDOWN, uintptr(sockfd), uintptr(how), 0); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_SHUTDOWN, uintptr(sockfd), uintptr(how), 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -905,7 +905,7 @@ func Xgetpeername(t *TLS, sockfd int32, addr uintptr, addrlen uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v sockfd=%v addr=%v addrlen=%v, (%v:)", t, sockfd, addr, addrlen, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_GETPEERNAME, uintptr(sockfd), addr, uintptr(addrlen)); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_GETPEERNAME, uintptr(sockfd), addr, uintptr(addrlen)); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -918,7 +918,7 @@ func Xsocket(t *TLS, domain, type1, protocol int32) int32 {
 	if __ccgo_strace {
 		trc("t=%v protocol=%v, (%v:)", t, protocol, origin(2))
 	}
-	n, _, err := ishSyscall(unix.SYS_SOCKET, uintptr(domain), uintptr(type1), uintptr(protocol))
+	n, _, err := unix.Syscall(unix.SYS_SOCKET, uintptr(domain), uintptr(type1), uintptr(protocol))
 	if err != 0 {
 		t.setErrno(err)
 		return -1
@@ -932,7 +932,7 @@ func Xbind(t *TLS, sockfd int32, addr uintptr, addrlen uint32) int32 {
 	if __ccgo_strace {
 		trc("t=%v sockfd=%v addr=%v addrlen=%v, (%v:)", t, sockfd, addr, addrlen, origin(2))
 	}
-	n, _, err := ishSyscall(unix.SYS_BIND, uintptr(sockfd), addr, uintptr(addrlen))
+	n, _, err := unix.Syscall(unix.SYS_BIND, uintptr(sockfd), addr, uintptr(addrlen))
 	if err != 0 {
 		t.setErrno(err)
 		return -1
@@ -946,7 +946,7 @@ func Xconnect(t *TLS, sockfd int32, addr uintptr, addrlen uint32) int32 {
 	if __ccgo_strace {
 		trc("t=%v sockfd=%v addr=%v addrlen=%v, (%v:)", t, sockfd, addr, addrlen, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_CONNECT, uintptr(sockfd), addr, uintptr(addrlen)); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_CONNECT, uintptr(sockfd), addr, uintptr(addrlen)); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -959,7 +959,7 @@ func Xlisten(t *TLS, sockfd, backlog int32) int32 {
 	if __ccgo_strace {
 		trc("t=%v backlog=%v, (%v:)", t, backlog, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_LISTEN, uintptr(sockfd), uintptr(backlog), 0); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_LISTEN, uintptr(sockfd), uintptr(backlog), 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -973,7 +973,7 @@ func Xaccept(t *TLS, sockfd int32, addr uintptr, addrlen uintptr) int32 {
 		trc("t=%v sockfd=%v addr=%v addrlen=%v, (%v:)", t, sockfd, addr, addrlen, origin(2))
 	}
 	panic(todo(""))
-	// n, _, err := ishSyscall6(unix.SYS_ACCEPT4, uintptr(sockfd), addr, uintptr(addrlen), 0, 0, 0)
+	// n, _, err := unix.Syscall6(unix.SYS_ACCEPT4, uintptr(sockfd), addr, uintptr(addrlen), 0, 0, 0)
 	// if err != 0 {
 	// 	t.setErrno(err)
 	// 	return -1
@@ -994,7 +994,7 @@ func Xaccept(t *TLS, sockfd int32, addr uintptr, addrlen uintptr) int32 {
 //
 // // int setrlimit(int resource, const struct rlimit *rlim);
 // func Xsetrlimit64(t *TLS, resource int32, rlim uintptr) int32 {
-// 	if _, _, err := ishSyscall(unix.SYS_SETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
+// 	if _, _, err := unix.Syscall(unix.SYS_SETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
 // 		t.setErrno(err)
 // 		return -1
 // 	}
@@ -1671,7 +1671,7 @@ func Xfputs(t *TLS, s, stream uintptr) int32 {
 		trc("t=%v stream=%v, (%v:)", t, stream, origin(2))
 	}
 	panic(todo(""))
-	// if _, _, err := ishSyscall(unix.SYS_WRITE, uintptr(file(stream).fd()), s, uintptr(Xstrlen(t, s))); err != 0 {
+	// if _, _, err := unix.Syscall(unix.SYS_WRITE, uintptr(file(stream).fd()), s, uintptr(Xstrlen(t, s))); err != 0 {
 	// 	return -1
 	// }
 
@@ -1921,7 +1921,7 @@ func Xgetattrlist(t *TLS, path, attrList, attrBuf uintptr, attrBufSize types.Siz
 	if __ccgo_strace {
 		trc("t=%v attrBuf=%v attrBufSize=%v options=%v, (%v:)", t, attrBuf, attrBufSize, options, origin(2))
 	}
-	if _, _, err := ishSyscall6(unix.SYS_GETATTRLIST, path, attrList, attrBuf, uintptr(attrBufSize), uintptr(options), 0); err != 0 { // Cannot avoid the syscall here.
+	if _, _, err := unix.Syscall6(unix.SYS_GETATTRLIST, path, attrList, attrBuf, uintptr(attrBufSize), uintptr(options), 0); err != 0 { // Cannot avoid the syscall here.
 		if dmesgs {
 			dmesg("%v: %v FAIL", origin(1), err)
 		}
@@ -1940,7 +1940,7 @@ func Xsetattrlist(t *TLS, path, attrList, attrBuf uintptr, attrBufSize types.Siz
 	if __ccgo_strace {
 		trc("t=%v attrBuf=%v attrBufSize=%v options=%v, (%v:)", t, attrBuf, attrBufSize, options, origin(2))
 	}
-	if _, _, err := ishSyscall6(unix.SYS_SETATTRLIST, path, attrList, attrBuf, uintptr(attrBufSize), uintptr(options), 0); err != 0 { // Cannot avoid the syscall here.
+	if _, _, err := unix.Syscall6(unix.SYS_SETATTRLIST, path, attrList, attrBuf, uintptr(attrBufSize), uintptr(options), 0); err != 0 { // Cannot avoid the syscall here.
 		if dmesgs {
 			dmesg("%v: %v FAIL", origin(1), err)
 		}
@@ -2215,7 +2215,7 @@ func Xwritev(t *TLS, fd int32, iov uintptr, iovcnt int32) types.Ssize_t {
 	// if dmesgs {
 	// 	dmesg("%v: fd %v iov %#x iovcnt %v", origin(1), fd, iov, iovcnt)
 	// }
-	r, _, err := ishSyscall(unix.SYS_WRITEV, uintptr(fd), iov, uintptr(iovcnt))
+	r, _, err := unix.Syscall(unix.SYS_WRITEV, uintptr(fd), iov, uintptr(iovcnt))
 	if err != 0 {
 		if dmesgs {
 			dmesg("%v: %v FAIL", origin(1), err)
@@ -2464,7 +2464,7 @@ func Xopen64(t *TLS, pathname uintptr, flags int32, args uintptr) int32 {
 		mode = (types.Mode_t)(VaUint32(&args))
 	}
 	fdcwd := fcntl.AT_FDCWD
-	n, _, err := ishSyscall6(unix.SYS_OPENAT, uintptr(fdcwd), pathname, uintptr(flags), uintptr(mode), 0, 0)
+	n, _, err := unix.Syscall6(unix.SYS_OPENAT, uintptr(fdcwd), pathname, uintptr(flags), uintptr(mode), 0, 0)
 	if err != 0 {
 		// if dmesgs {
 		// 	dmesg("%v: %q %#x: %v", origin(1), GoString(pathname), flags, err)
@@ -2484,7 +2484,7 @@ func Xgetrlimit(t *TLS, resource int32, rlim uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v resource=%v rlim=%v, (%v:)", t, resource, rlim, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_GETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_GETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}
@@ -2497,7 +2497,7 @@ func Xsetrlimit(t *TLS, resource int32, rlim uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v resource=%v rlim=%v, (%v:)", t, resource, rlim, origin(2))
 	}
-	if _, _, err := ishSyscall(unix.SYS_SETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
+	if _, _, err := unix.Syscall(unix.SYS_SETRLIMIT, uintptr(resource), uintptr(rlim), 0); err != 0 {
 		t.setErrno(err)
 		return -1
 	}

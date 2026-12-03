@@ -30,7 +30,7 @@ import (
 	"time"
 
 	gopty "github.com/aymanbagabas/go-pty"
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/debuglog"
 )
 
 // TerminalPromptCallback handles a prompt explicitly deferred to the user by the agent via ask_user=true.

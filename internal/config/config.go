@@ -330,7 +330,11 @@ func (p *Paths) NoMemSessionsDir() string {
 }
 
 func (p *Paths) DBPath() string {
-	return filepath.Join(p.TeamDir(), ".fedlite_state.db")
+	return TeamDBPath(p.TeamDir())
+}
+
+func TeamDBPath(teamDir string) string {
+	return filepath.Join(teamDir, ".fedlite_state.db")
 }
 
 func (p *Paths) TeamTag() string {

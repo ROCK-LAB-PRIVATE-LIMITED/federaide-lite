@@ -25,11 +25,11 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/llm"
-	"github.com/rock-lab/fedlight/internal/memory"
-	"github.com/rock-lab/fedlight/internal/tools"
-	"github.com/rock-lab/fedlight/internal/tui"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/memory"
+	"github.com/rock-lab/fedlite/internal/tools"
+	"github.com/rock-lab/fedlite/internal/tui"
 )
 
 var buildStamp = "dev"

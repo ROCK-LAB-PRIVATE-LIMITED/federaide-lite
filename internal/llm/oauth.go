@@ -39,7 +39,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/config"
+	"github.com/rock-lab/fedlite/internal/config"
 )
 
 const (

@@ -19,13 +19,11 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -36,10 +34,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/rock-lab/fedlight/internal/config"
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/debuglog"
 	"golang.org/x/net/html"
 	"websearch"
 	"websearch/provider"
@@ -101,7 +98,7 @@ var (
 
 // ExpandAmpersandRefs expands &file and &folder tokens inside the workspace.
 // Single text files use numbered lines; image files attach via [Attached Image: ...];
-// folders recursively attach all UTF-8 non-binary text files with `--- relpath ---` headers (matching textIDE m+ctrl+c).
+// folders recursively attach UTF-8 text with `--- relpath ---` headers within a byte budget.
 func ExpandAmpersandRefs(workspaceDir, prompt string, logFn func(string)) string {
 	return ExpandAmpersandRefsContext(context.Background(), workspaceDir, prompt, logFn)
 }
@@ -125,9 +122,18 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 		return false
 	}
 
+	lowMem := lowMemoryPDF.Load()
+	textBudget, maxLines := 2*1024*1024, 3000
+	mediaRemaining := 6
+	if lowMem {
+		textBudget, maxLines = 512*1024, 1500
+	}
 	var out strings.Builder
 	cursor := 0
 	for _, m := range locs {
+		if ctx != nil && ctx.Err() != nil {
+			return prompt
+		}
 		out.WriteString(prompt[cursor:m[0]])
 		cursor = m[1]
 		if inProtected(m[4]) {
@@ -172,7 +178,16 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 		slashDisp := filepath.ToSlash(dispPath)
 		if !info.IsDir() {
 			ext := strings.ToLower(filepath.Ext(safePath))
+			if !info.Mode().IsRegular() {
+				out.WriteString(fullMatch)
+				continue
+			}
+			if lowMem && mediaRemaining == 0 && (ampersandImageExts[ext] || ext == ".pdf") {
+				out.WriteString(leadingWS + fmt.Sprintf("[Attachment limit reached: %s]", slashDisp) + suffix)
+				continue
+			}
 			if ampersandImageExts[ext] {
+				mediaRemaining--
 				if logFn != nil {
 					logFn("Attached image: " + slashDisp)
 				}
@@ -183,7 +198,11 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 				if logFn != nil {
 					logFn("Rendering PDF '" + slashDisp + "' to PNG...")
 				}
-				pages, pErr := renderPDFToPNGs(ctx, safePath, 0, func(page, total int) {
+				request := pdfPageRange{}
+				if lowMem {
+					request.maxCount = mediaRemaining
+				}
+				result, pErr := renderPDFToPNGs(ctx, safePath, 0, request, func(page, total int) {
 					if logFn != nil && total > 1 && (page == 1 || page%5 == 0 || page == total) {
 						logFn(fmt.Sprintf("Rendering PDF '%s': page %d/%d...", slashDisp, page, total))
 					}
@@ -195,21 +214,25 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 					out.WriteString(fullMatch)
 					continue
 				}
+				mediaRemaining -= len(result.paths)
 				if logFn != nil {
-					logFn(fmt.Sprintf("Attached PDF '%s' (%d page(s) rendered as PNG)", slashDisp, len(pages)))
+					logFn(fmt.Sprintf("Attached PDF '%s' (%d of %d pages rendered as PNG)", slashDisp, len(result.paths), result.total))
 				}
-				var imgTags strings.Builder
-				imgTags.WriteString(leadingWS)
-				for idx, p := range pages {
-					imgTags.WriteString(fmt.Sprintf("\n[Attached Image: %s]\n", p))
-					if idx == len(pages)-1 {
-						imgTags.WriteString(suffix)
-					}
+				out.WriteString(leadingWS)
+				for _, page := range result.paths {
+					fmt.Fprintf(&out, "\n[Attached Image: %s]\n", page)
 				}
-				out.WriteString(imgTags.String())
+				if len(result.paths) < result.total {
+					fmt.Fprintf(&out, "(Attached the first %d of %d pages. Use read on %q to inspect later pages.)", len(result.paths), result.total, slashDisp)
+				}
+				out.WriteString(suffix)
 				continue
 			}
-			rawBytes, rErr := os.ReadFile(safePath)
+			if textBudget <= 0 {
+				out.WriteString(leadingWS + fmt.Sprintf("[Attachment limit reached: %s]", slashDisp) + suffix)
+				continue
+			}
+			data, clipped, rErr := readTextPrefix(safePath, textBudget)
 			if rErr != nil {
 				if logFn != nil {
 					logFn(fmt.Sprintf("Failed to read %s: %v", slashDisp, rErr))
@@ -217,15 +240,13 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 				out.WriteString(fullMatch)
 				continue
 			}
-			if bytes.IndexByte(rawBytes, 0) != -1 || !utf8.Valid(rawBytes) {
-				if logFn != nil {
-					logFn("Skipped binary/non-UTF8 file: " + slashDisp)
-				}
-				out.WriteString(fullMatch)
-				continue
-			}
-			lines := strings.Split(strings.ReplaceAll(string(rawBytes), "\r\n", "\n"), "\n")
+			lines, extraLines := textLines(data, maxLines)
+			clipped = clipped || extraLines
 			numbered := FormatNumberedLines(lines, 1, len(lines))
+			textBudget = max(0, textBudget-len(numbered)-len(slashDisp)-1)
+			if clipped {
+				numbered += "\n... (Attachment truncated. Use read to inspect more lines.)"
+			}
 			if logFn != nil {
 				logFn(fmt.Sprintf("Attached file '%s' (%d lines)", slashDisp, len(lines)))
 			}
@@ -233,61 +254,40 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 			continue
 		}
 
-		// Directory: mirror textIDE.py (m + ctrl+c) by collecting all UTF-8 non-binary text files with `--- relpath ---` headers
-		var chunks []string
-		var addedNames []string
-		seen := map[string]bool{}
-		_ = filepath.WalkDir(safePath, func(p string, d fs.DirEntry, wErr error) error {
-			if wErr != nil {
-				return nil
+		if textBudget <= 0 {
+			out.WriteString(leadingWS + fmt.Sprintf("[Attachment limit reached: %s]", slashDisp) + suffix)
+			continue
+		}
+		folder, err := readTextFolder(ctx, safePath, false, lowMem, min(textBudget, textFolderBudget(lowMem)))
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return prompt
 			}
-			if d.IsDir() {
-				if p != safePath && ampersandIgnoreDirs[d.Name()] {
-					return filepath.SkipDir
-				}
-				return nil
+			if logFn != nil {
+				logFn(fmt.Sprintf("Failed to read %s: %v", slashDisp, err))
 			}
-			resolved := filepath.Clean(p)
-			if realP, rErr := filepath.EvalSymlinks(p); rErr == nil {
-				resolved = realP
-			}
-			if seen[resolved] {
-				return nil
-			}
-			seen[resolved] = true
-
-			rawBytes, rErr := os.ReadFile(p)
-			if rErr != nil || bytes.IndexByte(rawBytes, 0) != -1 || !utf8.Valid(rawBytes) {
-				return nil
-			}
-			relHeader, rErr := filepath.Rel(safePath, p)
-			if rErr != nil {
-				relHeader = filepath.Base(p)
-			}
-			relSlash := filepath.ToSlash(relHeader)
-			addedNames = append(addedNames, relSlash)
-			chunks = append(chunks, fmt.Sprintf("--- %s ---\n%s", relSlash, string(rawBytes)))
-			return nil
-		})
-
-		if len(chunks) == 0 {
+			out.WriteString(fullMatch)
+			continue
+		}
+		if len(folder.names) == 0 && folder.skipped == 0 && !folder.incomplete {
 			if logFn != nil {
 				logFn("No decodable text files found in " + slashDisp)
 			}
 			out.WriteString(leadingWS + fmt.Sprintf("[No readable text files in %s]", slashDisp) + suffix)
-		} else {
-			previewList := addedNames
-			extraNote := ""
-			if len(previewList) > 6 {
-				extraNote = fmt.Sprintf(", +%d more", len(previewList)-6)
-				previewList = previewList[:6]
-			}
-			preview := strings.Join(previewList, ", ") + extraNote
-			if logFn != nil {
-				logFn(fmt.Sprintf("Attached %d text file(s) from '%s': %s", len(chunks), slashDisp, preview))
-			}
-			out.WriteString(leadingWS + fmt.Sprintf("\n<!-- FEDLITE_ATTACH_DIR path=%q count=%d files=%q -->\n%s\n<!-- /FEDLITE_ATTACH_DIR -->\n", slashDisp, len(chunks), preview, strings.Join(chunks, "\n\n")) + suffix)
+			continue
 		}
+		preview := strings.Join(folder.names[:min(6, len(folder.names))], ", ")
+		if len(folder.names) > 6 {
+			preview += fmt.Sprintf(", +%d more", len(folder.names)-6)
+		}
+		if logFn != nil {
+			logFn(fmt.Sprintf("Attached %d text file(s) from '%s': %s", len(folder.names), slashDisp, preview))
+		}
+		textBudget = max(0, textBudget-len(folder.text)-len(slashDisp)-1)
+		out.WriteString(leadingWS)
+		fmt.Fprintf(&out, "\n<!-- FEDLITE_ATTACH_DIR path=%q count=%d files=%q -->\n%s", slashDisp, len(folder.names), preview, folder.text)
+		out.WriteString(folder.omissionNote())
+		out.WriteString("\n<!-- /FEDLITE_ATTACH_DIR -->\n" + suffix)
 	}
 	out.WriteString(prompt[cursor:])
 	return out.String()

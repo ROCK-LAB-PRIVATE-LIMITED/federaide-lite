@@ -34,11 +34,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/debuglog"
 )
 
 // RunAskpassClient runs as a short-lived subprocess invoked by Git via GIT_ASKPASS.
-// Usage: fedlight --git-askpass-client <host:port> <capHex> <claimedFile> <alarmFile> <git_prompt...>
+// Usage: fedlite --git-askpass-client <host:port> <capHex> <claimedFile> <alarmFile> <git_prompt...>
 func RunAskpassClient(args []string) int {
 	if len(args) < 5 {
 		return 1

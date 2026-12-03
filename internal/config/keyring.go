@@ -113,7 +113,7 @@ func (k *Keystore) IsOSKeychainAvailable() bool {
 	if forceDisableOSKeychain.Load() || !k.useOS {
 		return false
 	}
-	_, err := keyring.Get(AppServiceName, "__fedlight_probe__")
+	_, err := keyring.Get(AppServiceName, "__fedlite_probe__")
 	return err == nil || errors.Is(err, keyring.ErrNotFound)
 }
 
@@ -121,7 +121,7 @@ func (k *Keystore) NeedsUnlock() bool {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	if !forceDisableOSKeychain.Load() && k.useOS {
-		_, err := keyring.Get(AppServiceName, "__fedlight_probe__")
+		_, err := keyring.Get(AppServiceName, "__fedlite_probe__")
 		if err == nil || errors.Is(err, keyring.ErrNotFound) {
 			return false
 		}
