@@ -219,12 +219,12 @@ func renderPDFToPNGs(ctx context.Context, pdfPath string, dpi float64, onPage fu
 	lowMem := lowMemoryPDF.Load()
 	maxPixels := 40_000_000
 	if lowMem {
-		if dpi <= 0 || dpi > 72 {
-			dpi = 72
+		if dpi <= 0 || dpi > 110 {
+			dpi = 110
 		}
-		maxPixels = 1_200_000
+		maxPixels = 1_500_000
 	} else if dpi <= 0 {
-		dpi = 150
+		dpi = 200
 	}
 
 	hashPrefix, err := hashFilePrefix(pdfPath)

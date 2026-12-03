@@ -1,111 +1,137 @@
-/*
- * FEDERaiDE-Lite is a TUI agent harness that runs (almost) everywhere.
- * Copyright (C) 2026-2027  ROCK LAB PRIVATE LIMITED
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as published
- * by the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 package tools
 
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"unicode"
 )
 
-// Adobe Symbol.afm character widths (0..255) in 1000-unit em space.
-var symbolFontWidths = map[byte]uint16{
-	0x20: 250, 0x21: 333, 0x22: 713, 0x23: 500, 0x24: 549, 0x25: 833, 0x26: 778, 0x27: 439,
-	0x28: 333, 0x29: 333, 0x2a: 500, 0x2b: 549, 0x2c: 250, 0x2d: 549, 0x2e: 250, 0x2f: 278,
-	0x30: 500, 0x31: 500, 0x32: 500, 0x33: 500, 0x34: 500, 0x35: 500, 0x36: 500, 0x37: 500,
-	0x38: 500, 0x39: 500, 0x3a: 278, 0x3b: 278, 0x3c: 549, 0x3d: 549, 0x3e: 549, 0x3f: 444,
-	0x40: 549, 0x41: 722, 0x42: 667, 0x43: 722, 0x44: 612, 0x45: 611, 0x46: 763, 0x47: 603,
-	0x48: 722, 0x49: 333, 0x4a: 631, 0x4b: 722, 0x4c: 686, 0x4d: 889, 0x4e: 722, 0x4f: 722,
-	0x50: 768, 0x51: 741, 0x52: 556, 0x53: 592, 0x54: 611, 0x55: 690, 0x56: 439, 0x57: 768,
-	0x58: 645, 0x59: 795, 0x5a: 611, 0x5b: 333, 0x5c: 863, 0x5d: 333, 0x5e: 658, 0x5f: 500,
-	0x60: 500, 0x61: 631, 0x62: 549, 0x63: 549, 0x64: 494, 0x65: 439, 0x66: 521, 0x67: 411,
-	0x68: 603, 0x69: 329, 0x6a: 603, 0x6b: 549, 0x6c: 549, 0x6d: 576, 0x6e: 521, 0x6f: 549,
-	0x70: 549, 0x71: 521, 0x72: 549, 0x73: 603, 0x74: 439, 0x75: 576, 0x76: 713, 0x77: 686,
-	0x78: 493, 0x79: 686, 0x7a: 494, 0x7b: 480, 0x7c: 200, 0x7d: 480, 0x7e: 549,
-	0xa2: 247, 0xa3: 549, 0xa4: 167, 0xa5: 713, 0xa6: 500, 0xab: 1042, 0xac: 987, 0xad: 603,
-	0xae: 987, 0xaf: 603, 0xb0: 400, 0xb1: 549, 0xb2: 411, 0xb3: 549, 0xb4: 549, 0xb5: 713,
-	0xb6: 494, 0xb7: 460, 0xb8: 549, 0xb9: 549, 0xba: 549, 0xbb: 549, 0xbc: 1000, 0xc0: 823,
-	0xc1: 686, 0xc2: 795, 0xc3: 987, 0xc4: 768, 0xc5: 768, 0xc6: 823, 0xc7: 768, 0xc8: 768,
-	0xc9: 713, 0xca: 713, 0xcb: 713, 0xcc: 713, 0xcd: 713, 0xce: 713, 0xcf: 713, 0xd0: 768,
-	0xd1: 713, 0xd5: 823, 0xd6: 549, 0xd7: 250, 0xd8: 713, 0xd9: 603, 0xda: 603, 0xdb: 1042,
-	0xdc: 987, 0xdd: 603, 0xde: 987, 0xe1: 329, 0xe5: 713, 0xf1: 329, 0xf2: 274,
+type vecGlyphSpec struct {
+	w      float64 // advance width in 1000-unit em space
+	bold   bool    // slightly heavier stroke (e.g. uppercase / large ops)
+	path   string  // M x y | L x y | C x1 y1 x2 y2 x3 y3 | Z | D cx cy r
+	isOp   bool
+	isRel  bool
+	isLg   bool
+	limits bool
 }
 
-type symSpec struct {
-	b       byte
-	isOp    bool
-	isRel   bool
-	isLarge bool
-	limits  bool
-}
+var latexVecGlyphs = map[string]vecGlyphSpec{
+	// Uppercase Greek (cap=700)
+	"Gamma":   {w: 580, bold: true, path: "M 110 0 L 110 700 L 500 700"},
+	"Delta":   {w: 680, bold: true, path: "M 70 0 L 340 700 L 610 0 Z"},
+	"Theta":   {w: 740, bold: true, path: "M 370 700 C 170 700 80 540 80 350 C 80 160 170 0 370 0 C 570 0 660 160 660 350 C 660 540 570 700 370 700 Z M 220 350 L 520 350"},
+	"Lambda":  {w: 680, bold: true, path: "M 70 0 L 340 700 L 610 0"},
+	"Xi":      {w: 620, bold: true, path: "M 90 700 L 530 700 M 140 360 L 480 360 M 90 0 L 530 0"},
+	"Pi":      {w: 720, bold: true, path: "M 120 0 L 120 700 L 600 700 L 600 0"},
+	"Sigma":   {w: 640, bold: true, path: "M 550 700 L 90 700 L 350 350 L 90 0 L 550 0"},
+	"Upsilon": {w: 680, bold: true, path: "M 340 0 L 340 340 L 110 700 M 340 340 L 570 700"},
+	"Phi":     {w: 740, bold: true, path: "M 370 720 L 370 -20 M 370 560 C 180 560 100 460 100 350 C 100 240 180 140 370 140 C 560 140 640 240 640 350 C 640 460 560 560 370 560 Z"},
+	"Psi":     {w: 740, bold: true, path: "M 370 700 L 370 0 M 120 620 C 120 240 620 240 620 620"},
+	"Omega":   {w: 760, bold: true, path: "M 80 0 L 250 0 C 100 180 100 700 380 700 C 660 700 660 180 510 0 L 680 0"},
 
-var latexSymbols = map[string]symSpec{
-	// Uppercase Greek
-	"Alpha": {b: 'A'}, "Beta": {b: 'B'}, "Gamma": {b: 'G'}, "Delta": {b: 'D'},
-	"Epsilon": {b: 'E'}, "Zeta": {b: 'Z'}, "Eta": {b: 'H'}, "Theta": {b: 'Q'},
-	"Iota": {b: 'I'}, "Kappa": {b: 'K'}, "Lambda": {b: 'L'}, "Mu": {b: 'M'},
-	"Nu": {b: 'N'}, "Xi": {b: 'X'}, "Omicron": {b: 'O'}, "Pi": {b: 'P'},
-	"Rho": {b: 'R'}, "Sigma": {b: 'S'}, "Tau": {b: 'T'}, "Upsilon": {b: 'U'},
-	"Phi": {b: 'F'}, "Chi": {b: 'C'}, "Psi": {b: 'Y'}, "Omega": {b: 'W'},
-	// Lowercase Greek
-	"alpha": {b: 'a'}, "beta": {b: 'b'}, "gamma": {b: 'g'}, "delta": {b: 'd'},
-	"epsilon": {b: 'e'}, "varepsilon": {b: 'e'}, "zeta": {b: 'z'}, "eta": {b: 'h'},
-	"theta": {b: 'q'}, "vartheta": {b: 'J'}, "iota": {b: 'i'}, "kappa": {b: 'k'},
-	"lambda": {b: 'l'}, "mu": {b: 'm'}, "nu": {b: 'n'}, "xi": {b: 'x'},
-	"omicron": {b: 'o'}, "pi": {b: 'p'}, "varpi": {b: 'v'}, "rho": {b: 'r'},
-	"varrho": {b: 'r'}, "sigma": {b: 's'}, "varsigma": {b: 'V'}, "tau": {b: 't'},
-	"upsilon": {b: 'u'}, "phi": {b: 'f'}, "varphi": {b: 'j'}, "chi": {b: 'c'},
-	"psi": {b: 'y'}, "omega": {b: 'w'},
-	// Operators, relations, arrows, logic
-	"partial": {b: 0xb6}, "nabla": {b: 0xd1}, "infty": {b: 0xa5},
-	"forall": {b: 0x22}, "exists": {b: 0x24}, "aleph": {b: 0xc0},
-	"Im": {b: 0xc1}, "Re": {b: 0xc2}, "wp": {b: 0xc3},
-	"emptyset": {b: 0xc6}, "varnothing": {b: 0xc6}, "angle": {b: 0xd0},
-	"prime": {b: 0xa2}, "circ": {b: 0xb0, isOp: true}, "degree": {b: 0xb0},
-	"bullet": {b: 0xb7, isOp: true}, "cdot": {b: 0xd7, isOp: true},
-	"times": {b: 0xb4, isOp: true}, "div": {b: 0xb8, isOp: true},
-	"pm": {b: 0xb1, isOp: true}, "otimes": {b: 0xc4, isOp: true}, "oplus": {b: 0xc5, isOp: true},
-	"cap": {b: 0xc7, isOp: true}, "cup": {b: 0xc8, isOp: true},
-	"wedge": {b: 0xd9, isOp: true}, "land": {b: 0xd9, isOp: true},
-	"vee": {b: 0xda, isOp: true}, "lor": {b: 0xda, isOp: true},
-	"neg": {b: 0xd8}, "lnot": {b: 0xd8},
-	"leq": {b: 0xa3, isRel: true}, "le": {b: 0xa3, isRel: true},
-	"geq": {b: 0xb3, isRel: true}, "ge": {b: 0xb3, isRel: true},
-	"neq": {b: 0xb9, isRel: true}, "ne": {b: 0xb9, isRel: true},
-	"equiv": {b: 0xba, isRel: true}, "approx": {b: 0xbb, isRel: true},
-	"propto": {b: 0xb5, isRel: true}, "sim": {b: 0x7e, isRel: true},
-	"cong": {b: 0x40, isRel: true}, "perp": {b: 0x5e, isRel: true},
-	"in": {b: 0xce, isRel: true}, "notin": {b: 0xcf, isRel: true},
-	"subset": {b: 0xcc, isRel: true}, "subseteq": {b: 0xcd, isRel: true},
-	"supset": {b: 0xc9, isRel: true}, "supseteq": {b: 0xca, isRel: true},
-	"to": {b: 0xae, isRel: true}, "rightarrow": {b: 0xae, isRel: true},
-	"leftarrow": {b: 0xac, isRel: true}, "leftrightarrow": {b: 0xab, isRel: true},
-	"uparrow": {b: 0xad}, "downarrow": {b: 0xaf},
-	"Rightarrow": {b: 0xde, isRel: true}, "implies": {b: 0xde, isRel: true},
-	"Leftarrow": {b: 0xdc, isRel: true}, "Leftrightarrow": {b: 0xdb, isRel: true},
-	"iff":  {b: 0xdb, isRel: true},
-	"dots": {b: 0xbc}, "ldots": {b: 0xbc}, "cdots": {b: 0xbc},
-	"langle": {b: 0xe1}, "rangle": {b: 0xf1},
-	"sum":  {b: 0xe5, isLarge: true, limits: true},
-	"prod": {b: 0xd5, isLarge: true, limits: true},
-	"int":  {b: 0xf2, isLarge: true, limits: false},
+	// Lowercase Greek (x-height=500, desc=-200)
+	"alpha":      {w: 610, path: "M 540 460 C 430 180 350 0 220 0 C 100 0 70 130 70 250 C 70 400 150 500 260 500 C 380 500 430 290 470 120 C 490 30 520 0 570 20"},
+	"beta":       {w: 580, path: "M 110 -180 L 110 520 C 110 670 230 720 350 720 C 460 720 510 650 510 570 C 510 470 410 420 260 400 C 440 390 530 300 530 180 C 530 60 420 0 280 0 C 200 0 150 30 110 80"},
+	"gamma":      {w: 520, path: "M 60 430 C 100 500 160 500 210 360 L 290 60 C 310 -10 280 -190 250 -190 C 220 -190 220 -50 270 60 L 470 500"},
+	"delta":      {w: 520, path: "M 420 670 C 320 730 160 680 200 560 C 250 420 460 360 460 180 C 460 50 350 0 240 0 C 120 0 60 90 60 210 C 60 340 160 420 320 420"},
+	"epsilon":    {w: 480, path: "M 410 440 C 340 510 120 510 120 370 C 120 280 230 260 320 260 M 320 260 C 180 260 90 200 90 110 C 90 0 300 -10 410 70"},
+	"varepsilon": {w: 480, path: "M 410 440 C 340 510 120 510 120 370 C 120 280 230 260 320 260 M 320 260 C 180 260 90 200 90 110 C 90 0 300 -10 410 70"},
+	"zeta":       {w: 480, path: "M 120 640 C 220 700 360 680 410 640 C 210 480 80 290 80 130 C 80 10 190 -20 310 -30 C 410 -40 420 -170 290 -190"},
+	"eta":        {w: 560, path: "M 60 420 C 110 500 160 500 160 390 L 160 0 M 160 320 C 210 460 320 500 390 500 C 460 500 480 430 480 330 L 480 -180"},
+	"theta":      {w: 520, path: "M 260 690 C 130 690 80 540 80 340 C 80 140 130 0 260 0 C 390 0 440 140 440 340 C 440 540 390 690 260 690 Z M 85 350 L 435 350"},
+	"vartheta":   {w: 520, path: "M 260 690 C 130 690 80 540 80 340 C 80 140 130 0 260 0 C 390 0 440 140 440 340 C 440 540 390 690 260 690 Z M 85 350 L 435 350"},
+	"iota":       {w: 320, path: "M 170 490 L 140 120 C 130 20 180 0 250 20"},
+	"kappa":      {w: 560, path: "M 110 490 L 110 0 M 470 490 L 130 220 L 490 0"},
+	"lambda":     {w: 560, path: "M 95 680 C 155 710 215 660 255 530 L 460 0 M 270 390 L 85 0"},
+	"mu":         {w: 600, path: "M 120 490 L 120 -180 M 120 150 C 150 20 240 0 320 0 C 390 0 440 60 460 150 L 460 490 M 460 150 C 460 30 490 0 540 20"},
+	"nu":         {w: 520, path: "M 70 460 C 120 500 150 470 160 360 L 190 0 C 340 160 440 340 440 490"},
+	"xi":         {w: 480, path: "M 130 660 C 230 710 350 690 380 640 C 220 590 150 510 190 430 C 220 370 330 370 330 370 C 140 350 80 230 100 120 C 120 10 230 -10 340 -30 C 420 -45 420 -170 290 -190"},
+	"pi":         {w: 600, path: "M 50 420 C 90 480 140 490 220 490 L 540 490 M 210 490 L 160 0 M 410 490 L 410 90 C 410 10 460 -10 520 30"},
+	"varpi":      {w: 660, path: "M 80 490 L 580 490 M 220 490 C 150 370 120 220 140 100 C 160 0 270 0 330 120 C 390 0 500 0 520 100 C 540 220 510 370 440 490"},
+	"rho":        {w: 530, path: "M 120 -180 L 120 260 C 120 420 220 500 330 500 C 430 500 470 400 470 270 C 470 110 370 0 240 0 C 170 0 130 40 120 100"},
+	"varrho":     {w: 530, path: "M 120 -180 L 120 260 C 120 420 220 500 330 500 C 430 500 470 400 470 270 C 470 110 370 0 240 0 C 170 0 130 40 120 100"},
+	"sigma":      {w: 600, path: "M 540 490 L 290 490 C 140 490 60 370 60 220 C 60 80 150 0 270 0 C 400 0 460 110 460 240 C 460 360 390 460 290 490"},
+	"varsigma":   {w: 480, path: "M 420 450 C 330 520 120 500 120 300 C 120 110 220 20 350 0 C 430 -15 440 -150 320 -180"},
+	"tau":        {w: 480, path: "M 50 430 C 90 485 140 490 220 490 L 440 490 M 250 490 L 220 100 C 210 10 270 -10 340 25"},
+	"upsilon":    {w: 540, path: "M 60 440 C 110 500 150 470 150 360 L 140 150 C 135 40 200 0 290 0 C 400 0 460 120 460 290 C 460 400 430 470 390 490"},
+	"phi":        {w: 600, path: "M 300 -180 L 300 650 M 300 490 C 150 490 80 380 80 250 C 80 110 150 0 300 0 C 450 0 520 110 520 250 C 520 380 450 490 300 490 Z"},
+	"varphi":     {w: 600, path: "M 300 -180 L 300 650 M 300 490 C 150 490 80 380 80 250 C 80 110 150 0 300 0 C 450 0 520 110 520 250 C 520 380 450 490 300 490 Z"},
+	"chi":        {w: 560, path: "M 70 450 C 130 510 180 480 230 330 L 340 -40 C 370 -150 410 -180 470 -140 M 470 490 L 70 -160"},
+	"psi":        {w: 640, path: "M 320 660 L 320 -180 M 70 420 C 110 500 150 460 150 310 C 150 90 230 0 320 0 C 410 0 500 90 520 310 C 530 440 510 490 470 490"},
+	"omega":      {w: 700, path: "M 210 490 C 100 410 60 260 60 140 C 60 40 120 0 200 0 C 280 0 330 70 350 180 C 370 70 420 0 500 0 C 580 0 640 40 640 140 C 640 260 600 410 490 490 M 350 180 L 350 310"},
+
+	// Math & Science Symbols
+	"partial":        {w: 540, path: "M 140 620 C 230 720 430 710 440 490 C 450 320 440 160 390 70 C 340 -10 220 -10 140 20 C 60 60 50 180 90 270 C 140 370 290 390 430 300"},
+	"nabla":          {w: 680, bold: true, path: "M 70 670 L 610 670 L 340 0 Z"},
+	"infty":          {w: 760, path: "M 380 260 C 270 440 70 430 70 260 C 70 90 270 80 380 260 C 490 440 690 430 690 260 C 690 90 490 80 380 260"},
+	"forall":         {w: 640, path: "M 80 680 L 320 0 L 560 680 M 180 390 L 460 390"},
+	"exists":         {w: 540, path: "M 90 680 L 450 680 L 450 0 L 90 0 M 140 340 L 450 340"},
+	"emptyset":       {w: 620, path: "M 310 600 C 150 600 80 470 80 300 C 80 130 150 0 310 0 C 470 0 540 130 540 300 C 540 470 470 600 310 600 Z M 100 -40 L 520 640"},
+	"varnothing":     {w: 620, path: "M 310 600 C 150 600 80 470 80 300 C 80 130 150 0 310 0 C 470 0 540 130 540 300 C 540 470 470 600 310 600 Z M 100 -40 L 520 640"},
+	"angle":          {w: 620, path: "M 540 520 L 80 40 L 560 40"},
+	"prime":          {w: 240, path: "M 160 720 L 80 460"},
+	"circ":           {w: 440, isOp: true, path: "M 220 400 C 140 400 90 350 90 270 C 90 190 140 140 220 140 C 300 140 350 190 350 270 C 350 350 300 400 220 400 Z"},
+	"degree":         {w: 380, path: "M 190 700 C 120 700 80 660 80 590 C 80 520 120 480 190 480 C 260 480 300 520 300 590 C 300 660 260 700 190 700 Z"},
+	"bullet":         {w: 440, isOp: true, path: "D 220 270 95"},
+	"cdot":           {w: 300, isOp: true, path: "D 150 280 52"},
+	"times":          {w: 560, isOp: true, path: "M 110 450 L 450 110 M 450 450 L 110 110"},
+	"div":            {w: 560, isOp: true, path: "M 80 280 L 480 280 D 280 440 42 D 280 120 42"},
+	"pm":             {w: 560, isOp: true, path: "M 100 380 L 460 380 M 280 560 L 280 200 M 100 60 L 460 60"},
+	"mp":             {w: 560, isOp: true, path: "M 100 500 L 460 500 M 100 220 L 460 220 M 280 400 L 280 40"},
+	"otimes":         {w: 680, isOp: true, path: "M 340 540 C 180 540 80 440 80 280 C 80 120 180 20 340 20 C 500 20 600 120 600 280 C 600 440 500 540 340 540 Z M 160 460 L 520 100 M 520 460 L 160 100"},
+	"oplus":          {w: 680, isOp: true, path: "M 340 540 C 180 540 80 440 80 280 C 80 120 180 20 340 20 C 500 20 600 120 600 280 C 600 440 500 540 340 540 Z M 90 280 L 590 280 M 340 530 L 340 30"},
+	"cap":            {w: 580, isOp: true, path: "M 100 0 L 100 320 C 100 560 480 560 480 320 L 480 0"},
+	"cup":            {w: 580, isOp: true, path: "M 100 500 L 100 180 C 100 -40 480 -40 480 180 L 480 500"},
+	"wedge":          {w: 560, isOp: true, path: "M 90 40 L 280 480 L 470 40"},
+	"land":           {w: 560, isOp: true, path: "M 90 40 L 280 480 L 470 40"},
+	"vee":            {w: 560, isOp: true, path: "M 90 480 L 280 40 L 470 480"},
+	"lor":            {w: 560, isOp: true, path: "M 90 480 L 280 40 L 470 480"},
+	"neg":            {w: 560, path: "M 80 340 L 480 340 L 480 140"},
+	"lnot":           {w: 560, path: "M 80 340 L 480 340 L 480 140"},
+	"leq":            {w: 580, isRel: true, path: "M 480 530 L 100 350 L 480 170 M 100 50 L 480 50"},
+	"le":             {w: 580, isRel: true, path: "M 480 530 L 100 350 L 480 170 M 100 50 L 480 50"},
+	"geq":            {w: 580, isRel: true, path: "M 100 530 L 480 350 L 100 170 M 100 50 L 480 50"},
+	"ge":             {w: 580, isRel: true, path: "M 100 530 L 480 350 L 100 170 M 100 50 L 480 50"},
+	"neq":            {w: 580, isRel: true, path: "M 90 360 L 490 360 M 90 200 L 490 200 M 400 520 L 180 40"},
+	"ne":             {w: 580, isRel: true, path: "M 90 360 L 490 360 M 90 200 L 490 200 M 400 520 L 180 40"},
+	"equiv":          {w: 580, isRel: true, path: "M 90 410 L 490 410 M 90 280 L 490 280 M 90 150 L 490 150"},
+	"approx":         {w: 580, isRel: true, path: "M 80 340 C 160 440 240 440 290 350 C 340 260 420 260 500 360 M 80 180 C 160 280 240 280 290 190 C 340 100 420 100 500 200"},
+	"sim":            {w: 580, isRel: true, path: "M 80 270 C 160 390 240 390 290 280 C 340 170 420 170 500 290"},
+	"cong":           {w: 580, isRel: true, path: "M 80 390 C 160 490 240 490 290 400 C 340 310 420 310 500 410 M 90 220 L 490 220 M 90 100 L 490 100"},
+	"propto":         {w: 640, isRel: true, path: "M 560 420 C 440 420 360 280 280 180 C 200 80 80 100 80 260 C 80 420 200 440 280 340 C 360 240 440 100 560 100"},
+	"perp":           {w: 580, isRel: true, path: "M 90 40 L 490 40 M 290 40 L 290 540"},
+	"in":             {w: 580, isRel: true, path: "M 480 500 L 270 500 C 100 500 100 50 270 50 L 480 50 M 145 275 L 480 275"},
+	"notin":          {w: 580, isRel: true, path: "M 480 500 L 270 500 C 100 500 100 50 270 50 L 480 50 M 145 275 L 480 275 M 420 550 L 160 0"},
+	"subset":         {w: 580, isRel: true, path: "M 480 500 L 270 500 C 100 500 100 60 270 60 L 480 60"},
+	"subseteq":       {w: 580, isRel: true, path: "M 480 530 L 270 530 C 100 530 100 150 270 150 L 480 150 M 110 40 L 480 40"},
+	"supset":         {w: 580, isRel: true, path: "M 100 500 L 310 500 C 480 500 480 60 310 60 L 100 60"},
+	"supseteq":       {w: 580, isRel: true, path: "M 100 530 L 310 530 C 480 530 480 150 310 150 L 100 150 M 100 40 L 470 40"},
+	"to":             {w: 760, isRel: true, path: "M 80 280 L 680 280 M 530 410 L 680 280 L 530 150"},
+	"rightarrow":     {w: 760, isRel: true, path: "M 80 280 L 680 280 M 530 410 L 680 280 L 530 150"},
+	"longrightarrow": {w: 960, isRel: true, path: "M 80 280 L 880 280 M 730 410 L 880 280 L 730 150"},
+	"leftarrow":      {w: 760, isRel: true, path: "M 680 280 L 80 280 M 230 410 L 80 280 L 230 150"},
+	"leftrightarrow": {w: 780, isRel: true, path: "M 80 280 L 700 280 M 220 400 L 80 280 L 220 160 M 560 400 L 700 280 L 560 160"},
+	"mapsto":         {w: 780, isRel: true, path: "M 100 380 L 100 180 M 100 280 L 700 280 M 550 410 L 700 280 L 550 150"},
+	"uparrow":        {w: 480, path: "M 240 0 L 240 680 M 110 530 L 240 680 L 370 530"},
+	"downarrow":      {w: 480, path: "M 240 680 L 240 0 M 110 150 L 240 0 L 370 150"},
+	"Rightarrow":     {w: 780, isRel: true, path: "M 80 350 L 620 350 M 80 210 L 620 210 M 510 440 L 700 280 L 510 120"},
+	"implies":        {w: 780, isRel: true, path: "M 80 350 L 620 350 M 80 210 L 620 210 M 510 440 L 700 280 L 510 120"},
+	"Leftarrow":      {w: 780, isRel: true, path: "M 700 350 L 160 350 M 700 210 L 160 210 M 270 440 L 80 280 L 270 120"},
+	"Leftrightarrow": {w: 820, isRel: true, path: "M 160 350 L 660 350 M 160 210 L 660 210 M 270 440 L 80 280 L 270 120 M 550 440 L 740 280 L 550 120"},
+	"iff":            {w: 820, isRel: true, path: "M 160 350 L 660 350 M 160 210 L 660 210 M 270 440 L 80 280 L 270 120 M 550 440 L 740 280 L 550 120"},
+	"dots":           {w: 720, path: "D 140 50 45 D 360 50 45 D 580 50 45"},
+	"ldots":          {w: 720, path: "D 140 50 45 D 360 50 45 D 580 50 45"},
+	"cdots":          {w: 720, path: "D 140 280 45 D 360 280 45 D 580 280 45"},
+	"vdots":          {w: 320, path: "D 160 80 45 D 160 280 45 D 160 480 45"},
+	"ddots":          {w: 720, path: "D 140 480 45 D 360 280 45 D 580 80 45"},
+	"langle":         {w: 360, path: "M 280 720 L 90 280 L 280 -160"},
+	"rangle":         {w: 360, path: "M 80 720 L 270 280 L 80 -160"},
+	"sum":            {w: 720, bold: true, isLg: true, limits: true, path: "M 640 580 L 640 690 L 80 690 L 400 290 L 80 -110 L 640 -110 L 640 0"},
+	"prod":           {w: 740, bold: true, isLg: true, limits: true, path: "M 80 690 L 660 690 M 190 690 L 190 -110 M 550 690 L 550 -110"},
+	"int":            {w: 400, bold: true, isLg: true, path: "M 340 690 C 300 750 230 740 220 620 L 180 -60 C 170 -180 100 -190 60 -130 D 340 680 32 D 60 -120 32"},
 }
 
 var latexUprightFuncs = map[string]bool{
@@ -120,7 +146,7 @@ type mathBox struct {
 	w       float64
 	ascent  float64
 	descent float64
-	isBreak bool // top-level relation/operator suitable for wrapping display math
+	isBreak bool
 	draw    func(w *streamingPDFWriter, x, baseY float64, col pdfColor)
 }
 
@@ -238,34 +264,96 @@ func (p *latexParser) readOptBracketRaw() (string, bool) {
 	return p.src[start:p.pos], true
 }
 
-func pdfEscapeSymbolByte(b byte) string {
-	switch b {
-	case '\\', '(', ')':
-		return "\\" + string(b)
-	default:
-		if b >= 0x20 && b <= 0x7e {
-			return string(b)
+func drawVectorGlyphPath(wr *streamingPDFWriter, pathStr string, x, baseY, sz float64, bold bool, col pdfColor) {
+	toks := strings.Fields(pathStr)
+	if len(toks) == 0 {
+		return
+	}
+	scale := sz / 1000.0
+	lw := math.Max(0.45, sz*0.068)
+	if bold {
+		lw = math.Max(0.55, sz*0.082)
+	}
+	px := func(v float64) float64 { return x + v*scale }
+	py := func(v float64) float64 { return baseY + v*scale }
+	pf := func(idx int) float64 {
+		v, _ := strconv.ParseFloat(toks[idx], 64)
+		return v
+	}
+
+	var strokeBuf strings.Builder
+	var dots [][3]float64
+	hasStroke := false
+
+	for i := 0; i < len(toks); {
+		switch toks[i] {
+		case "M":
+			if i+2 < len(toks) {
+				strokeBuf.WriteString(fmt.Sprintf("%.2f %.2f m ", px(pf(i+1)), py(pf(i+2))))
+				i += 3
+				continue
+			}
+		case "L":
+			if i+2 < len(toks) {
+				strokeBuf.WriteString(fmt.Sprintf("%.2f %.2f l ", px(pf(i+1)), py(pf(i+2))))
+				hasStroke = true
+				i += 3
+				continue
+			}
+		case "C":
+			if i+6 < len(toks) {
+				strokeBuf.WriteString(fmt.Sprintf("%.2f %.2f %.2f %.2f %.2f %.2f c ",
+					px(pf(i+1)), py(pf(i+2)), px(pf(i+3)), py(pf(i+4)), px(pf(i+5)), py(pf(i+6))))
+				hasStroke = true
+				i += 7
+				continue
+			}
+		case "Z":
+			strokeBuf.WriteString("h ")
+			hasStroke = true
+			i++
+			continue
+		case "D":
+			if i+3 < len(toks) {
+				dots = append(dots, [3]float64{px(pf(i + 1)), py(pf(i + 2)), pf(i+3) * scale})
+				i += 4
+				continue
+			}
 		}
-		return fmt.Sprintf("\\%03o", b)
+		i++
+	}
+
+	if hasStroke {
+		wr.pageStream.WriteString(fmt.Sprintf("q %.3f %.3f %.3f RG %.2f w 1 J 1 j %sS Q\n",
+			col.r, col.g, col.b, lw, strokeBuf.String()))
+	}
+	for _, d := range dots {
+		cx, cy, rad := d[0], d[1], math.Max(0.4, d[2])
+		k := rad * 0.5523
+		wr.pageStream.WriteString(fmt.Sprintf("q %.3f %.3f %.3f rg %.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c f Q\n",
+			col.r, col.g, col.b,
+			cx+rad, cy,
+			cx+rad, cy+k, cx+k, cy+rad, cx, cy+rad,
+			cx-k, cy+rad, cx-rad, cy+k, cx-rad, cy,
+			cx-rad, cy-k, cx-k, cy-rad, cx, cy-rad,
+			cx+k, cy-rad, cx+rad, cy-k, cx+rad, cy))
 	}
 }
 
-func symbolByteWidth(b byte, sz float64) float64 {
-	if w, ok := symbolFontWidths[b]; ok {
-		return (float64(w) / 1000.0) * sz
+func makeVectorGlyphBox(sp vecGlyphSpec, sz float64) mathBox {
+	w := (sp.w / 1000.0) * sz
+	asc := sz * 0.74
+	desc := sz * 0.22
+	if sp.isLg {
+		asc = sz * 0.76
+		desc = sz * 0.24
 	}
-	return 0.55 * sz
-}
-
-func makeSymbolBox(b byte, sz float64) mathBox {
-	w := symbolByteWidth(b, sz)
 	return mathBox{
 		w:       w,
-		ascent:  sz * 0.75,
-		descent: sz * 0.22,
+		ascent:  asc,
+		descent: desc,
 		draw: func(wr *streamingPDFWriter, x, baseY float64, col pdfColor) {
-			wr.pageStream.WriteString(fmt.Sprintf("BT /F13 %.2f Tf %.3f %.3f %.3f rg %.2f %.2f Td (%s) Tj ET\n",
-				sz, col.r, col.g, col.b, x, baseY, pdfEscapeSymbolByte(b)))
+			drawVectorGlyphPath(wr, sp.path, x, baseY, sz, sp.bold, col)
 		},
 	}
 }
@@ -327,7 +415,6 @@ func makeHBarBox(sz float64, style string) mathBox {
 			if base.draw != nil {
 				base.draw(wr, x, baseY, col)
 			}
-			// Crisp Planck-constant slash across upper ascender of 'h'
 			y1 := baseY + sz*0.50
 			y2 := baseY + sz*0.60
 			wr.drawLine(x+base.w*0.05, y1, x+base.w*0.62, y2, col, math.Max(0.45, sz*0.055))
@@ -346,7 +433,6 @@ func makeDoubleStruckBox(text string, sz float64) mathBox {
 			if base.draw != nil {
 				base.draw(wr, x+sz*0.06, baseY, col)
 			}
-			// Double vertical stem bar for \mathbb letters like R, N, Z, C
 			lw := math.Max(0.45, sz*0.05)
 			wr.drawLine(x+sz*0.14, baseY+0.2, x+sz*0.14, baseY+sz*0.66, col, lw)
 		},
@@ -700,31 +786,33 @@ func makeMatrixBox(env string, bodyRaw string, mc mathCtx) mathBox {
 	return wrapStretchyDelimiters(lDel, innerBox, rDel, mc.fontSz)
 }
 
-func makeIntegralBox(count int, hasCircle bool, sz float64) mathBox {
-	scale := 1.45
+func makeIntegralBox(count int, hasCircle bool, sz float64, display bool) mathBox {
+	scale := 1.18
+	if display {
+		scale = 1.48
+	}
 	intSz := sz * scale
-	singleW := symbolByteWidth(0xf2, intSz)
-	step := singleW * 0.72
+	sp := latexVecGlyphs["int"]
+	singleW := (sp.w / 1000.0) * intSz
+	step := singleW * 0.68
 	totW := singleW + float64(count-1)*step
-	asc := intSz * 0.74
+	asc := intSz * 0.76
 	desc := intSz * 0.24
 	return mathBox{
 		w:       totW,
 		ascent:  asc,
 		descent: desc,
 		draw: func(wr *streamingPDFWriter, x, baseY float64, col pdfColor) {
-			yShift := baseY - sz*0.12
 			for i := 0; i < count; i++ {
 				ix := x + float64(i)*step
-				wr.pageStream.WriteString(fmt.Sprintf("BT /F13 %.2f Tf %.3f %.3f %.3f rg %.2f %.2f Td (%s) Tj ET\n",
-					intSz, col.r, col.g, col.b, ix, yShift, pdfEscapeSymbolByte(0xf2)))
+				drawVectorGlyphPath(wr, sp.path, ix, baseY, intSz, sp.bold, col)
 			}
 			if hasCircle {
 				cx := x + totW*0.50
-				cy := baseY + sz*0.28
+				cy := baseY + intSz*0.28
 				rad := sz * 0.22
 				k := rad * 0.5523
-				lw := math.Max(0.45, sz*0.05)
+				lw := math.Max(0.45, sz*0.055)
 				wr.pageStream.WriteString(fmt.Sprintf("q %.3f %.3f %.3f RG %.2f w %.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c %.2f %.2f %.2f %.2f %.2f %.2f c S Q\n",
 					col.r, col.g, col.b, lw,
 					cx+rad, cy,
@@ -862,6 +950,15 @@ func parseMathItems(src string, mc mathCtx) []mathBox {
 				return makeDelimiterBox("\\|", mc.fontSz*0.75, mc.fontSz*0.24, mc.fontSz, true), false, false, true
 			case "hbar":
 				return makeHBarBox(mc.fontSz, mc.style), false, false, true
+			case "Alpha", "Beta", "Epsilon", "Zeta", "Eta", "Iota", "Kappa", "Mu", "Nu", "Omicron", "Rho", "Tau", "Chi":
+				latinMap := map[string]string{
+					"Alpha": "A", "Beta": "B", "Epsilon": "E", "Zeta": "Z", "Eta": "H",
+					"Iota": "I", "Kappa": "K", "Mu": "M", "Nu": "N", "Omicron": "O",
+					"Rho": "R", "Tau": "T", "Chi": "X",
+				}
+				return makeTextBox(latinMap[cmd], selectFontRef("serif", false, false), "serif", false, false, mc.fontSz), false, false, true
+			case "omicron":
+				return makeTextBox("o", selectFontRef("serif", false, true), "serif", false, true, mc.fontSz), false, false, true
 			case "frac", "dfrac", "tfrac":
 				numRaw := p.readBracedRaw()
 				denRaw := p.readBracedRaw()
@@ -923,7 +1020,6 @@ func parseMathItems(src string, mc mathCtx) []mathBox {
 				if lDel == "." {
 					lDel = ""
 				}
-				// Find matching \right at depth 0
 				start := p.pos
 				depth := 1
 				rDel := ""
@@ -969,34 +1065,23 @@ func parseMathItems(src string, mc mathCtx) []mathBox {
 				}
 				return makeTextBox(env, selectFontRef("serif", false, false), "serif", false, false, mc.fontSz), false, false, true
 			case "iint":
-				return makeIntegralBox(2, false, mc.fontSz), false, false, true
+				return makeIntegralBox(2, false, mc.fontSz, mc.display), false, false, true
 			case "iiint":
-				return makeIntegralBox(3, false, mc.fontSz), false, false, true
+				return makeIntegralBox(3, false, mc.fontSz, mc.display), false, false, true
 			case "oint":
-				return makeIntegralBox(1, true, mc.fontSz), false, false, true
+				return makeIntegralBox(1, true, mc.fontSz, mc.display), false, false, true
 			case "int":
-				if mc.display {
-					return makeIntegralBox(1, false, mc.fontSz), false, false, true
-				}
-				return makeSymbolBox(0xf2, mc.fontSz*1.22), false, false, true
+				return makeIntegralBox(1, false, mc.fontSz, mc.display), false, false, true
 			}
 
-			if sp, okSym := latexSymbols[cmd]; okSym {
+			if sp, okVec := latexVecGlyphs[cmd]; okVec {
 				sz := mc.fontSz
-				if sp.isLarge && mc.display {
+				if sp.isLg && mc.display {
 					sz = mc.fontSz * 1.48
-				} else if sp.isLarge {
+				} else if sp.isLg {
 					sz = mc.fontSz * 1.15
 				}
-				sb := makeSymbolBox(sp.b, sz)
-				if sp.isLarge && mc.display {
-					sb.ascent = sz * 0.58
-					sb.descent = sz * 0.36
-					origDraw := sb.draw
-					sb.draw = func(wr *streamingPDFWriter, x, baseY float64, col pdfColor) {
-						origDraw(wr, x, baseY-sz*0.14, col)
-					}
-				}
+				sb := makeVectorGlyphBox(sp, sz)
 				if sp.isOp || sp.isRel {
 					pad := mc.fontSz * 0.14
 					if sp.isRel {
@@ -1019,7 +1104,6 @@ func parseMathItems(src string, mc mathCtx) []mathBox {
 			return makeTextBox(cmd, fRef, "serif", false, false, mc.fontSz), false, false, true
 		}
 
-		// Plain characters
 		p.pos++
 		s := string(ch)
 		switch ch {
@@ -1101,7 +1185,6 @@ func (w *streamingPDFWriter) renderDisplayMath(expr string, cw float64) {
 		return
 	}
 
-	// Wrap long display equations at top-level operators/relations if wider than content width
 	var lines [][]mathBox
 	var cur []mathBox
 	curW := 0.0
