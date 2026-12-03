@@ -15,8 +15,8 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-
-package tools
+ 
+ package tools
 
 import (
 	"bufio"
@@ -86,7 +86,7 @@ func RenderMarkdownToPDF(ctx context.Context, workspaceDir, markdown, markdownPa
 		return res
 	}
 
-	tmpDir, err := os.MkdirTemp("", "fedlite-mkpdf-")
+	tmpDir, err := os.MkdirTemp("", "fedlight-mkpdf-")
 	if err != nil {
 		return fmt.Sprintf("Error rendering PDF: %v", err)
 	}
@@ -145,7 +145,7 @@ type pdfColor struct {
 
 type pdfElemStyle struct {
 	fontFamily   string // "sans", "serif", "mono"
-	customFont   string // optional custom TTF family name (e.g. "Inter", "Merriweather")
+	customFont   string // optional custom TTF family name (e.g. "Inter", "Space Grotesk")
 	fontSize     float64
 	lineHeight   float64 // multiplier if <= 4, else pt
 	color        pdfColor
@@ -543,6 +543,7 @@ func parsePDFStyleCSS(rawCSS string) pdfStyleSheet {
 		}
 	}
 	clean = cssImportRe.ReplaceAllString(clean, "")
+
 	for _, block := range strings.Split(clean, "}") {
 		parts := strings.SplitN(block, "{", 2)
 		if len(parts) != 2 {
@@ -574,6 +575,7 @@ func parsePDFStyleCSS(rawCSS string) pdfStyleSheet {
 			switch s {
 			case "@font-face":
 				var ff fontFaceSpec
+				ff.isLatin = true
 				for _, kv := range decls {
 					switch kv[0] {
 					case "font-family":
@@ -586,7 +588,6 @@ func parsePDFStyleCSS(rawCSS string) pdfStyleSheet {
 					case "src":
 						if um := cssFontFaceURLRe.FindStringSubmatch(kv[1]); len(um) >= 2 {
 							ff.src = strings.Trim(strings.TrimSpace(um[1]), `"'`)
-							ff.isLatin = true
 						}
 					}
 				}
@@ -952,16 +953,19 @@ func measureTextWidth(text, family string, bold, italic bool, ttf *parsedTTF, si
 // --- Inline Markdown Tokenizer ---
 
 type textSpan struct {
-	text   string
-	bold   bool
-	italic bool
-	code   bool
-	strike bool
-	link   string
+	text     string
+	bold     bool
+	italic   bool
+	code     bool
+	strike   bool
+	link     string
+	mathExpr string
 }
 
 var mdInlineCleanRe = regexp.MustCompile(
 	"`([^`\\n]+)`" +
+		`|\\\(([^\n]+?)\\\)` +
+		`|\$([^\s$\n][^$\n]*?[^\s$\n]|[^\s$\n])\$` +
 		`|\[([^\]]+)\]\(([^)]+)\)` +
 		`|\*\*\*([^\*\n]+)\*\*\*` +
 		`|\*\*([^\*\n]+)\*\*` +
@@ -969,6 +973,21 @@ var mdInlineCleanRe = regexp.MustCompile(
 		`|~~([^~\n]+)~~` +
 		`|\*([^\*\n]+)\*`,
 )
+
+func isLikelyCurrencyOnly(s string) bool {
+	hasDigit := false
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+			continue
+		}
+		if r == '.' || r == ',' {
+			continue
+		}
+		return false
+	}
+	return hasDigit
+}
 
 func tokenizeInline(line string) []textSpan {
 	if line == "" {
@@ -988,17 +1007,26 @@ func tokenizeInline(line string) []textSpan {
 		case m[2] >= 0:
 			out = append(out, textSpan{text: line[m[2]:m[3]], code: true})
 		case m[4] >= 0:
-			out = append(out, textSpan{text: line[m[4]:m[5]], link: strings.TrimSpace(line[m[6]:m[7]])})
+			out = append(out, textSpan{text: line[m[4]:m[5]], mathExpr: line[m[4]:m[5]]})
+		case m[6] >= 0:
+			expr := line[m[6]:m[7]]
+			if isLikelyCurrencyOnly(expr) {
+				out = append(out, textSpan{text: "$" + expr + "$"})
+			} else {
+				out = append(out, textSpan{text: expr, mathExpr: expr})
+			}
 		case m[8] >= 0:
-			out = append(out, textSpan{text: line[m[8]:m[9]], bold: true, italic: true})
-		case m[10] >= 0:
-			out = append(out, textSpan{text: line[m[10]:m[11]], bold: true})
+			out = append(out, textSpan{text: line[m[8]:m[9]], link: strings.TrimSpace(line[m[10]:m[11]])})
 		case m[12] >= 0:
-			out = append(out, textSpan{text: line[m[12]:m[13]], bold: true})
+			out = append(out, textSpan{text: line[m[12]:m[13]], bold: true, italic: true})
 		case m[14] >= 0:
-			out = append(out, textSpan{text: line[m[14]:m[15]], strike: true})
+			out = append(out, textSpan{text: line[m[14]:m[15]], bold: true})
 		case m[16] >= 0:
-			out = append(out, textSpan{text: line[m[16]:m[17]], italic: true})
+			out = append(out, textSpan{text: line[m[16]:m[17]], bold: true})
+		case m[18] >= 0:
+			out = append(out, textSpan{text: line[m[18]:m[19]], strike: true})
+		case m[20] >= 0:
+			out = append(out, textSpan{text: line[m[20]:m[21]], italic: true})
 		}
 		cursor = m[1]
 	}
@@ -1017,11 +1045,17 @@ type wordChunk struct {
 	link   string
 	space  bool
 	width  float64
+	math   *mathBox
 }
 
 func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBold, baseItalic bool, codeSize, maxW float64) [][]wordChunk {
 	var tokens []wordChunk
 	for _, sp := range spans {
+		if sp.mathExpr != "" {
+			mb := layoutInlineMath(sp.mathExpr, st.fontSize)
+			tokens = append(tokens, wordChunk{text: sp.mathExpr, width: mb.w, math: mb})
+			continue
+		}
 		fam := st.fontFamily
 		sz := st.fontSize
 		b := baseBold || sp.bold
@@ -1076,7 +1110,7 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 		if curW+tok.width > maxW && len(cur) > 0 && !tok.space {
 			flush()
 		}
-		if tok.width > maxW && !tok.space {
+		if tok.width > maxW && !tok.space && tok.math == nil {
 			fam := st.fontFamily
 			sz := st.fontSize
 			var ttf *parsedTTF
@@ -1122,11 +1156,11 @@ func coalesceLineChunks(line []wordChunk) []wordChunk {
 		if len(out) > 0 {
 			prev := &out[len(out)-1]
 			canMerge := !prev.code && !ch.code &&
+				prev.math == nil && ch.math == nil &&
 				prev.bold == ch.bold &&
 				prev.italic == ch.italic &&
 				prev.strike == ch.strike &&
 				prev.link == ch.link
-			// Don't leave standalone spaces outside merged runs if styles match
 			if canMerge {
 				prev.text += ch.text
 				prev.width += ch.width
@@ -1194,7 +1228,6 @@ type streamingPDFWriter struct {
 	imgCache  map[string]pdfImageRef
 	imgSeq    int
 
-	// current page state
 	pageStream bytes.Buffer
 	pageAnnots []pdfLinkAnnot
 	pageImgs   []pdfImageRef
@@ -1212,7 +1245,7 @@ func newStreamingPDFWriter(tmpPath string, style pdfStyleSheet, lowMem bool, fon
 		f:         f,
 		bw:        bufio.NewWriterSize(f, 32*1024),
 		offsets:   map[int]int64{},
-		nextObjID: 15, // 1=Catalog, 2=Pages, 3..14=Standard Fonts
+		nextObjID: 16, // 1=Catalog, 2=Pages, 3..14=Standard Fonts, 15=Symbol
 		style:     style,
 		lowMem:    lowMem,
 		fonts:     fonts,
@@ -1234,6 +1267,10 @@ func newStreamingPDFWriter(tmpPath string, style pdfStyleSheet, lowMem bool, fon
 			_ = f.Close()
 			return nil, err
 		}
+	}
+	if err := w.writeObject(15, []byte("<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>")); err != nil {
+		_ = f.Close()
+		return nil, err
 	}
 	w.startNewPage()
 	return w, nil
@@ -1342,7 +1379,6 @@ func (w *streamingPDFWriter) finish() error {
 		return err
 	}
 
-	// Write any embedded TrueType fonts now that all pages are laid out
 	customFontIDs, err := w.writeEmbeddedFonts()
 	if err != nil {
 		_ = w.f.Close()
@@ -1351,7 +1387,7 @@ func (w *streamingPDFWriter) finish() error {
 
 	var fontDictBuf strings.Builder
 	fontDictBuf.WriteString("<< ")
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 13; i++ {
 		fontDictBuf.WriteString(fmt.Sprintf("/F%d %d 0 R ", i+1, 3+i))
 	}
 	for alias, objID := range customFontIDs {
@@ -1689,8 +1725,25 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 	}
 
 	for _, rawLine := range lines {
-		w.ensureSpace(lh)
 		line := coalesceLineChunks(rawLine)
+		lineAsc := st.fontSize * 0.85
+		lineDesc := st.fontSize * 0.25
+		lineAdvance := lh
+		for _, ch := range line {
+			if ch.math != nil {
+				if ch.math.ascent > lineAsc {
+					lineAsc = ch.math.ascent
+				}
+				if ch.math.descent > lineDesc {
+					lineDesc = ch.math.descent
+				}
+			}
+		}
+		if lineAsc+lineDesc+2.0 > lineAdvance {
+			lineAdvance = lineAsc + lineDesc + 2.0
+		}
+		w.ensureSpace(lineAdvance)
+
 		lineW := 0.0
 		for _, ch := range line {
 			lineW += ch.width
@@ -1707,9 +1760,16 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 			}
 		}
 
-		baseY := w.curY - st.fontSize*0.85
+		baseY := w.curY - lineAsc
 		curX := startX
 		for _, ch := range line {
+			if ch.math != nil {
+				if ch.math.draw != nil {
+					ch.math.draw(w, curX, baseY, st.color)
+				}
+				curX += ch.width
+				continue
+			}
 			if ch.space && ch.text == " " {
 				curX += ch.width
 				continue
@@ -1759,7 +1819,7 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 			}
 			curX += ch.width
 		}
-		w.curY -= lh
+		w.curY -= lineAdvance
 	}
 }
 
@@ -2160,6 +2220,9 @@ func renderMarkdownToPDFCore(
 
 	inFence := false
 	var fenceBuf []string
+	inMath := false
+	mathEnd := ""
+	var mathBuf []string
 
 	for i := 0; i < len(lines); i++ {
 		if ctx != nil && ctx.Err() != nil {
@@ -2181,6 +2244,44 @@ func renderMarkdownToPDFCore(
 		}
 		if inFence {
 			fenceBuf = append(fenceBuf, line)
+			continue
+		}
+
+		if inMath {
+			if trimmed == mathEnd || strings.HasSuffix(trimmed, mathEnd) {
+				if tail := strings.TrimSpace(strings.TrimSuffix(trimmed, mathEnd)); tail != "" {
+					mathBuf = append(mathBuf, tail)
+				}
+				inMath = false
+				w.renderDisplayMath(strings.Join(mathBuf, " "), cw)
+				mathBuf = nil
+				continue
+			}
+			mathBuf = append(mathBuf, trimmed)
+			continue
+		}
+
+		if strings.HasPrefix(trimmed, `\[`) && strings.HasSuffix(trimmed, `\]`) && len(trimmed) > 4 {
+			w.renderDisplayMath(strings.TrimSuffix(strings.TrimPrefix(trimmed, `\[`), `\]`), cw)
+			continue
+		}
+		if strings.HasPrefix(trimmed, "$$") && strings.HasSuffix(trimmed, "$$") && len(trimmed) > 4 {
+			w.renderDisplayMath(strings.TrimSuffix(strings.TrimPrefix(trimmed, "$$"), "$$"), cw)
+			continue
+		}
+		if strings.HasPrefix(trimmed, "$$") || strings.HasPrefix(trimmed, `\[`) {
+			endTok := "$$"
+			first := strings.TrimPrefix(trimmed, "$$")
+			if strings.HasPrefix(trimmed, `\[`) {
+				endTok = `\]`
+				first = strings.TrimPrefix(trimmed, `\[`)
+			}
+			inMath = true
+			mathEnd = endTok
+			mathBuf = nil
+			if fTrim := strings.TrimSpace(first); fTrim != "" {
+				mathBuf = append(mathBuf, fTrim)
+			}
 			continue
 		}
 
@@ -2333,7 +2434,7 @@ func renderMarkdownToPDFCore(
 				strings.HasPrefix(pt, ">") || pt == "---" || pt == "***" || pt == "___" ||
 				mdImageRe.MatchString(pt) || htmlImgRe.MatchString(pt) ||
 				mdOrdListRe.MatchString(pl) || mdUnordListRe.MatchString(pl) ||
-				mdPageBreakLine.MatchString(pt) ||
+				mdPageBreakLine.MatchString(pt) || strings.HasPrefix(pt, "$$") || strings.HasPrefix(pt, `\[`) ||
 				(i+1 < len(lines) && isMDTableRow(pl) && mdTableSepLine.MatchString(strings.TrimSpace(lines[i+1]))) {
 				break
 			}
@@ -2349,6 +2450,9 @@ func renderMarkdownToPDFCore(
 
 	if inFence && len(fenceBuf) > 0 {
 		renderCodeBlock(fenceBuf)
+	}
+	if inMath && len(mathBuf) > 0 {
+		w.renderDisplayMath(strings.Join(mathBuf, " "), cw)
 	}
 
 	if err := w.finish(); err != nil {
