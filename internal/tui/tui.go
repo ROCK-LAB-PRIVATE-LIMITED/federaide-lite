@@ -1368,13 +1368,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.items = append(m.items, tc)
 		}
 		m.promoteNextQueuedTool(msg.agent)
-		if iphoneMode.Load() && (msg.toolName == "run_terminal_command" || msg.toolName == "resume_terminal_command") {
-			for _, it := range m.items {
-				it.Restyle(m.sty)
-			}
-			m.flushedCount = 0
-			m.pendingClearBeforeFlush = true
-		}
 		m.syncLayout()
 		return m, nil
 
@@ -1399,13 +1392,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.items = append(m.items, tc)
 		}
 		m.promoteNextQueuedTool(msg.agent)
-		if iphoneMode.Load() && (msg.toolName == "run_terminal_command" || msg.toolName == "resume_terminal_command") {
-			for _, it := range m.items {
-				it.Restyle(m.sty)
-			}
-			m.flushedCount = 0
-			m.pendingClearBeforeFlush = true
-		}
 		m.syncLayout()
 		return m, nil
 

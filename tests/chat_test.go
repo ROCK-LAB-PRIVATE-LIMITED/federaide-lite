@@ -16,7 +16,8 @@ type csiKey string
 
 func (k csiKey) String() string { return fmt.Sprintf("?CSI%+v?", []byte(k)) }
 
-func TestChatShortcutsAndTeamSwitch(t *testing.T) {
+func newChatTestModel(t *testing.T) (tui.Model, *orchestrator.Orchestrator, *tui.Hooks) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -31,16 +32,21 @@ func TestChatShortcutsAndTeamSwitch(t *testing.T) {
 	}
 
 	hooks := tui.NewHooks()
-	defer hooks.Close()
+	t.Cleanup(hooks.Close)
 	orch, err := orchestrator.New(t.TempDir(), hooks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer orch.Close()
+	t.Cleanup(func() { _ = orch.Close() })
 	if err := orch.Keystore.Unlock("test passphrase"); err != nil {
 		t.Fatal(err)
 	}
 	m := tui.NewModel(orch, hooks)
+	return m, orch, hooks
+}
+
+func TestChatShortcutsAndTeamSwitch(t *testing.T) {
+	m, orch, _ := newChatTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
 	first := orch.Sessions.CurrentSessionID()
@@ -67,7 +73,7 @@ func TestChatShortcutsAndTeamSwitch(t *testing.T) {
 
 	orch.Sessions.InitAgentSession(orch.ActiveAgent(), orch.Agents.AllAgents())
 	orch.Sessions.BroadcastMessage("User", "Prior team's chat", false, nil, nil, nil)
-	destination := filepath.Join(home, "another-team")
+	destination := filepath.Join(config.HomeDir(), "another-team")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/team switch " + destination)})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if got := orch.Paths.TeamDir(); got != destination {
