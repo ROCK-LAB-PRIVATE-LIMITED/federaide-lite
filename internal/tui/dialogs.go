@@ -191,6 +191,12 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		fp, _ := req.args["filepath"].(string)
 		c, _ := req.args["content"].(string)
 		preview = sty.DialogHint.Render("File: "+fp) + "\n" + RenderCodePreview(sty, fp, c, w-6, 8, false)
+	case "read":
+		p, _ := req.args["path"].(string)
+		if p == "" {
+			p = "."
+		}
+		preview = sty.DialogHint.Render("Path: " + p)
 	case "renderpdf":
 		outP, _ := req.args["output_path"].(string)
 		mdP, _ := req.args["markdown_path"].(string)

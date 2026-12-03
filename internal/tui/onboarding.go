@@ -104,7 +104,7 @@ func (m *Model) buildOnboardingTools(cfg config.AgentConfig) []onbToolItem {
 	}
 
 	items := []onbToolItem{
-		{name: "read", desc: "Read workspace text, folders, images, and PDFs", highPriv: false, enabled: !disabledSet["read"]},
+		{name: "read", desc: "Read workspace text, folders, images, and PDFs", highPriv: true, enabled: !disabledSet["read"]},
 		{name: "search_web", desc: "Web search (DuckDuckGo / SearXNG)", highPriv: false, enabled: !disabledSet["search_web"]},
 		{name: "fetch_url", desc: "Fetch web pages as Markdown", highPriv: true, enabled: !disabledSet["fetch_url"]},
 		{name: "save_file", desc: "Create or overwrite workspace files", highPriv: true, enabled: !disabledSet["save_file"]},

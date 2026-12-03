@@ -132,8 +132,8 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 			fmt.Sprintf("Mood: %s%s  |  Salience: %.2f", info.MoodLabel, modeTag, info.Salience),
 		))
 		lines = append(lines, m.sty.DialogHint.Render(
-			fmt.Sprintf("Expressiveness: %s  |  Sensitivity: %.2f  |  Resilience: %.2f  |  NSFW: %v",
-				info.Expressiveness, info.Sensitivity, info.Resilience, info.NSFWEnabled),
+			fmt.Sprintf("Expressiveness: %s  |  Sensitivity: %.2f  |  Resilience: %.2f",
+				info.Expressiveness, info.Sensitivity, info.Resilience),
 		))
 		if info.NSFWEnabled {
 			if info.ReleaseStatus.Available {
@@ -298,7 +298,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 			RenderGradient("╱╱╱", m.sty.Palette.Secondary, m.sty.Palette.Accent),
 		innerW, "…",
 	)
-	footerText := "↑/↓ scroll • a/tab agent • ←/→ axis • t target • +/- nudge • s +6h • e emo • n nsfw • v voice • r reload • x reset • esc close"
+	footerText := "↑/↓ scroll • a/tab agent • ←/→ axis • t target • +/- nudge • s +6h • e emo • v voice • r reload • x reset • esc close"
 	footer := m.sty.DialogHint.Width(innerW).Render(footerText)
 	footerH := len(strings.Split(footer, "\n"))
 	maxBodyLines := maxInt(4, h-(7+footerH))
@@ -429,13 +429,6 @@ func (m *Model) handleInnerLifeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		ag.EnableEmotions = !ag.EnableEmotions
 		saveAndRefreshAgent(ag)
 		return m, m.showToast(toastSuccess, fmt.Sprintf("%s emotions: %v", ag.Name, ag.EnableEmotions))
-	case "n":
-		if strings.EqualFold(ag.Pronouns, "neither") || !ag.EnableEmotions {
-			return m, m.showToast(toastWarn, "NSFW affect requires emotions enabled and gendered pronouns")
-		}
-		ag.EnableNSFWAffect = !ag.EnableNSFWAffect
-		saveAndRefreshAgent(ag)
-		return m, m.showToast(toastSuccess, fmt.Sprintf("%s NSFW affect: %v", ag.Name, ag.EnableNSFWAffect))
 	case "v":
 		switch ag.EmotionalExpressiveness {
 		case "subtle":

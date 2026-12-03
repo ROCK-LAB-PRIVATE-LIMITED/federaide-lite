@@ -281,7 +281,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 
 	toolSet := map[string]bool{}
 	var safeToolNames []string
-	for _, t := range []string{"fetch_url", "save_file", "edit_file", "renderpdf", "run_terminal_command"} {
+	for _, t := range []string{"read", "fetch_url", "save_file", "edit_file", "renderpdf", "run_terminal_command"} {
 		toolSet[t] = true
 		safeToolNames = append(safeToolNames, t)
 	}
@@ -296,7 +296,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 		safeOpts = append(safeOpts, huh.NewOption(t, t))
 	}
 	var disableOpts []huh.Option[string]
-	disableCandidates := append([]string{"read", "search_web", "send_team_dispatch"}, safeToolNames...)
+	disableCandidates := append([]string{"search_web", "send_team_dispatch"}, safeToolNames...)
 	for _, extra := range []string{"visual_computer_operation", "send_file_to_telegram"} {
 		if !toolSet[extra] {
 			disableCandidates = append(disableCandidates, extra)

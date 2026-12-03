@@ -553,7 +553,7 @@ func BuildToolRegistry(
 					},
 				},
 			},
-			highPriv: false,
+			highPriv: true,
 			exec: func(ctx context.Context, args map[string]any) string {
 				p, _ := args["path"].(string)
 				intArg := func(k string) int {
