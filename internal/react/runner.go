@@ -1,0 +1,1768 @@
+/*
+ * FEDERaiDE-Lite is a TUI agent harness that runs (almost) everywhere.
+ * Copyright (C) 2026-2027  ROCK LAB PRIVATE LIMITED
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package react
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rock-lab/fedlight/internal/affect"
+	"github.com/rock-lab/fedlight/internal/compress"
+	"github.com/rock-lab/fedlight/internal/config"
+	"github.com/rock-lab/fedlight/internal/debuglog"
+	"github.com/rock-lab/fedlight/internal/llm"
+	"github.com/rock-lab/fedlight/internal/mcp"
+	"github.com/rock-lab/fedlight/internal/memory"
+	"github.com/rock-lab/fedlight/internal/mesh"
+	"github.com/rock-lab/fedlight/internal/session"
+	"github.com/rock-lab/fedlight/internal/store"
+	"github.com/rock-lab/fedlight/internal/tools"
+)
+
+type OperatingMode string
+
+const (
+	ModeSafe     OperatingMode = "PLAN"         // SAFE: only agent.enabled_tools allowed, all require confirmation
+	ModeSemiAuto OperatingMode = "INTERMEDIATE" // SEMI-AUTO: all tools allowed, all require confirmation
+	ModeFullAuto OperatingMode = "EXECUTE"      // FULL-AUTO: all tools allowed, no confirmation
+)
+
+type Hooks interface {
+	OnTurnStart(agentName string)
+	OnTurnEnd(agentName string)
+	OnLog(agentName, msg string)
+	OnAIMessageStart(agentName, color string)
+	OnAIMessageDelta(agentName, fullText string)
+	OnAIMessageEnd(agentName string)
+	OnThought(agentName, thought string)
+	OnToolCall(agentName, color, toolName string, args map[string]any)
+	OnToolResult(agentName, color, toolName, summary string)
+	OnToolError(agentName, color, toolName, errMsg string)
+	ConfirmToolExecution(ctx context.Context, agentName, toolName string, args map[string]any) (approved bool, comment string)
+	RequestClarification(ctx context.Context, agentName string, options []string) string
+	RequestTerminalInput(ctx context.Context, agentName, command, sessionID, promptText string, isSecret bool) (action string, input string)
+	ConfirmTeamDispatch(ctx context.Context, senderTeam, instruction string, attachments []string) bool
+}
+
+type ToolEntry struct {
+	Def                  llm.ToolDefinition
+	BoundToLLM           bool
+	RequiresConfirmation bool
+	IsInternal           bool
+	Execute              func(ctx context.Context, args map[string]any) string
+}
+
+type ToolRegistry struct {
+	entries map[string]ToolEntry
+	llmDefs []llm.ToolDefinition
+}
+
+func BuildToolRegistry(
+	paths *config.Paths,
+	ks *config.Keystore,
+	client *llm.Client,
+	pacer *llm.Pacer,
+	mem *memory.Engine,
+	agent config.AgentConfig,
+	mode OperatingMode,
+	mcpMgr *mcp.Manager,
+	db *store.DB,
+	sm *session.SessionManager,
+	am *session.AgentManager,
+	hooks Hooks,
+) *ToolRegistry {
+	reg := &ToolRegistry{
+		entries: map[string]ToolEntry{},
+	}
+
+	logForAgent := func(msg string) {
+		if hooks != nil {
+			hooks.OnLog(agent.Name, msg)
+		}
+	}
+
+	// 1. Internal harness primitives required for intercom & human-in-the-loop orchestration
+	internalTools := []struct {
+		def llm.ToolDefinition
+		fn  func(ctx context.Context, args map[string]any) string
+	}{
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "get_toolresult",
+					Description: "Fetches hidden outputs of tool calls. BATCHING MANDATE: If you need multiple tool outputs, pass ALL their Result IDs together in a single list (e.g. ids=[1, 2, 3]).",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"ids": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "integer"},
+								"description": "List of integer Result IDs to fetch.",
+							},
+						},
+						"required": []string{"ids"},
+					},
+				},
+			},
+			fn: func(ctx context.Context, args map[string]any) string {
+				return execGetToolResult(db, sm, args)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "set_toolresult",
+					Description: "Toggles a tool result between PUBLIC (unhidden) and PRIVATE (hidden behind stub). You can only use this for tools YOU originally executed.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"id": map[string]any{"type": "integer", "description": "Integer Result ID to toggle."},
+						},
+						"required": []string{"id"},
+					},
+				},
+			},
+			fn: func(ctx context.Context, args map[string]any) string {
+				return execSetToolResult(db, sm, agent.Name, args)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "get_user_clarification",
+					Description: "Pause execution and ask the user for clarification or a choice. Returns the user's typed response or selected option.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"options": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"type": "string"},
+							},
+						},
+					},
+				},
+			},
+			fn: func(ctx context.Context, args map[string]any) string {
+				if hooks == nil {
+					return "Error: User interface not available for clarification."
+				}
+				var opts []string
+				if rawOpts, ok := args["options"].([]any); ok {
+					for _, o := range rawOpts {
+						if s, ok := o.(string); ok {
+							opts = append(opts, s)
+						}
+					}
+				}
+				return hooks.RequestClarification(ctx, agent.Name, opts)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "update_core_memory",
+					Description: "Manages core memorylets in USER.json or MEMORY.json. ADD: id=''. EDIT: target id + updated content. DELETE: target id + content=''.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"section": map[string]any{"type": "string", "description": "'MEMORY' or 'USER'"},
+							"subject": map[string]any{"type": "string", "description": "Short subject header"},
+							"content": map[string]any{"type": "string", "description": "Memorylet content (empty string to delete)"},
+							"id":      map[string]any{"type": "string", "description": "Memorylet ID to edit/delete, or empty string to add"},
+						},
+						"required": []string{"section"},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				sec, _ := args["section"].(string)
+				subj, _ := args["subject"].(string)
+				cont, _ := args["content"].(string)
+				id, _ := args["id"].(string)
+				var allAgents []config.AgentConfig
+				if am != nil {
+					allAgents = am.AllAgents()
+				}
+				return memory.UpdateCoreMemory(paths, agent, allAgents, sm.IsNoMemory(), sm.CurrentSessionID(), sec, subj, cont, id)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "save_skill",
+					Description: "Saves a procedural skill (playbook/steps) for future use.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"skill_name": map[string]any{"type": "string"},
+							"content":    map[string]any{"type": "string"},
+						},
+						"required": []string{"skill_name", "content"},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				sn, _ := args["skill_name"].(string)
+				c, _ := args["content"].(string)
+				return memory.SaveSkill(paths, agent.Name, sn, c)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "read_skill",
+					Description: "Reads the playbook (.md) or schema (.json) of a previously saved skill.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"skill_name": map[string]any{"type": "string"},
+						},
+						"required": []string{"skill_name"},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				sn, _ := args["skill_name"].(string)
+				return memory.ReadSkill(paths, agent.Name, sn)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "delete_passive_skill",
+					Description: "Deletes a passive skill (playbook/steps) from your procedural memory library.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"skill_name": map[string]any{"type": "string"},
+						},
+						"required": []string{"skill_name"},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				sn, _ := args["skill_name"].(string)
+				return memory.DeletePassiveSkill(paths, agent.Name, sn)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "list_skills",
+					Description: "Lists all passive playbooks currently stored in your skills library.",
+					Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+				},
+			},
+			fn: func(_ context.Context, _ map[string]any) string {
+				return memory.ListSkills(paths, agent.Name)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "distill_journey",
+					Description: "Distills a successful workflow into procedural memory so you can repeat it in the future.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"skill_name":       map[string]any{"type": "string"},
+							"task_summary":     map[string]any{"type": "string"},
+							"successful_steps": map[string]any{"type": "string"},
+						},
+						"required": []string{"skill_name", "task_summary", "successful_steps"},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				sn, _ := args["skill_name"].(string)
+				ts, _ := args["task_summary"].(string)
+				ss, _ := args["successful_steps"].(string)
+				var allAgents []config.AgentConfig
+				if am != nil {
+					allAgents = am.AllAgents()
+				}
+				return memory.DistillJourney(paths, agent, allAgents, sm.IsNoMemory(), sm.CurrentSessionID(), sn, ts, ss)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "mark_quagmire",
+					Description: "Records a failed approach, dead-end, or anti-pattern so you never repeat the mistake.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"trap_name":          map[string]any{"type": "string"},
+							"what_failed":        map[string]any{"type": "string"},
+							"avoidance_strategy": map[string]any{"type": "string"},
+						},
+						"required": []string{"trap_name", "what_failed", "avoidance_strategy"},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				tn, _ := args["trap_name"].(string)
+				wf, _ := args["what_failed"].(string)
+				as, _ := args["avoidance_strategy"].(string)
+				return memory.MarkQuagmire(paths, agent.Name, tn, wf, as)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "search_episodic_memory",
+					Description: "Search past conversation history conceptually (semantically). Returns matching snippets, relevance scores, and Session IDs.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"query": map[string]any{"type": "string"},
+						},
+						"required": []string{"query"},
+					},
+				},
+			},
+			fn: func(ctx context.Context, args map[string]any) string {
+				if mem == nil {
+					return "Error: Episodic memory engine not initialized."
+				}
+				q, _ := args["query"].(string)
+				logForAgent("Searching memory for: " + q)
+				var queryAffect *affect.AffectSnapshot
+				if affect.IsAgentEmotionsEnabled(agent, sm.IsNoMemory()) {
+					var allAgents []config.AgentConfig
+					if am != nil {
+						allAgents = am.AllAgents()
+					}
+					queryAffect = affect.GetAffectSnapshot(paths, agent, "", sm.IsNoMemory(), sm.CurrentSessionID(), "", allAgents)
+				}
+				return mem.SearchToolOutput(ctx, agent.Name, q, sm.CurrentSessionID(), queryAffect)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "retrieve_episodic_memory",
+					Description: "Retrieves a focused, compressed summary of a past conversation for a specific Session ID and focus_string.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"session_id":   map[string]any{"type": "string"},
+							"focus_string": map[string]any{"type": "string"},
+						},
+						"required": []string{"session_id"},
+					},
+				},
+			},
+			fn: func(ctx context.Context, args map[string]any) string {
+				sid, _ := args["session_id"].(string)
+				fs, _ := args["focus_string"].(string)
+				return memory.RetrieveEpisodicMemory(ctx, paths, client, pacer, agent, sid, fs, logForAgent)
+			},
+		},
+	}
+
+	isNoMem := sm.IsNoMemory()
+	if affect.IsAgentEmotionsEnabled(agent, sm.IsNoMemory()) {
+		internalTools = append(internalTools, struct {
+			def llm.ToolDefinition
+			fn  func(ctx context.Context, args map[string]any) string
+		}{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "update_inner_life",
+					Description: "Manages your enduring emotional inner life: sentiments (likes, dislikes, bonds, cherished moments, values) and personal desires.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"target_type":  map[string]any{"type": "string", "description": "'sentiment' or 'desire'"},
+							"action":       map[string]any{"type": "string", "description": "sentiment: 'add'|'edit'|'delete'; desire: 'add'|'fulfill'|'release'|'reinforce'|'delete'"},
+							"category":     map[string]any{"type": "string", "description": "'like', 'dislike', 'bond', 'cherished_moment', or 'value'"},
+							"target":       map[string]any{"type": "string", "description": "Who/what the feeling is about"},
+							"subject":      map[string]any{"type": "string", "description": "Short title"},
+							"content":      map[string]any{"type": "string", "description": "First-person description"},
+							"linked_drive": map[string]any{"type": "string", "description": "e.g. 'connection_hunger', 'curiosity', 'mental_fatigue', 'purpose'"},
+							"urgency":      map[string]any{"type": "number", "description": "0.1 to 1.0"},
+							"id":           map[string]any{"type": "string", "description": "Target ID for edit/delete/fulfill/release/reinforce"},
+						},
+					},
+				},
+			},
+			fn: func(_ context.Context, args map[string]any) string {
+				var allAgents []config.AgentConfig
+				if am != nil {
+					allAgents = am.AllAgents()
+				}
+				ttype, _ := args["target_type"].(string)
+				act, _ := args["action"].(string)
+				cat, _ := args["category"].(string)
+				tgt, _ := args["target"].(string)
+				subj, _ := args["subject"].(string)
+				cont, _ := args["content"].(string)
+				ld, _ := args["linked_drive"].(string)
+				id, _ := args["id"].(string)
+				urg := 0.6
+				if u, ok := args["urgency"].(float64); ok && u > 0 {
+					urg = u
+				}
+				if strings.EqualFold(strings.TrimSpace(ttype), "desire") {
+					return affect.ManageDesire(paths, agent, sm.IsNoMemory(), sm.CurrentSessionID(), act, cont, ld, urg, id, allAgents)
+				}
+				return affect.ManageSentiment(paths, agent, sm.IsNoMemory(), sm.CurrentSessionID(), act, cat, tgt, subj, cont, id, allAgents)
+			},
+		})
+	}
+
+	noMemExcluded := map[string]bool{
+		"update_core_memory":       true,
+		"update_inner_life":        true,
+		"search_episodic_memory":   true,
+		"retrieve_episodic_memory": true,
+		"mark_quagmire":            true,
+		"distill_journey":          true,
+	}
+
+	for _, it := range internalTools {
+		if isNoMem && noMemExcluded[it.def.Function.Name] {
+			continue
+		}
+		if (mem == nil || mem.IsDisabled()) && (it.def.Function.Name == "search_episodic_memory" || it.def.Function.Name == "retrieve_episodic_memory") {
+			continue
+		}
+		reg.entries[it.def.Function.Name] = ToolEntry{
+			Def:        it.def,
+			BoundToLLM: true,
+			IsInternal: true,
+			Execute:    it.fn,
+		}
+		reg.llmDefs = append(reg.llmDefs, it.def)
+	}
+
+	// 2. Built-in tools: search_web (always-on unless disabled); fetch_url/save_file/edit_file/run_terminal_command (high-priv)
+	type builtinSpec struct {
+		def      llm.ToolDefinition
+		highPriv bool
+		exec     func(ctx context.Context, args map[string]any) string
+	}
+
+	builtins := []builtinSpec{
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "send_team_dispatch",
+					Description: "Sends an encrypted single-message dispatch with optional attachments to the channel relay repo for a target peer team.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"target_team":      map[string]any{"type": "string", "description": "Name of the registered peer team on the relay."},
+							"instruction":      map[string]any{"type": "string", "description": "Task or message to send."},
+							"file_attachments": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional workspace file paths to attach."},
+						},
+						"required": []string{"target_team", "instruction"},
+					},
+				},
+			},
+			highPriv: false,
+			exec: func(_ context.Context, args map[string]any) string {
+				target, _ := args["target_team"].(string)
+				inst, _ := args["instruction"].(string)
+				var files []string
+				if rawFiles, ok := args["file_attachments"].([]any); ok {
+					for _, rf := range rawFiles {
+						if s, ok := rf.(string); ok {
+							files = append(files, s)
+						}
+					}
+				}
+				return mesh.SendDispatch(paths, ks, target, inst, files, "", func(alert string) {
+					logForAgent(alert)
+				})
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "search_web",
+					Description: "Search for current information, facts, websites, or general web content.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"query": map[string]any{"type": "string", "description": "Search query terms."},
+						},
+						"required": []string{"query"},
+					},
+				},
+			},
+			highPriv: false,
+			exec: func(ctx context.Context, args map[string]any) string {
+				q, _ := args["query"].(string)
+				return tools.SearchWeb(ctx, q, logForAgent)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "fetch_url",
+					Description: "Fetches text/HTML content from a URL and converts it to Markdown.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"url": map[string]any{"type": "string", "description": "HTTP/HTTPS URL to fetch."},
+						},
+						"required": []string{"url"},
+					},
+				},
+			},
+			highPriv: true,
+			exec: func(ctx context.Context, args map[string]any) string {
+				u, _ := args["url"].(string)
+				return tools.FetchURL(ctx, u, logForAgent)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "save_file",
+					Description: "Saves new content to a file inside the workspace, overwriting it if it exists.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"filepath": map[string]any{"type": "string", "description": "Target file path relative to workspace or inside workspace."},
+							"content":  map[string]any{"type": "string", "description": "Full text content to write."},
+						},
+						"required": []string{"filepath", "content"},
+					},
+				},
+			},
+			highPriv: true,
+			exec: func(_ context.Context, args map[string]any) string {
+				fp, _ := args["filepath"].(string)
+				content, _ := args["content"].(string)
+				return tools.SaveFile(paths.WorkspaceDir(), fp, content, logForAgent)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "edit_file",
+					Description: "Replaces a unique multiline block of text ('search') with ('replace') in the specified file.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"filepath": map[string]any{"type": "string", "description": "Target file path."},
+							"search":   map[string]any{"type": "string", "description": "Exact unique multiline text block to find."},
+							"replace":  map[string]any{"type": "string", "description": "Replacement text block."},
+						},
+						"required": []string{"filepath", "search", "replace"},
+					},
+				},
+			},
+			highPriv: true,
+			exec: func(_ context.Context, args map[string]any) string {
+				fp, _ := args["filepath"].(string)
+				search, _ := args["search"].(string)
+				replace, _ := args["replace"].(string)
+				return tools.EditFile(paths.WorkspaceDir(), fp, search, replace, logForAgent)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "run_terminal_command",
+					Description: "Executes a shell command in a PTY in the workspace root with live output streaming. If the command stalls for timeout_seconds (default 15s) or prompts for input, it pauses and returns a Session ID so you can respond, wait with a custom timeout_seconds, or defer to the user via resume_terminal_command.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"command":         map[string]any{"type": "string", "description": "Shell command to execute."},
+							"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds of silence/inactivity before pausing and returning intermediate output (default 15, range 1..3600)."},
+						},
+						"required": []string{"command"},
+					},
+				},
+			},
+			highPriv: true,
+			exec: func(ctx context.Context, args map[string]any) string {
+				if errMsg := validateRunTerminalArgs(args); errMsg != "" {
+					return errMsg
+				}
+				cmdStr, _ := args["command"].(string)
+				timeout, _ := parseArgTimeout(args, "timeout_seconds", 15)
+				return tools.RunTerminalCommandWithTimeout(ctx, paths.WorkspaceDir(), paths.TeamDir(), cmdStr, timeout, logForAgent)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
+					Name:        "renderpdf",
+					Description: "Renders Markdown (with optional local PNG/JPEG/GIF links via ![alt](path)) into a styled PDF inside the workspace. Pass either markdown text or markdown_path. Automatically reads pdfstyle.css from workspace root if present (supporting @page, body, h1-h6, p, a, code, pre, blockquote, table, th, td, tr:nth-child(even), hr, img, li), or uses defaults.",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"markdown":      map[string]any{"type": "string", "description": "Raw Markdown content to render (optional if markdown_path is given)."},
+							"markdown_path": map[string]any{"type": "string", "description": "Path to a Markdown file in workspace (optional if markdown is given)."},
+							"output_path":   map[string]any{"type": "string", "description": "Output PDF path inside workspace (default: <markdown_basename>.pdf or output.pdf)."},
+							"css_path":      map[string]any{"type": "string", "description": "Optional CSS file path inside workspace (defaults to pdfstyle.css in workspace root if present)."},
+						},
+					},
+				},
+			},
+			highPriv: true,
+			exec: func(ctx context.Context, args map[string]any) string {
+				md, _ := args["markdown"].(string)
+				mdPath, _ := args["markdown_path"].(string)
+				outPath, _ := args["output_path"].(string)
+				cssPath, _ := args["css_path"].(string)
+				return tools.RenderMarkdownToPDF(ctx, paths.WorkspaceDir(), md, mdPath, outPath, cssPath, logForAgent)
+			},
+		},
+	}
+
+	disabledSet := map[string]bool{}
+	for _, d := range agent.DisabledTools {
+		disabledSet[d] = true
+	}
+	enabledSet := map[string]bool{}
+	for _, e := range agent.EnabledTools {
+		enabledSet[e] = true
+	}
+
+	registerCandidate := func(name string, def llm.ToolDefinition, highPriv bool, execFn func(context.Context, map[string]any) string) {
+		if agent.DisableAllTools {
+			reg.entries[name] = ToolEntry{
+				Def:        def,
+				BoundToLLM: false,
+				Execute: func(_ context.Context, _ map[string]any) string {
+					return fmt.Sprintf("Error: Tool '%s' is unauthorized. All tools are disabled for this agent.", name)
+				},
+			}
+			return
+		}
+		if disabledSet[name] {
+			reg.entries[name] = ToolEntry{
+				Def:        def,
+				BoundToLLM: false,
+				Execute: func(_ context.Context, _ map[string]any) string {
+					return fmt.Sprintf("Error: Tool '%s' is UNAUTHORIZED for this agent. You are forbidden from using it.", name)
+				},
+			}
+			return
+		}
+
+		allowed := false
+		reqConfirm := false
+		if !highPriv {
+			allowed = true
+			reqConfirm = false
+		} else {
+			switch mode {
+			case ModeFullAuto:
+				allowed = true
+				reqConfirm = false
+			case ModeSemiAuto:
+				allowed = true
+				reqConfirm = true
+			case ModeSafe:
+				if enabledSet[name] {
+					allowed = true
+					reqConfirm = true
+				}
+			}
+		}
+
+		if allowed {
+			reg.entries[name] = ToolEntry{
+				Def:                  def,
+				BoundToLLM:           true,
+				RequiresConfirmation: reqConfirm,
+				Execute:              execFn,
+			}
+			reg.llmDefs = append(reg.llmDefs, def)
+		}
+	}
+
+	for _, b := range builtins {
+		bCopy := b
+		registerCandidate(bCopy.def.Function.Name, bCopy.def, bCopy.highPriv, bCopy.exec)
+	}
+
+	// Register resume_terminal_command mirroring run_terminal_command authorization (no extra confirmation prompt)
+	resumeDef := llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "resume_terminal_command",
+			Description: "Resumes a paused interactive terminal session with agent input, wait_only=true (with optional timeout_seconds, default 30s, max 3600s), send_eof=true, terminate=true, or ask_user=true to defer a password/user prompt directly to the user without exposing it to you.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"session_id":      map[string]any{"type": "string", "description": "Session ID returned by a paused run_terminal_command (e.g. 'term_1')."},
+					"input":           map[string]any{"type": "string", "description": "Text input to send to the running terminal session."},
+					"append_newline":  map[string]any{"type": "boolean", "description": "Append newline after input (default true)."},
+					"send_eof":        map[string]any{"type": "boolean", "description": "Send Ctrl+D (EOF) instead of text input."},
+					"wait_only":       map[string]any{"type": "boolean", "description": "Keep waiting on a long-running command without sending input."},
+					"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds to wait for output/completion before pausing again (default 30 for wait_only, 15 otherwise, range 1..3600)."},
+					"ask_user":        map[string]any{"type": "boolean", "description": "Defer the terminal prompt directly to the user (ideal for sudo passwords, passphrases, OTPs, or personal choices)."},
+					"prompt":          map[string]any{"type": "string", "description": "Optional prompt text to show the user when ask_user=true (defaults to recent PTY output)."},
+					"is_secret":       map[string]any{"type": "boolean", "description": "Mask user input and redact echoes when ask_user=true (auto-enabled on detected password prompts)."},
+					"terminate":       map[string]any{"type": "boolean", "description": "Terminate the running terminal session."},
+				},
+				"required": []string{"session_id"},
+			},
+		},
+	}
+	if agent.DisableAllTools || disabledSet["run_terminal_command"] || disabledSet["resume_terminal_command"] {
+		reg.entries["resume_terminal_command"] = ToolEntry{
+			Def:        resumeDef,
+			BoundToLLM: false,
+			Execute: func(_ context.Context, _ map[string]any) string {
+				return "Error: Tool 'resume_terminal_command' is unauthorized for this agent."
+			},
+		}
+	} else if mode != ModeSafe || enabledSet["run_terminal_command"] {
+		reg.entries["resume_terminal_command"] = ToolEntry{
+			Def:                  resumeDef,
+			BoundToLLM:           true,
+			RequiresConfirmation: false,
+			Execute: func(ctx context.Context, args map[string]any) string {
+				if errMsg := validateResumeTerminalArgs(args); errMsg != "" {
+					return errMsg
+				}
+				sid, _ := args["session_id"].(string)
+				sid = strings.TrimSpace(sid)
+				inp, _ := args["input"].(string)
+				appendNL, _ := strictArgBool(args, "append_newline", true)
+				sendEOF, _ := strictArgBool(args, "send_eof", false)
+				waitOnly, _ := strictArgBool(args, "wait_only", false)
+				askUser, _ := strictArgBool(args, "ask_user", false)
+				userPrompt, _ := args["prompt"].(string)
+				isSecret, _ := strictArgBool(args, "is_secret", false)
+				terminate, _ := strictArgBool(args, "terminate", false)
+				defTimeout := 15
+				if waitOnly {
+					defTimeout = 30
+				}
+				timeout, _ := parseArgTimeout(args, "timeout_seconds", defTimeout)
+				var onPrompt tools.TerminalPromptCallback
+				if hooks != nil {
+					onPrompt = func(sessionID, command, promptTail string, sec bool) (string, string) {
+						return hooks.RequestTerminalInput(ctx, agent.Name, command, sessionID, promptTail, sec)
+					}
+				}
+				return tools.ResumeTerminalCommand(ctx, sid, inp, appendNL, sendEOF, waitOnly, askUser, userPrompt, isSecret, terminate, timeout, logForAgent, onPrompt)
+			},
+		}
+		reg.llmDefs = append(reg.llmDefs, resumeDef)
+	}
+
+	// 3. MCP tools (high-priv)
+	for _, mt := range mcpMgr.AllTools() {
+		mtCopy := mt
+		registerCandidate(mtCopy.Name, mtCopy.ToLLMDefinition(), true, func(ctx context.Context, args map[string]any) string {
+			return mcpMgr.CallTool(ctx, mtCopy.Name, args)
+		})
+	}
+
+	return reg
+}
+
+func execGetToolResult(db *store.DB, sm *session.SessionManager, args map[string]any) string {
+	sessID := sm.CurrentSessionID()
+	var ids []int64
+	switch raw := args["ids"].(type) {
+	case []any:
+		for _, v := range raw {
+			switch n := v.(type) {
+			case float64:
+				ids = append(ids, int64(n))
+			case int64:
+				ids = append(ids, n)
+			case int:
+				ids = append(ids, int64(n))
+			}
+		}
+	case float64:
+		ids = append(ids, int64(raw))
+	case int:
+		ids = append(ids, int64(raw))
+	}
+	if len(ids) == 0 {
+		return "Error: 'ids' list of integer Result IDs is required."
+	}
+	var out []string
+	for _, idVal := range ids {
+		rec, found, err := db.GetToolResult(idVal, sessID)
+		if err != nil {
+			out = append(out, fmt.Sprintf("Error retrieving tool result ID %d: %v", idVal, err))
+		} else if !found {
+			out = append(out, fmt.Sprintf("Error: Tool result ID %d not found in the current chat session.", idVal))
+		} else {
+			out = append(out, fmt.Sprintf("Result (ID %d) successfully retrieved for tool '%s':\n\n%s", idVal, rec.ToolName, rec.Output))
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+func execSetToolResult(db *store.DB, sm *session.SessionManager, callerAgent string, args map[string]any) string {
+	var idVal int64
+	switch v := args["id"].(type) {
+	case float64:
+		idVal = int64(v)
+	case int64:
+		idVal = v
+	case int:
+		idVal = int64(v)
+	}
+	if idVal == 0 {
+		return "Error: valid integer 'id' required."
+	}
+	sessID := sm.CurrentSessionID()
+	rec, found, err := db.GetToolResult(idVal, sessID)
+	if err != nil {
+		return fmt.Sprintf("Error: %v", err)
+	}
+	if !found {
+		return fmt.Sprintf("Error: Tool result ID %d not found in the current chat session.", idVal)
+	}
+	if callerAgent != "HUMAN" && callerAgent != rec.AgentName {
+		return fmt.Sprintf("Error: You (%s) cannot toggle Tool Result %d because it was executed by %s. Only the original executing agent or the human user can toggle it.",
+			callerAgent, idVal, rec.AgentName)
+	}
+
+	updated, ok, err := db.ToggleToolResultVisibility(idVal, sessID)
+	if err != nil || !ok {
+		return fmt.Sprintf("Error toggling tool result: %v", err)
+	}
+	var newTag, statusDesc string
+	if updated.IsPublic {
+		newTag = fmt.Sprintf("<AGENT_INTERCOM_TOOL_RESPONSE agent=\"%s\" tool=\"%s\" id=\"%d\">\n%s\n</AGENT_INTERCOM_TOOL_RESPONSE>",
+			updated.AgentName, updated.ToolName, updated.ID, updated.Output)
+		statusDesc = "PUBLIC (visible to all agents)"
+	} else {
+		argsStr := updated.Args
+		if argsStr == "" {
+			argsStr = "None"
+		}
+		stub := fmt.Sprintf("[Tool Output Hidden]\n- Tool Name: %s\n- Result ID: %d\n- Arguments: %s\n- Time: %s\n- Action: Use get_toolresult(ids=[%d]) to read output privately, or set_toolresult(id=%d) to make public.",
+			updated.ToolName, updated.ID, argsStr, updated.Timestamp, updated.ID, updated.ID)
+		newTag = fmt.Sprintf("<AGENT_INTERCOM_TOOL_RESPONSE agent=\"%s\" tool=\"%s\" id=\"%d\">\n%s\n</AGENT_INTERCOM_TOOL_RESPONSE>",
+			updated.AgentName, updated.ToolName, updated.ID, stub)
+		statusDesc = "PRIVATE (hidden behind stub)"
+	}
+	sm.ReplaceToolResponseAcrossSessions(updated.ID, newTag)
+	return fmt.Sprintf("Tool result ID %d toggled to %s.", updated.ID, statusDesc)
+}
+
+type RunResult struct {
+	FullAIResponse string
+	ToolCalls      []session.ToolCallRecord
+	ToolOutputs    []session.ToolOutputRecord
+	AffectSnapshot *affect.AffectSnapshot
+	Aborted        bool
+}
+
+type Runner struct {
+	paths    *config.Paths
+	db       *store.DB
+	keystore *config.Keystore
+	client   *llm.Client
+	pacer    *llm.Pacer
+	mcpMgr   *mcp.Manager
+	mem      *memory.Engine
+	sm       *session.SessionManager
+	am       *session.AgentManager
+	hooks    Hooks
+}
+
+func NewRunner(
+	paths *config.Paths,
+	db *store.DB,
+	ks *config.Keystore,
+	client *llm.Client,
+	pacer *llm.Pacer,
+	mcpMgr *mcp.Manager,
+	mem *memory.Engine,
+	sm *session.SessionManager,
+	am *session.AgentManager,
+	hooks Hooks,
+) *Runner {
+	return &Runner{
+		paths:    paths,
+		db:       db,
+		keystore: ks,
+		client:   client,
+		pacer:    pacer,
+		mcpMgr:   mcpMgr,
+		mem:      mem,
+		sm:       sm,
+		am:       am,
+		hooks:    hooks,
+	}
+}
+
+func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string) (RunResult, error) {
+	model, baseURL, apiKey := r.client.ResolveEndpoint(agent)
+	if apiKey == "" {
+		return RunResult{}, fmt.Errorf("agent %s not configured (API key missing)", agent.Name)
+	}
+
+	threadID := overrideThreadID
+	if threadID == "" {
+		threadID = fmt.Sprintf("%s_%s", r.sm.CurrentSessionID(), agent.Name)
+	}
+	if r.hooks != nil && !strings.Contains(overrideThreadID, "_rst_") {
+		r.hooks.OnTurnStart(agent.Name)
+		defer r.hooks.OnTurnEnd(agent.Name)
+	}
+
+	reg := BuildToolRegistry(r.paths, r.keystore, r.client, r.pacer, r.mem, agent, mode, r.mcpMgr, r.db, r.sm, r.am, r.hooks)
+	isNoMem := r.sm.IsNoMemory()
+	emotionsActive := affect.IsAgentEmotionsEnabled(agent, isNoMem)
+	var allAgents []config.AgentConfig
+	if r.am != nil {
+		allAgents = r.am.AllAgents()
+	}
+	interlocutor := "User"
+	if incomingPrompt != "" {
+		icRe := regexp.MustCompile(`<AGENT_INTERCOM\s+sender="([^"]+)"[^>]*>`)
+		if matches := icRe.FindAllStringSubmatch(incomingPrompt, -1); len(matches) > 0 {
+			interlocutor = strings.TrimSpace(matches[len(matches)-1][1])
+		}
+	}
+	if emotionsActive && !strings.Contains(overrideThreadID, "_rst_") {
+		affect.OnTurnStart(r.paths, agent, incomingPrompt, isNoMem, r.sm.CurrentSessionID(), allAgents)
+	}
+	var streamFilter *affect.AffectStreamFilter
+	var turnAffectUpdates []affect.AffectUpdate
+	if emotionsActive {
+		streamFilter = affect.NewAffectStreamFilter()
+	}
+
+	// 1. Hydrate messages from HistoryMessage and heal missing tool outputs
+	history := r.sm.GetHistory(agent.Name)
+	langchainMessages := hydrateMessages(history, agent.IsCapableVision, r.hooks, agent.Name)
+
+	// 2. Sync with SQLite checkpointer & heal any dangling tool_calls
+	cpState, err := r.db.GetCheckpoint(threadID)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	var activeMessages []llm.Message
+	var stepCounter int
+	if cpState == nil || len(cpState.Messages) == 0 {
+		activeMessages = langchainMessages
+		stepCounter = 0
+		if err := r.db.PutCheckpoint(threadID, stepCounter, activeMessages); err != nil {
+			return RunResult{}, err
+		}
+	} else {
+		existing := cpState.Messages
+		stepCounter = cpState.Step
+
+		// Heal dangling tool_calls in checkpointer
+		needed := map[string]string{}
+		var neededOrder []string
+		for _, m := range existing {
+			for _, tc := range m.ToolCalls {
+				if tc.ID != "" {
+					if _, ok := needed[tc.ID]; !ok {
+						neededOrder = append(neededOrder, tc.ID)
+					}
+					tName := tc.Function.Name
+					if tName == "" {
+						tName = "tool"
+					}
+					needed[tc.ID] = tName
+				}
+			}
+			if m.Role == llm.RoleTool && m.ToolCallID != "" {
+				delete(needed, m.ToolCallID)
+			}
+		}
+		if len(needed) > 0 {
+			if r.hooks != nil {
+				r.hooks.OnLog(agent.Name, fmt.Sprintf("Healing %d incomplete tool calls in checkpointer...", len(needed)))
+			}
+			for _, tid := range neededOrder {
+				tName, stillOpen := needed[tid]
+				if !stillOpen {
+					continue
+				}
+				existing = append(existing, llm.Message{
+					Role:       llm.RoleTool,
+					Name:       tName,
+					ToolCallID: tid,
+					Content:    "[Tool execution was interrupted or cancelled during session transition.]",
+				})
+			}
+			stepCounter++
+			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
+				return RunResult{}, err
+			}
+		}
+
+		// Diff sync missing messages from session JSON into checkpointer
+		existingSet := make(map[string]bool, len(existing))
+		for _, m := range existing {
+			existingSet[messageKey(m)] = true
+		}
+		var missing []llm.Message
+		for _, m := range langchainMessages {
+			if m.Role == llm.RoleSystem {
+				continue
+			}
+			if !existingSet[messageKey(m)] {
+				missing = append(missing, m)
+			}
+		}
+		if len(missing) > 0 {
+			existing = append(existing, missing...)
+			stepCounter++
+			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
+				return RunResult{}, err
+			}
+		}
+		activeMessages = existing
+	}
+
+	// 3. ReAct Loop with Stream Retries, Empty-Response Guardrail, and _rst_ Recovery
+	const maxConsecutiveFails = 5
+	const recursionLimit = 5000
+	consecutiveFails := 0
+
+	var fullAIResponse strings.Builder
+	var collectedCalls []session.ToolCallRecord
+	var collectedOutputs []session.ToolOutputRecord
+	var serialToolMu sync.Mutex
+
+	for consecutiveFails < maxConsecutiveFails {
+		turnErr := func() error {
+			for step := 0; step < recursionLimit; step++ {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+
+				preprocessed := r.client.PreprocessMessages(activeMessages, agent.IsCapableVision, r.paths.WorkspaceDir())
+				if emotionsActive {
+					for pi := range preprocessed {
+						if preprocessed[pi].Role == llm.RoleAssistant && strings.Contains(strings.ToUpper(preprocessed[pi].Content), "<AFFECT_UPDATE") {
+							preprocessed[pi].Content = affect.StripAffectTags(preprocessed[pi].Content)
+						}
+					}
+					participants := []string{}
+					if uName := config.LoadGlobalSettings().UserName; uName != "" {
+						participants = append(participants, uName)
+					}
+					participants = append(participants, "User")
+					participants = append(participants, r.sm.ActiveAgentNames()...)
+					if innerBlock := affect.BuildTurnInnerStateBlock(r.paths, agent, participants, incomingPrompt, isNoMem, r.sm.CurrentSessionID(), allAgents); innerBlock != "" {
+						targetIdx := -1
+						fallbackIdx := -1
+						for pi := len(preprocessed) - 1; pi >= 0; pi-- {
+							if preprocessed[pi].Role != llm.RoleUser {
+								continue
+							}
+							if fallbackIdx == -1 {
+								fallbackIdx = pi
+							}
+							isCompanion := false
+							if len(preprocessed[pi].Parts) > 0 && preprocessed[pi].Parts[0].Type == "text" {
+								tTxt := preprocessed[pi].Parts[0].Text
+								if strings.HasPrefix(tTxt, "[Attached Image:") || tTxt == "[Dynamic Visual Output]:" || tTxt == "[Historical screen state omitted to ensure focus on the latest state]" {
+									isCompanion = true
+								}
+							}
+							if !isCompanion {
+								targetIdx = pi
+								break
+							}
+						}
+						if targetIdx == -1 {
+							targetIdx = fallbackIdx
+						}
+						if targetIdx != -1 {
+							if len(preprocessed[targetIdx].Parts) > 0 {
+								preprocessed[targetIdx].Parts = append([]llm.ContentPart{{Type: "text", Text: innerBlock}}, preprocessed[targetIdx].Parts...)
+							} else {
+								preprocessed[targetIdx].Content = innerBlock + "\n\n" + preprocessed[targetIdx].Content
+							}
+						}
+					}
+				}
+
+				var currentAIText strings.Builder
+				mountedBox := false
+
+				chatReq := llm.ChatRequest{
+					Model:           model,
+					BaseURL:         baseURL,
+					APIKey:          apiKey,
+					Messages:        preprocessed,
+					Tools:           reg.llmDefs,
+					Temperature:     agent.Temperature,
+					ReasoningEffort: agent.ReasoningEffort,
+				}
+				emitText := func(delta string) {
+					visible := delta
+					if emotionsActive && streamFilter != nil {
+						visible = streamFilter.Feed(delta)
+					}
+					if visible == "" {
+						return
+					}
+					currentAIText.WriteString(visible)
+					fullAIResponse.WriteString(visible)
+					if r.hooks != nil {
+						if !mountedBox {
+							r.hooks.OnAIMessageStart(agent.Name, agent.Color)
+							mountedBox = true
+						}
+						r.hooks.OnAIMessageDelta(agent.Name, currentAIText.String())
+					}
+				}
+				var resp llm.ChatResponse
+				var streamErr error
+				if agent.StreamingEnabled() {
+					resp, streamErr = r.client.Stream(ctx, chatReq, emitText, func(thought string) {
+						if r.hooks != nil && strings.TrimSpace(thought) != "" {
+							r.hooks.OnThought(agent.Name, thought)
+						}
+					})
+				} else {
+					resp, streamErr = r.client.Invoke(ctx, chatReq)
+					if streamErr == nil {
+						if r.hooks != nil && strings.TrimSpace(resp.Thought) != "" {
+							r.hooks.OnThought(agent.Name, resp.Thought)
+						}
+						if resp.Content != "" {
+							emitText(resp.Content)
+						}
+					}
+				}
+				if streamErr == nil && emotionsActive && streamFilter != nil {
+					remVisible, segUpdates := streamFilter.FinalizeSegment()
+					if len(segUpdates) > 0 {
+						turnAffectUpdates = append(turnAffectUpdates, segUpdates...)
+					}
+					if remVisible != "" {
+						currentAIText.WriteString(remVisible)
+						fullAIResponse.WriteString(remVisible)
+						if r.hooks != nil {
+							if !mountedBox {
+								r.hooks.OnAIMessageStart(agent.Name, agent.Color)
+								mountedBox = true
+							}
+							r.hooks.OnAIMessageDelta(agent.Name, currentAIText.String())
+						}
+					}
+				}
+				if mountedBox && r.hooks != nil {
+					r.hooks.OnAIMessageEnd(agent.Name)
+				}
+				if streamErr != nil {
+					return streamErr
+				}
+
+				consecutiveFails = 0
+				respContent := resp.Content
+				if emotionsActive {
+					respContent = affect.StripAffectTags(respContent)
+				}
+				aiMsg := llm.Message{
+					Role:      llm.RoleAssistant,
+					Content:   respContent,
+					ToolCalls: resp.ToolCalls,
+				}
+				activeMessages = append(activeMessages, aiMsg)
+				stepCounter++
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+
+				if len(resp.ToolCalls) == 0 {
+					return nil // Agent node produced final text response without tool calls.
+				}
+
+				// Record & announce tool calls
+				for _, tc := range resp.ToolCalls {
+					parsedArgs := tc.ParsedArgs()
+					collectedCalls = append(collectedCalls, session.ToolCallRecord{
+						ID:           tc.ID,
+						Type:         tc.Type,
+						Name:         tc.Function.Name,
+						Args:         parsedArgs,
+						ExtraContent: tc.ExtraContent,
+					})
+					if r.hooks != nil {
+						r.hooks.OnToolCall(agent.Name, agent.Color, tc.Function.Name, parsedArgs)
+					}
+				}
+
+				// Execute tools serially under _SERIAL_TOOL_LOCK
+				for _, tc := range resp.ToolCalls {
+					tName := tc.Function.Name
+					parsedArgs, parseErr := tc.ParseArgsStrict()
+
+					var rawOut string
+					func() {
+						serialToolMu.Lock()
+						defer serialToolMu.Unlock()
+
+						if ctx.Err() != nil {
+							rawOut = "Error: Tool execution aborted by user."
+							return
+						}
+						if parseErr != nil {
+							rawOut = fmt.Sprintf("Error: Malformed JSON arguments for tool '%s' (%v). Please re-call '%s' with a properly formatted JSON object.", tName, parseErr, tName)
+							return
+						}
+
+						entry, exists := reg.entries[tName]
+						if !exists {
+							rawOut = fmt.Sprintf("Error: Tool '%s' is not registered.", tName)
+							return
+						}
+						if entry.RequiresConfirmation && tName == "edit_file" {
+							fp, _ := parsedArgs["filepath"].(string)
+							search, _ := parsedArgs["search"].(string)
+							if _, _, _, errMsg := tools.ValidateEditFile(r.paths.WorkspaceDir(), fp, search); errMsg != "" {
+								rawOut = errMsg
+								return
+							}
+						}
+						if entry.RequiresConfirmation && r.hooks != nil {
+							approved, comment := r.hooks.ConfirmToolExecution(ctx, agent.Name, tName, parsedArgs)
+							if ctx.Err() != nil {
+								rawOut = "Error: Tool execution aborted by user."
+								return
+							}
+							if !approved {
+								rawOut = fmt.Sprintf("Error: Tool execution of '%s' was rejected by the user.", tName)
+								if strings.TrimSpace(comment) != "" {
+									rawOut += " User comment: " + strings.TrimSpace(comment)
+								}
+								return
+							}
+							if emotionsActive {
+								affect.ApplyTelemetryEvent(r.paths, agent, "user_confirm_approved", 1.0, true, isNoMem, r.sm.CurrentSessionID(), nil, "User", allAgents)
+							}
+						}
+						rawOut = entry.Execute(ctx, parsedArgs)
+					}()
+
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+
+					entry, exists := reg.entries[tName]
+					contextContent := rawOut
+					var compressedContent string
+					if exists && !entry.IsInternal {
+						cRes, origRes := compress.ApplyMinicompressIfNeeded(
+							ctx, r.client, r.pacer, tName, parsedArgs, rawOut, agent,
+							func(m string) {
+								if r.hooks != nil {
+									r.hooks.OnLog(agent.Name, m)
+								}
+							},
+						)
+						rawOut = origRes
+						if cRes != origRes {
+							contextContent = cRes
+							compressedContent = cRes
+						}
+					}
+
+					outRec := session.ToolOutputRecord{
+						Name:              tName,
+						Content:           rawOut,
+						CompressedContent: compressedContent,
+						ToolCallID:        tc.ID,
+					}
+					collectedOutputs = append(collectedOutputs, outRec)
+					if emotionsActive && !session.PrivateInternalTools[tName] {
+						var evName, tgtEnt string
+						switch {
+						case strings.Contains(rawOut, "was rejected by the user"):
+							if strings.Contains(rawOut, "User comment:") {
+								evName = "user_confirm_rejected_with_comment"
+							} else {
+								evName = "user_confirm_rejected"
+							}
+							tgtEnt = "User"
+						case strings.Contains(rawOut, "No match found"):
+							evName = "edit_miss"
+						case strings.HasPrefix(rawOut, "Error:") || strings.HasPrefix(rawOut, "Error ") || strings.HasPrefix(rawOut, "MCP Error:") || strings.HasPrefix(rawOut, "MCP Tool Execution Failed:"):
+							evName = "tool_error"
+						default:
+							evName = "tool_success"
+						}
+						affect.ApplyTelemetryEvent(r.paths, agent, evName, 1.0, true, isNoMem, r.sm.CurrentSessionID(), nil, tgtEnt, allAgents)
+					}
+
+					if r.hooks != nil {
+						summary := scrubSummary(contextContent)
+						r.hooks.OnToolResult(agent.Name, agent.Color, tName, summary)
+					}
+
+					toolMsg := llm.Message{
+						Role:       llm.RoleTool,
+						Name:       tName,
+						ToolCallID: tc.ID,
+						Content:    contextContent,
+					}
+					activeMessages = append(activeMessages, toolMsg)
+				}
+
+				stepCounter++
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+			}
+			return fmt.Errorf("recursion limit (%d) exceeded", recursionLimit)
+		}()
+
+		if turnErr != nil {
+			if ctx.Err() != nil {
+				debuglog.Log("react.Run aborted agent=%s thread=%s", agent.Name, threadID)
+				// Interrupted / aborted: heal any incomplete tool_calls and persist partial work.
+				r.healAndSaveAborted(agent, fullAIResponse.String(), collectedCalls, &collectedOutputs, allAgents)
+				return RunResult{
+					FullAIResponse: fullAIResponse.String(),
+					ToolCalls:      collectedCalls,
+					ToolOutputs:    collectedOutputs,
+					Aborted:        true,
+				}, ctx.Err()
+			}
+
+			errLower := strings.ToLower(turnErr.Error())
+			consecutiveFails++
+
+			if (strings.Contains(errLower, "connection") || strings.Contains(errLower, "reset") ||
+				strings.Contains(errLower, "timeout") || strings.Contains(errLower, "429") ||
+				strings.Contains(errLower, "resource_exhausted") || strings.Contains(errLower, "rate limit") ||
+				strings.Contains(errLower, "eof")) && consecutiveFails < maxConsecutiveFails {
+				retrySecs := config.LoadGlobalSettings().StreamRetryDelay
+				if retrySecs <= 0 {
+					retrySecs = 75.0
+				}
+				retryDur := time.Duration(retrySecs * float64(time.Second))
+				compactErr := strings.Join(strings.Fields(turnErr.Error()), " ")
+				if len(compactErr) > 140 {
+					compactErr = compactErr[:137] + "..."
+				}
+				debuglog.Log("react.Run stream interrupted agent=%s attempt=%d/%d err=%s", agent.Name, consecutiveFails, maxConsecutiveFails, debuglog.CompactErr(turnErr))
+				if r.hooks != nil {
+					r.hooks.OnLog(agent.Name, fmt.Sprintf("Stream interrupted (%s). Retrying %d/%d in %ds...", compactErr, consecutiveFails, maxConsecutiveFails, int(retrySecs)))
+				}
+				t := time.NewTimer(retryDur)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					r.healAndSaveAborted(agent, fullAIResponse.String(), collectedCalls, &collectedOutputs, allAgents)
+					return RunResult{Aborted: true}, ctx.Err()
+				case <-t.C:
+				}
+				// Reload latest checkpoint cleanly
+				if cp, cpErr := r.db.GetCheckpoint(threadID); cpErr == nil && cp != nil {
+					activeMessages = cp.Messages
+					stepCounter = cp.Step
+				}
+				continue
+			}
+
+			// Self-heal if API rejected an image_url/base64 block
+			if (strings.Contains(errLower, "image_url") || strings.Contains(errLower, "base64")) && consecutiveFails < maxConsecutiveFails {
+				if r.hooks != nil {
+					r.hooks.OnLog(agent.Name, "API rejected image payload; stripping image tags and retrying...")
+				}
+				for i := range activeMessages {
+					activeMessages[i].Parts = nil
+					activeMessages[i].Content = strings.ReplaceAll(activeMessages[i].Content, "[ImageBase64:", "[ImageText:")
+					activeMessages[i].Content = strings.ReplaceAll(activeMessages[i].Content, "[Attached Image:", "[ImagePath:")
+				}
+				stepCounter++
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				if emotionsActive {
+					streamFilter = affect.NewAffectStreamFilter()
+				}
+				continue
+			}
+
+			// Automated _rst_ state corruption / schema error recovery
+			isSchemaErr := false
+			for _, term := range []string{"400", "invalid", "empty", "badrequest", "toolmessage", "tool_calls", "validation", "argument"} {
+				if strings.Contains(errLower, term) {
+					isSchemaErr = true
+					break
+				}
+			}
+			if isSchemaErr && !strings.Contains(threadID, "_rst_") {
+				debuglog.Log("react.Run triggering _rst_ recovery agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
+				if r.hooks != nil {
+					r.hooks.OnLog(agent.Name, "State Corruption or API Error Detected. Performing Automated Recovery...")
+				}
+				newThread := fmt.Sprintf("%s_rst_%d", threadID, time.Now().Unix())
+				return r.Run(ctx, agent, mode, newThread, incomingPrompt)
+			}
+			debuglog.Log("react.Run failed agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
+			_ = r.db.DeleteThreadCheckpoints(threadID)
+			return RunResult{}, turnErr
+		}
+
+		// Empty-response guardrail
+		if emotionsActive {
+			cleanedFull := affect.StripAffectTags(fullAIResponse.String())
+			fullAIResponse.Reset()
+			fullAIResponse.WriteString(cleanedFull)
+		}
+		if strings.TrimSpace(fullAIResponse.String()) == "" {
+			consecutiveFails++
+			debuglog.Log("react.Run empty response guardrail agent=%s attempt=%d/%d", agent.Name, consecutiveFails, maxConsecutiveFails)
+			if consecutiveFails < maxConsecutiveFails {
+				if r.hooks != nil {
+					r.hooks.OnLog(agent.Name, fmt.Sprintf("Empty response received. Injecting guardrail (%d/%d)...", consecutiveFails, maxConsecutiveFails))
+				}
+				activeMessages = append(activeMessages, llm.Message{
+					Role:    llm.RoleUser,
+					Content: "System Guardrail: You have not provided a text response to the user. Please continue your turn and provide a response.",
+				})
+				stepCounter++
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				continue
+			}
+			return RunResult{}, fmt.Errorf("empty response received from API after %d retries", maxConsecutiveFails)
+		}
+
+		break
+	}
+
+	finalResp := strings.TrimSpace(fullAIResponse.String())
+	var affectSnap *affect.AffectSnapshot
+	if emotionsActive && (finalResp != "" || len(collectedOutputs) > 0 || len(collectedCalls) > 0) {
+		finalResp = affect.StripAffectTags(finalResp)
+		isConsolidation := strings.Contains(incomingPrompt, "[Memory Consolidation Task]")
+		affect.OnTurnComplete(r.paths, agent, turnAffectUpdates, isConsolidation, len(collectedOutputs) > 0, interlocutor, isNoMem, r.sm.CurrentSessionID(), allAgents)
+		lastThought := ""
+		for i := len(turnAffectUpdates) - 1; i >= 0; i-- {
+			if turnAffectUpdates[i].Thought != "" {
+				lastThought = turnAffectUpdates[i].Thought
+				break
+			}
+		}
+		affectSnap = affect.GetAffectSnapshot(r.paths, agent, lastThought, isNoMem, r.sm.CurrentSessionID(), interlocutor, allAgents)
+	}
+	return RunResult{
+		FullAIResponse: finalResp,
+		ToolCalls:      collectedCalls,
+		ToolOutputs:    collectedOutputs,
+		AffectSnapshot: affectSnap,
+	}, nil
+}
+
+func (r *Runner) healAndSaveAborted(agent config.AgentConfig, partialAI string, calls []session.ToolCallRecord, outputs *[]session.ToolOutputRecord, allAgents []config.AgentConfig) {
+	completedIDs := map[string]bool{}
+	completedCounts := map[string]int{}
+	for _, o := range *outputs {
+		if o.ToolCallID != "" {
+			completedIDs[o.ToolCallID] = true
+		}
+		if o.Name != "" {
+			completedCounts[o.Name]++
+		}
+	}
+	for _, tc := range calls {
+		done := false
+		if tc.ID != "" && completedIDs[tc.ID] {
+			done = true
+		} else if tc.ID == "" && completedCounts[tc.Name] > 0 {
+			completedCounts[tc.Name]--
+			done = true
+		}
+		if !done {
+			*outputs = append(*outputs, session.ToolOutputRecord{
+				Name:       tc.Name,
+				Content:    "Error: Tool execution aborted by user.",
+				ToolCallID: tc.ID,
+			})
+			if r.hooks != nil {
+				r.hooks.OnToolError(agent.Name, agent.Color, tc.Name, "Error: Tool execution aborted by user.")
+			}
+		}
+	}
+	var abortSnap *affect.AffectSnapshot
+	isNoMem := r.sm.IsNoMemory()
+	if affect.IsAgentEmotionsEnabled(agent, isNoMem) {
+		affect.OnTurnAbort(r.paths, agent, isNoMem, r.sm.CurrentSessionID(), allAgents)
+		abortSnap = affect.GetAffectSnapshot(r.paths, agent, "", isNoMem, r.sm.CurrentSessionID(), "", allAgents)
+	}
+	if len(*outputs) > 0 || len(calls) > 0 {
+		resp := strings.TrimSpace(partialAI)
+		if resp == "" {
+			resp = "[Operation Aborted by User]"
+		}
+		r.sm.BroadcastMessage(agent.Name, resp, true, *outputs, calls, abortSnap)
+	}
+}
+
+var attachedImageTagRe = regexp.MustCompile(`\[Attached Image:\s*(.*?)\]`)
+
+func hydrateMessages(history []session.HistoryMessage, isVisionCapable bool, hooks Hooks, agentName string) []llm.Message {
+	var msgs []llm.Message
+	for _, hm := range history {
+		content := hm.Content
+		if !isVisionCapable {
+			content = regexp.MustCompile(`data:(?:image|application/pdf);base64,[A-Za-z0-9+/=]+`).ReplaceAllString(content, "[Attachment stripped: Agent not vision capable]")
+		}
+		switch hm.Role {
+		case "system":
+			msgs = append(msgs, llm.Message{Role: llm.RoleSystem, Content: content})
+		case "human":
+			msgs = append(msgs, llm.Message{Role: llm.RoleUser, Content: content})
+		case "ai":
+			tcs := make([]llm.ToolCall, 0, len(hm.ToolCalls))
+			for _, tc := range hm.ToolCalls {
+				argsBytes, _ := json.Marshal(tc.Args)
+				tcType := tc.Type
+				if tcType == "" {
+					tcType = "function"
+				}
+				tcs = append(tcs, llm.ToolCall{
+					ID:           tc.ID,
+					Type:         tcType,
+					Function:     llm.FunctionCall{Name: tc.Name, Arguments: string(argsBytes)},
+					ExtraContent: tc.ExtraContent,
+				})
+			}
+			msgs = append(msgs, llm.Message{
+				Role:      llm.RoleAssistant,
+				Content:   content,
+				ToolCalls: tcs,
+			})
+			if len(hm.ToolCalls) > 0 {
+				byID := map[string]session.ToolOutputRecord{}
+				byName := map[string][]session.ToolOutputRecord{}
+				for _, o := range hm.ToolOutputs {
+					if o.ToolCallID != "" {
+						byID[o.ToolCallID] = o
+					}
+					if o.Name != "" {
+						byName[o.Name] = append(byName[o.Name], o)
+					}
+				}
+				for _, tc := range hm.ToolCalls {
+					var out *session.ToolOutputRecord
+					if tc.ID != "" {
+						if rec, ok := byID[tc.ID]; ok {
+							out = &rec
+						}
+					}
+					if out == nil && len(byName[tc.Name]) > 0 {
+						rec := byName[tc.Name][0]
+						byName[tc.Name] = byName[tc.Name][1:]
+						out = &rec
+					}
+					tcID := tc.ID
+					if tcID == "" {
+						tcID = "unknown"
+					}
+					if out != nil {
+						toolContent := out.CompressedContent
+						if toolContent == "" {
+							toolContent = out.Content
+						}
+						msgs = append(msgs, llm.Message{
+							Role:       llm.RoleTool,
+							Name:       tc.Name,
+							ToolCallID: tcID,
+							Content:    toolContent,
+						})
+						if isVisionCapable && strings.Contains(toolContent, "[Attached Image:") {
+							for _, m := range attachedImageTagRe.FindAllStringSubmatch(toolContent, -1) {
+								msgs = append(msgs, llm.Message{
+									Role:    llm.RoleUser,
+									Content: fmt.Sprintf("[Attached Image: %s]", strings.TrimSpace(m[1])),
+								})
+							}
+						}
+					} else {
+						if hooks != nil {
+							hooks.OnLog(agentName, fmt.Sprintf("Healing interrupted tool call: %s", tc.Name))
+						}
+						msgs = append(msgs, llm.Message{
+							Role:       llm.RoleTool,
+							Name:       tc.Name,
+							ToolCallID: tcID,
+							Content:    "[Tool execution was interrupted or cancelled during session transition.]",
+						})
+					}
+				}
+			}
+		}
+	}
+	return msgs
+}
+
+func messageKey(m llm.Message) string {
+	if len(m.Parts) > 0 {
+		b, _ := json.Marshal(m.Parts)
+		return string(m.Role) + ":" + string(b)
+	}
+	return string(m.Role) + ":" + m.Content
+}
+
+var validTermSessionIDRe = regexp.MustCompile(`^term_\d+$`)
+
+func strictArgBool(args map[string]any, key string, def bool) (bool, error) {
+	v, exists := args[key]
+	if !exists || v == nil {
+		return def, nil
+	}
+	switch x := v.(type) {
+	case bool:
+		return x, nil
+	case string:
+		clean := strings.ToLower(strings.TrimSpace(x))
+		switch clean {
+		case "true":
+			return true, nil
+		case "false":
+			return false, nil
+		default:
+			return def, fmt.Errorf("parameter '%s' must be a JSON boolean (true/false), got %q — do not concatenate multiple parameters into one field", key, x)
+		}
+	default:
+		return def, fmt.Errorf("parameter '%s' must be a boolean (true/false), got %T", key, v)
+	}
+}
+
+func parseArgTimeout(args map[string]any, key string, defSec int) (time.Duration, error) {
+	v, exists := args[key]
+	if !exists || v == nil {
+		return time.Duration(defSec) * time.Second, nil
+	}
+	var secs float64
+	switch x := v.(type) {
+	case float64:
+		secs = x
+	case int:
+		secs = float64(x)
+	case string:
+		var n float64
+		if _, err := fmt.Sscanf(strings.TrimSpace(x), "%f", &n); err != nil || strings.ContainsAny(x, ",=") {
+			return 0, fmt.Errorf("parameter '%s' must be a number of seconds (1..3600), got %q", key, x)
+		}
+		secs = n
+	default:
+		return 0, fmt.Errorf("parameter '%s' must be a number of seconds (1..3600), got %T", key, v)
+	}
+	if secs < 1 || secs > 3600 {
+		return 0, fmt.Errorf("parameter '%s' must be between 1 and 3600 seconds", key)
+	}
+	return time.Duration(secs * float64(time.Second)), nil
+}
+
+func validateRunTerminalArgs(args map[string]any) string {
+	for k := range args {
+		if k != "command" && k != "timeout_seconds" {
+			return fmt.Sprintf("Error: Unknown parameter '%s' in run_terminal_command. Valid parameters: command, timeout_seconds.", k)
+		}
+	}
+	cmdStr, ok := args["command"].(string)
+	if !ok || strings.TrimSpace(cmdStr) == "" {
+		return "Error: 'command' must be a non-empty string."
+	}
+	if _, err := parseArgTimeout(args, "timeout_seconds", 15); err != nil {
+		return fmt.Sprintf("Error: Invalid run_terminal_command argument: %v", err)
+	}
+	return ""
+}
+
+func validateResumeTerminalArgs(args map[string]any) string {
+	allowed := map[string]bool{
+		"session_id": true, "input": true, "append_newline": true,
+		"send_eof": true, "wait_only": true, "ask_user": true,
+		"prompt": true, "is_secret": true, "terminate": true,
+		"timeout_seconds": true,
+	}
+	for k := range args {
+		if !allowed[k] {
+			return fmt.Sprintf("Error: Unknown parameter '%s' in resume_terminal_command. Valid parameters are: session_id, input, append_newline, send_eof, wait_only, ask_user, prompt, is_secret, terminate, timeout_seconds. Re-call with valid JSON fields.", k)
+		}
+	}
+	rawSID, ok := args["session_id"].(string)
+	sid := strings.TrimSpace(rawSID)
+	if !ok || !validTermSessionIDRe.MatchString(sid) {
+		return fmt.Sprintf("Error: Invalid 'session_id' (%v). Pass ONLY the exact session ID (e.g. 'term_1') in 'session_id', and pass ask_user/is_secret/prompt/timeout_seconds as separate JSON keys.", args["session_id"])
+	}
+	for _, bKey := range []string{"append_newline", "send_eof", "wait_only", "ask_user", "is_secret", "terminate"} {
+		if _, err := strictArgBool(args, bKey, false); err != nil {
+			return fmt.Sprintf("Error: Malformed argument in resume_terminal_command: %v. Please re-call with clean separate JSON fields.", err)
+		}
+	}
+	if _, err := parseArgTimeout(args, "timeout_seconds", 0); err != nil {
+		return fmt.Sprintf("Error: Malformed argument in resume_terminal_command: %v. Please re-call with clean separate JSON fields.", err)
+	}
+	for _, sKey := range []string{"input", "prompt"} {
+		if v, exists := args[sKey]; exists && v != nil {
+			if _, isStr := v.(string); !isStr {
+				return fmt.Sprintf("Error: Parameter '%s' must be a string. Please re-call with valid JSON.", sKey)
+			}
+		}
+	}
+	askUser, _ := strictArgBool(args, "ask_user", false)
+	waitOnly, _ := strictArgBool(args, "wait_only", false)
+	sendEOF, _ := strictArgBool(args, "send_eof", false)
+	terminate, _ := strictArgBool(args, "terminate", false)
+	inp, _ := args["input"].(string)
+	if askUser && (inp != "" || waitOnly || sendEOF || terminate) {
+		return "Error: Invalid combination: when 'ask_user=true', do not also pass 'input', 'wait_only', 'send_eof', or 'terminate'. Re-call cleanly."
+	}
+	if !askUser && !waitOnly && !sendEOF && !terminate && inp == "" {
+		return "Error: Missing action in resume_terminal_command. Specify one of: ask_user=true, input='...', wait_only=true, send_eof=true, or terminate=true."
+	}
+	return ""
+}
+func scrubSummary(s string) string {
+	s = regexp.MustCompile(`\[ImageBase64:\s*[^\]]+\]`).ReplaceAllString(s, "[ImageBase64: <data_transmitted>]")
+	s = regexp.MustCompile(`data:image/[a-zA-Z]+;base64,[A-Za-z0-9+/=\s]{20,}`).ReplaceAllString(s, "<base64_data_omitted>")
+	if len(s) > 4000 {
+		return s[:4000] + "..."
+	}
+	return s
+}

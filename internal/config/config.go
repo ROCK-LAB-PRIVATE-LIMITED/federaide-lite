@@ -1,0 +1,525 @@
+/*
+ * FEDERaiDE-Lite is a TUI agent harness that runs (almost) everywhere.
+ * Copyright (C) 2026-2027  ROCK LAB PRIVATE LIMITED
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+const (
+	AppServiceName = "Fedlite"
+)
+
+var nonAlnumUnderscore = regexp.MustCompile(`[^a-zA-Z0-9_]`)
+
+var defaultEmbeddingProvider atomic.Value
+
+func SetDefaultEmbeddingProvider(v string) {
+	defaultEmbeddingProvider.Store(strings.ToLower(strings.TrimSpace(v)))
+}
+
+func DefaultEmbeddingProvider() string {
+	if v, ok := defaultEmbeddingProvider.Load().(string); ok && v != "" {
+		return v
+	}
+	return "auto"
+}
+
+type TeamEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type GlobalSettings struct {
+	ActiveTeamDir                string      `json:"active_team_dir"`
+	RegisteredTeams              []TeamEntry `json:"registered_teams"`
+	UserName                     string      `json:"user_name"`
+	UserColor                    string      `json:"user_color"`
+	ChatWidthPercent             int         `json:"chat_width_percent"`
+	ChatAlignment                string      `json:"chat_alignment"`
+	SearchPacingDelay            float64     `json:"search_pacing_delay"`
+	MaxAPIRetries                int         `json:"max_api_retries"`
+	APIRetryDelay                float64     `json:"api_retry_delay"`
+	QuotaRetryDelay              float64     `json:"quota_retry_delay"`
+	StreamRetryDelay             float64     `json:"stream_retry_delay"`
+	KeepVerbatimCount            int         `json:"keep_verbatim_count"`
+	ToolResultVisibility         string      `json:"tool_result_visibility"`
+	PrecompressMode              string      `json:"precompress_mode"`
+	UseOSKeychain                bool        `json:"use_os_keychain"`
+	SearchProvider               string      `json:"search_provider"`
+	SearXNGURL                   string      `json:"searxng_url"`
+	MaxSearchResults             int         `json:"max_search_results"`
+	ScraperMaxBytes              int64       `json:"scraper_max_bytes"`
+	ScraperTimeout               float64     `json:"scraper_timeout"`
+	ScraperMaxTokens             int         `json:"scraper_max_tokens"`
+	MeshRelayURL                 string      `json:"mesh_relay_url,omitempty"`
+	MeshPollInterval             float64     `json:"mesh_poll_interval"`
+	MeshDispatchWaitSeconds      int         `json:"mesh_dispatch_wait_seconds"`
+	EmbeddingModel               string      `json:"embedding_model"`
+	EmbeddingProvider            string      `json:"embedding_provider"`
+	EmbeddingBaseURL             string      `json:"embedding_base_url"`
+	AffectMaxAcuteDeltaPerTurn   float64     `json:"affect_max_acute_delta_per_turn"`
+	AffectMaxDriveDeltaPerTurn   float64     `json:"affect_max_drive_delta_per_turn"`
+	AffectMaxActiveDesires       int         `json:"affect_max_active_desires"`
+	AffectSentimentPromptLimit   int         `json:"affect_sentiment_prompt_limit"`
+	AffectSalienceCoreThreshold  float64     `json:"affect_salience_core_threshold"`
+	AffectEpisodicSemanticWeight float64     `json:"affect_episodic_semantic_weight"`
+	AffectEpisodicAffectWeight   float64     `json:"affect_episodic_affect_weight"`
+	AffectEpisodicSalienceWeight float64     `json:"affect_episodic_salience_weight"`
+	AffectTTSSpeedMaxOffset      float64     `json:"affect_tts_speed_max_offset"`
+	AffectIntercomContagionGain  float64     `json:"affect_intercom_contagion_gain"`
+	AffectLonelinessSadPull      float64     `json:"affect_loneliness_sad_pull"`
+	AffectLowPurposeSadPull      float64     `json:"affect_low_purpose_sad_pull"`
+	AffectSentimentBiasCap       float64     `json:"affect_sentiment_bias_cap"`
+	AffectAcuteEffectiveWeight   float64     `json:"affect_acute_effective_weight"`
+}
+
+type TeamSettings struct {
+	Theme        string `json:"theme"`
+	TeamName     string `json:"team_name,omitempty"`
+	RemoteURL    string `json:"remote_url,omitempty"`
+	MeshRelayURL string `json:"mesh_relay_url,omitempty"`
+}
+
+type AgentConfig struct {
+	Name                      string   `json:"name"`
+	Model                     string   `json:"model"`
+	Backstory                 string   `json:"backstory"`
+	BaseURL                   string   `json:"base_url"`
+	IsCapableVision           bool     `json:"is_capable_vision"`
+	Color                     string   `json:"color"`
+	BackupModel               string   `json:"backup_model"`
+	BackupBaseURL             string   `json:"backup_base_url"`
+	UseBackup                 bool     `json:"use_backup"`
+	EnabledTools              []string `json:"enabled_tools"`
+	DisabledTools             []string `json:"disabled_tools"`
+	Pronouns                  string   `json:"pronouns"`
+	DisableAllTools           bool     `json:"disable_all_tools"`
+	EnableStreaming           *bool    `json:"enable_streaming,omitempty"`
+	ReasoningEffort           string   `json:"reasoning_effort"`
+	Temperature               float64  `json:"temperature"`
+	MaxTokens                 int      `json:"max_tokens"`
+	TokenEquivalentCharNumber float64  `json:"token_equivalent_char_number"`
+	EnableEmotions            bool     `json:"enable_emotions"`
+	EnableNSFWAffect          bool     `json:"enable_nsfw_affect"`
+	EmotionalSensitivity      float64  `json:"emotional_sensitivity"`
+	MoodResilience            float64  `json:"mood_resilience"`
+	EmotionalExpressiveness   string   `json:"emotional_expressiveness"`
+}
+
+func (a AgentConfig) StreamingEnabled() bool {
+	if a.EnableStreaming != nil {
+		return *a.EnableStreaming
+	}
+	activeModel := a.Model
+	if a.UseBackup && strings.TrimSpace(a.BackupModel) != "" {
+		activeModel = a.BackupModel
+	}
+	return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(activeModel)), "gemini")
+}
+
+func DefaultAgentConfig(name string) AgentConfig {
+	return AgentConfig{
+		Name:                      name,
+		Model:                     "stepfun/step-3.5-flash:free",
+		Backstory:                 "You are " + name + ", a general purpose junior developer.",
+		BaseURL:                   "https://openrouter.ai/api/v1",
+		IsCapableVision:           true,
+		Color:                     "#00FFFF",
+		BackupBaseURL:             "https://openrouter.ai/api/v1",
+		EnabledTools:              []string{},
+		DisabledTools:             []string{"visual_computer_operation", "send_file_to_telegram"},
+		Pronouns:                  "she/her",
+		ReasoningEffort:           "none",
+		Temperature:               1.0,
+		MaxTokens:                 256000,
+		TokenEquivalentCharNumber: 3.9,
+		EnableEmotions:            true,
+		EnableNSFWAffect:          false,
+		EmotionalSensitivity:      1.0,
+		MoodResilience:            1.0,
+		EmotionalExpressiveness:   "balanced",
+	}
+}
+
+func DefaultGlobalSettings() GlobalSettings {
+	defTeam := DefaultTeamDir()
+	return GlobalSettings{
+		ActiveTeamDir:                defTeam,
+		RegisteredTeams:              []TeamEntry{{Name: "Default", Path: defTeam}},
+		UserName:                     "User",
+		UserColor:                    "#dda0dd",
+		ChatWidthPercent:             80,
+		ChatAlignment:                "user_right",
+		SearchPacingDelay:            65.0,
+		MaxAPIRetries:                20,
+		APIRetryDelay:                15.0,
+		QuotaRetryDelay:              120.0,
+		StreamRetryDelay:             75.0,
+		KeepVerbatimCount:            1,
+		ToolResultVisibility:         "private",
+		PrecompressMode:              "self",
+		UseOSKeychain:                true,
+		SearchProvider:               "duckduckgo",
+		SearXNGURL:                   "http://localhost:8080",
+		MaxSearchResults:             10,
+		ScraperMaxBytes:              1000000,
+		ScraperTimeout:               120.0,
+		ScraperMaxTokens:             30000,
+		MeshPollInterval:             60.0,
+		MeshDispatchWaitSeconds:      300,
+		EmbeddingModel:               "sentence-transformers/all-MiniLM-L6-v2",
+		EmbeddingProvider:            DefaultEmbeddingProvider(),
+		AffectMaxAcuteDeltaPerTurn:   0.35,
+		AffectMaxDriveDeltaPerTurn:   0.25,
+		AffectMaxActiveDesires:       8,
+		AffectSentimentPromptLimit:   8,
+		AffectSalienceCoreThreshold:  0.35,
+		AffectEpisodicSemanticWeight: 0.72,
+		AffectEpisodicAffectWeight:   0.18,
+		AffectEpisodicSalienceWeight: 0.10,
+		AffectTTSSpeedMaxOffset:      0.10,
+		AffectIntercomContagionGain:  0.10,
+		AffectLonelinessSadPull:      0.03,
+		AffectLowPurposeSadPull:      0.025,
+		AffectSentimentBiasCap:       0.25,
+		AffectAcuteEffectiveWeight:   0.65,
+	}
+}
+
+func HomeDir() string {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" {
+		return "."
+	}
+	return h
+}
+
+func SysDir() string {
+	dir := filepath.Join(HomeDir(), ".fedlite")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+func DefaultTeamDir() string {
+	return filepath.Join(HomeDir(), ".fedlite", "teams", "default")
+}
+
+func SafeStartingDir() string {
+	var ws string
+	if runtime.GOOS == "darwin" {
+		ws = filepath.Join(HomeDir(), "Documents", "FedLiteWorkspace")
+	} else {
+		ws = filepath.Join(HomeDir(), "FedLiteWorkspace")
+	}
+	_ = os.MkdirAll(ws, 0o755)
+	if abs, err := filepath.Abs(ws); err == nil {
+		return abs
+	}
+	return ws
+}
+
+func ExpandPath(p string) string {
+	if p == "~" {
+		return HomeDir()
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		p = filepath.Join(HomeDir(), p[2:])
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return abs
+}
+
+type Paths struct {
+	mu            sync.RWMutex
+	activeTeamDir string
+	workspaceDir  string
+}
+
+func NewPaths(workspaceDir string) *Paths {
+	gs := LoadGlobalSettings()
+	teamDir := gs.ActiveTeamDir
+	if teamDir == "" {
+		teamDir = DefaultTeamDir()
+	}
+	teamDir = ExpandPath(teamDir)
+	_ = os.MkdirAll(teamDir, 0o755)
+	if strings.TrimSpace(workspaceDir) == "" {
+		workspaceDir = SafeStartingDir()
+	} else {
+		workspaceDir = ExpandPath(workspaceDir)
+		if info, err := os.Stat(workspaceDir); err == nil && !info.IsDir() {
+			workspaceDir = filepath.Dir(workspaceDir)
+		}
+	}
+	return &Paths{
+		activeTeamDir: teamDir,
+		workspaceDir:  workspaceDir,
+	}
+}
+
+func (p *Paths) TeamDir() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.activeTeamDir
+}
+
+func (p *Paths) SetTeamDir(dir string) {
+	abs := ExpandPath(dir)
+	_ = os.MkdirAll(abs, 0o755)
+	p.mu.Lock()
+	p.activeTeamDir = abs
+	p.mu.Unlock()
+}
+
+func (p *Paths) WorkspaceDir() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.workspaceDir
+}
+
+func (p *Paths) SetWorkspaceDir(dir string) {
+	abs := ExpandPath(dir)
+	p.mu.Lock()
+	p.workspaceDir = abs
+	p.mu.Unlock()
+}
+
+func (p *Paths) AgentsDir() string {
+	d := filepath.Join(p.TeamDir(), "agents")
+	_ = os.MkdirAll(d, 0o755)
+	return d
+}
+
+func (p *Paths) SessionsDir() string {
+	d := filepath.Join(p.TeamDir(), "sessions")
+	_ = os.MkdirAll(d, 0o755)
+	return d
+}
+
+func (p *Paths) NoMemSessionsDir() string {
+	d := filepath.Join(p.TeamDir(), "nomem_sessions")
+	_ = os.MkdirAll(d, 0o755)
+	return d
+}
+
+func (p *Paths) DBPath() string {
+	return filepath.Join(p.TeamDir(), ".fedlite_state.db")
+}
+
+func (p *Paths) TeamTag() string {
+	base := filepath.Base(p.TeamDir())
+	tag := strings.ToLower(nonAlnumUnderscore.ReplaceAllString(base, "_"))
+	tag = strings.TrimLeft(tag, "_")
+	if tag == "" {
+		return "default"
+	}
+	return tag
+}
+
+func (p *Paths) TeamName() string {
+	ts := p.LoadTeamSettings()
+	if strings.TrimSpace(ts.TeamName) != "" {
+		return strings.TrimSpace(ts.TeamName)
+	}
+	gs := LoadGlobalSettings()
+	tDir := p.TeamDir()
+	for _, t := range gs.RegisteredTeams {
+		if ExpandPath(t.Path) == tDir && strings.TrimSpace(t.Name) != "" {
+			return strings.TrimSpace(t.Name)
+		}
+	}
+	base := strings.TrimLeft(filepath.Base(tDir), ".")
+	if base == "" {
+		return "Default"
+	}
+	return base
+}
+
+func (p *Paths) LoadTeamSettings() TeamSettings {
+	ts := TeamSettings{Theme: "tokyo-night"}
+	fp := filepath.Join(p.TeamDir(), "team_settings.json")
+	data, err := os.ReadFile(fp)
+	if err == nil {
+		_ = json.Unmarshal(data, &ts)
+	}
+	return ts
+}
+
+func (p *Paths) SaveTeamSettings(ts TeamSettings) error {
+	fp := filepath.Join(p.TeamDir(), "team_settings.json")
+	if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(ts, "", "    ")
+	if err != nil {
+		return err
+	}
+	return AtomicWriteFile(fp, b, 0o644)
+}
+
+func GlobalSettingsFile() string {
+	return filepath.Join(SysDir(), "global_settings.json")
+}
+
+func LoadGlobalSettings() GlobalSettings {
+	gs := DefaultGlobalSettings()
+	data, err := os.ReadFile(GlobalSettingsFile())
+	if err == nil {
+		_ = json.Unmarshal(data, &gs)
+	}
+	switch strings.ToLower(strings.TrimSpace(gs.ChatAlignment)) {
+	case "user_right", "agents_right", "both_left", "both_right":
+		gs.ChatAlignment = strings.ToLower(strings.TrimSpace(gs.ChatAlignment))
+	default:
+		gs.ChatAlignment = "user_right"
+	}
+	if gs.ChatWidthPercent <= 0 {
+		gs.ChatWidthPercent = 80
+	} else if gs.ChatWidthPercent < 20 {
+		gs.ChatWidthPercent = 20
+	} else if gs.ChatWidthPercent > 100 {
+		gs.ChatWidthPercent = 100
+	}
+	if gs.KeepVerbatimCount < 1 {
+		gs.KeepVerbatimCount = 1
+	}
+	if gs.MaxAPIRetries < 1 {
+		gs.MaxAPIRetries = 20
+	}
+	if gs.StreamRetryDelay <= 0 {
+		gs.StreamRetryDelay = 75.0
+	}
+	if gs.ToolResultVisibility == "" {
+		gs.ToolResultVisibility = "private"
+	}
+	if gs.PrecompressMode == "" {
+		gs.PrecompressMode = "self"
+	}
+	if gs.SearchProvider == "" {
+		gs.SearchProvider = "duckduckgo"
+	}
+	if gs.SearXNGURL == "" {
+		gs.SearXNGURL = "http://localhost:8080"
+	}
+	if gs.MaxSearchResults <= 0 {
+		gs.MaxSearchResults = 10
+	}
+	if gs.ScraperMaxBytes <= 0 {
+		gs.ScraperMaxBytes = 1000000
+	}
+	if gs.ScraperTimeout <= 0 {
+		gs.ScraperTimeout = 120.0
+	}
+	if gs.ScraperMaxTokens <= 0 {
+		gs.ScraperMaxTokens = 30000
+	}
+	if gs.MeshPollInterval < 10.0 {
+		gs.MeshPollInterval = 60.0
+	}
+	if gs.MeshDispatchWaitSeconds < 10 {
+		gs.MeshDispatchWaitSeconds = 300
+	}
+	if gs.EmbeddingModel == "" {
+		gs.EmbeddingModel = "sentence-transformers/all-MiniLM-L6-v2"
+	}
+	switch strings.ToLower(strings.TrimSpace(gs.EmbeddingProvider)) {
+	case "disabled", "auto", "local", "gemini", "openai":
+		gs.EmbeddingProvider = strings.ToLower(strings.TrimSpace(gs.EmbeddingProvider))
+	default:
+		gs.EmbeddingProvider = DefaultEmbeddingProvider()
+	}
+	if DefaultEmbeddingProvider() == "disabled" && gs.EmbeddingProvider == "auto" && strings.TrimSpace(gs.EmbeddingBaseURL) == "" {
+		ml := strings.ToLower(strings.TrimSpace(gs.EmbeddingModel))
+		if ml == "" || strings.HasPrefix(ml, "sentence-transformers/") || strings.HasPrefix(ml, "setu4993/") {
+			gs.EmbeddingProvider = "disabled"
+		}
+	}
+	if gs.AffectMaxAcuteDeltaPerTurn <= 0 {
+		gs.AffectMaxAcuteDeltaPerTurn = 0.35
+	}
+	if gs.AffectMaxDriveDeltaPerTurn <= 0 {
+		gs.AffectMaxDriveDeltaPerTurn = 0.25
+	}
+	if gs.AffectMaxActiveDesires <= 0 {
+		gs.AffectMaxActiveDesires = 8
+	}
+	if gs.AffectSentimentPromptLimit <= 0 {
+		gs.AffectSentimentPromptLimit = 8
+	}
+	if gs.AffectAcuteEffectiveWeight <= 0 {
+		gs.AffectAcuteEffectiveWeight = 0.65
+	}
+	return gs
+}
+
+func SaveGlobalSettings(gs GlobalSettings) error {
+	if err := os.MkdirAll(filepath.Dir(GlobalSettingsFile()), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(gs, "", "    ")
+	if err != nil {
+		return err
+	}
+	return AtomicWriteFile(GlobalSettingsFile(), b, 0o644)
+}
+
+func AtomicWriteFile(target string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	_ = os.Chmod(tmpName, perm)
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
