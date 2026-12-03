@@ -39,7 +39,24 @@ else
     esac
 fi
 
-DOWNLOAD_URL="https://github.com/$REPO/releases/latest/download/$TARGET_ASSET"
+RELEASE_API="https://api.github.com/repos/$REPO/releases/latest"
+if ! RELEASE_JSON=$(wget -qO- "$RELEASE_API"); then
+    echo "[-] Could not look up the latest fedlite release." >&2
+    exit 1
+fi
+RELEASE_TAG=$(printf '%s\n' "$RELEASE_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+case "$RELEASE_TAG" in
+    ''|*[!a-zA-Z0-9._+-]*) echo "[-] Invalid fedlite release tag." >&2; exit 1 ;;
+esac
+RELEASE_URL="https://github.com/$REPO/releases/download/$RELEASE_TAG"
+VERSIONED_ASSET="$TARGET_ASSET-$RELEASE_TAG"
+# Older releases used the unversioned asset name.
+case "$RELEASE_JSON" in
+    *"\"$RELEASE_URL/$VERSIONED_ASSET\""*) TARGET_ASSET="$VERSIONED_ASSET" ;;
+    *"\"$RELEASE_URL/$TARGET_ASSET\""*) ;;
+    *) echo "[-] No fedlite $RELEASE_TAG download for $TARGET_ASSET." >&2; exit 1 ;;
+esac
+DOWNLOAD_URL="$RELEASE_URL/$TARGET_ASSET"
 
 # 2. Pick the best directory already present in $PATH
 INSTALL_DIR=""
@@ -78,7 +95,7 @@ fi
 DEST="$INSTALL_DIR/$BINARY_NAME"
 TMP_DEST="$DEST.tmp.$$"
 
-echo "[*] Downloading $TARGET_ASSET to $DEST..."
+echo "[*] Downloading fedlite $RELEASE_TAG ($TARGET_ASSET) to $DEST..."
 wget -q "$DOWNLOAD_URL" -O "$TMP_DEST"
 chmod +x "$TMP_DEST"
 mv -f "$TMP_DEST" "$DEST"
@@ -96,5 +113,5 @@ if [ "$NEEDS_PATH_EXPORT" -eq 1 ]; then
     export PATH="$INSTALL_DIR:$PATH"
 fi
 
-echo "[+] Successfully installed fedlite to: $DEST"
+echo "[+] Successfully installed fedlite $RELEASE_TAG to: $DEST"
 echo "[+] You can now launch it by typing: fedlite"
