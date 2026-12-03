@@ -535,7 +535,7 @@ func (t *ToolCallItem) formatParams(maxW int) string {
 	if len(t.Args) == 0 {
 		return ""
 	}
-	priorityKeys := []string{"filepath", "command", "query", "url", "target_team", "skill_name", "section", "session_id"}
+	priorityKeys := []string{"filepath", "path", "command", "query", "url", "target_team", "skill_name", "section", "session_id"}
 	var mainVal string
 	used := map[string]bool{}
 	for _, k := range priorityKeys {

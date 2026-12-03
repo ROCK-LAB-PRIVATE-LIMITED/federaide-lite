@@ -538,6 +538,42 @@ func BuildToolRegistry(
 			def: llm.ToolDefinition{
 				Type: "function",
 				Function: llm.FunctionDefinition{
+					Name:        "read",
+					Description: "Reads workspace files and directories just like & attachments: UTF-8 text/code files (with line numbers and optional start_line/end_line), directories (lists media/PDFs and reads UTF-8 text files), images (PNG/JPG/GIF/WEBP), and PDFs (renders pages to PNG and attaches them, with optional start_page/end_page).",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"path":       map[string]any{"type": "string", "description": "File or directory path relative to workspace (or inside workspace)."},
+							"start_line": map[string]any{"type": "integer", "description": "Optional 1-based start line for text files."},
+							"end_line":   map[string]any{"type": "integer", "description": "Optional 1-based end line for text files."},
+							"start_page": map[string]any{"type": "integer", "description": "Optional 1-based start page for PDFs."},
+							"end_page":   map[string]any{"type": "integer", "description": "Optional 1-based end page for PDFs."},
+						},
+						"required": []string{"path"},
+					},
+				},
+			},
+			highPriv: false,
+			exec: func(ctx context.Context, args map[string]any) string {
+				p, _ := args["path"].(string)
+				intArg := func(k string) int {
+					switch v := args[k].(type) {
+					case float64:
+						return int(v)
+					case int:
+						return v
+					case int64:
+						return int(v)
+					}
+					return 0
+				}
+				return tools.ReadPath(ctx, paths.WorkspaceDir(), p, intArg("start_line"), intArg("end_line"), intArg("start_page"), intArg("end_page"), logForAgent)
+			},
+		},
+		{
+			def: llm.ToolDefinition{
+				Type: "function",
+				Function: llm.FunctionDefinition{
 					Name:        "fetch_url",
 					Description: "Fetches text/HTML content from a URL and converts it to Markdown.",
 					Parameters: map[string]any{

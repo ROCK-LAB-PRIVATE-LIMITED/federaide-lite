@@ -296,7 +296,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 		safeOpts = append(safeOpts, huh.NewOption(t, t))
 	}
 	var disableOpts []huh.Option[string]
-	disableCandidates := append([]string{"search_web", "send_team_dispatch"}, safeToolNames...)
+	disableCandidates := append([]string{"read", "search_web", "send_team_dispatch"}, safeToolNames...)
 	for _, extra := range []string{"visual_computer_operation", "send_file_to_telegram"} {
 		if !toolSet[extra] {
 			disableCandidates = append(disableCandidates, extra)

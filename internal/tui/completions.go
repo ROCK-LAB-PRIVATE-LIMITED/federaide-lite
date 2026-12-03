@@ -64,7 +64,7 @@ type cmdNode struct {
 }
 
 var builtinToolNames = []string{
-	"search_web", "fetch_url", "save_file", "edit_file", "renderpdf",
+	"read", "search_web", "fetch_url", "save_file", "edit_file", "renderpdf",
 	"run_terminal_command", "resume_terminal_command", "send_team_dispatch",
 	"visual_computer_operation", "send_file_to_telegram",
 }

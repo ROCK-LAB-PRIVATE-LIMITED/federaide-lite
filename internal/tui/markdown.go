@@ -921,6 +921,8 @@ func RenderToolOutput(sty Styles, content string, width int, expanded bool) stri
 
 func PrettyToolName(raw string) string {
 	switch raw {
+	case "read":
+		return "Read"
 	case "run_terminal_command":
 		return "Bash"
 	case "edit_file":

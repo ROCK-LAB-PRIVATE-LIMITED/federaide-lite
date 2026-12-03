@@ -2916,6 +2916,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			name     string
 			highPriv bool
 		}{
+			{"read", false},
 			{"search_web", false},
 			{"fetch_url", true},
 			{"save_file", true},
