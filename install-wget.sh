@@ -75,7 +75,7 @@ DEST="$INSTALL_DIR/$BINARY_NAME"
 TMP_DEST="$DEST.tmp.$$"
 
 echo "[*] Downloading $TARGET_ASSET to $DEST..."
-wget -q --show-progress "$DOWNLOAD_URL" -O "$TMP_DEST"
+wget -q "$DOWNLOAD_URL" -O "$TMP_DEST"
 chmod +x "$TMP_DEST"
 mv -f "$TMP_DEST" "$DEST"
 
