@@ -19,7 +19,7 @@ require (
 	github.com/go-opentype/opentype v0.22.0
 	github.com/go-pdfkit/reader v0.22.0
 	github.com/go-pdfkit/render v0.71.0
-	github.com/modelcontextprotocol/go-sdk v1.4.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/muesli/termenv v0.16.0
 	github.com/neurosnap/sentences v1.1.2
 	github.com/nlpodyssey/cybertron v0.2.1
@@ -84,7 +84,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	google.golang.org/protobuf v1.31.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
 	modernc.org/libc v1.62.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.9.1 // indirect

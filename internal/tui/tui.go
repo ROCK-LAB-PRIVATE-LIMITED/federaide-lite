@@ -390,7 +390,7 @@ func (h *Hooks) ConfirmTeamDispatch(ctx context.Context, senderTeam, instruction
 	})
 	select {
 	case <-ctx.Done():
-		return true
+		return false
 	case ans := <-ch:
 		return ans
 	}
