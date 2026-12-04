@@ -37,6 +37,7 @@ type settingsFormState struct {
 
 	userName             string
 	userColor            string
+	inputBorder          string
 	chatWidthPctStr      string
 	chatAlignment        string
 	embeddingProvider    string
@@ -137,6 +138,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 	sf := &settingsFormState{
 		userName:             gs.UserName,
 		userColor:            gs.UserColor,
+		inputBorder:          gs.InputBorder,
 		chatWidthPctStr:      strconv.Itoa(gs.ChatWidthPercent),
 		chatAlignment:        gs.ChatAlignment,
 		embeddingProvider:    gs.EmbeddingProvider,
@@ -190,6 +192,14 @@ func (m *Model) startSettingsForm() tea.Cmd {
 		huh.NewGroup(
 			huh.NewInput().Title("User Name").Value(&sf.userName),
 			huh.NewInput().Title("User Color").Value(&sf.userColor),
+			huh.NewSelect[string]().
+				Title("Input Border").
+				Options(
+					huh.NewOption("Double", config.InputBorderDouble),
+					huh.NewOption("Bold", config.InputBorderBold),
+					huh.NewOption("Thin Rounded", config.InputBorderRounded),
+				).
+				Value(&sf.inputBorder),
 			huh.NewInput().
 				Title("Chat Width (%)").
 				Description("Percentage of terminal width for chat blocks (20–100, default 80).").
@@ -368,6 +378,7 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	if c := strings.TrimSpace(sf.userColor); c != "" {
 		gs.UserColor = c
 	}
+	gs.InputBorder = sf.inputBorder
 	if n, err := strconv.Atoi(strings.TrimSpace(sf.chatWidthPctStr)); err == nil && n >= 20 && n <= 100 {
 		gs.ChatWidthPercent = n
 	}
@@ -474,6 +485,7 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 		m.syncLayout()
 		return m.showToast(toastError, "Failed to save settings")
 	}
+	m.inputBorder = gs.InputBorder
 	if m.orch.Keystore != nil {
 		_ = m.orch.Keystore.SetEmbeddingAPIKey(sf.embeddingAPIKey)
 	}

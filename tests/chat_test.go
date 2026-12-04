@@ -3,9 +3,11 @@ package tests
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/orchestrator"
 	"github.com/rock-lab/fedlite/internal/tui"
@@ -43,6 +45,50 @@ func newChatTestModel(t *testing.T) (tui.Model, *orchestrator.Orchestrator, *tui
 	}
 	m := tui.NewModel(orch, hooks)
 	return m, orch, hooks
+}
+
+func TestChatInputBorderSettings(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	size := tea.WindowSizeMsg{Width: 100, Height: 30}
+	m.Update(size)
+	submit := func(command string) {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	checkBorder := func(model *tui.Model, edge string) {
+		t.Helper()
+		if !strings.Contains(ansi.Strip(model.View()), edge) {
+			t.Fatalf("composer did not render the %q edge", edge)
+		}
+	}
+	checkBorder(&m, "╔════")
+	_, options := tui.ComputeCompletions("/settings input_border ", tui.CompletionContext{})
+	if len(options) != 3 {
+		t.Fatalf("expected three input border options, got %v", options)
+	}
+
+	for _, tc := range []struct{ style, edge string }{
+		{config.InputBorderBold, "┏━━━━"},
+		{config.InputBorderDouble, "╔════"},
+		{config.InputBorderRounded, "╭────"},
+	} {
+		submit("/settings input_border " + tc.style)
+		checkBorder(&m, tc.edge)
+		if got := config.LoadGlobalSettings().InputBorder; got != tc.style {
+			t.Fatalf("saved input border %q, want %q", got, tc.style)
+		}
+	}
+	submit("/settings input_border invalid")
+	checkBorder(&m, "╭────")
+	submit("/theme rose-pine")
+	checkBorder(&m, "╭────")
+	restarted := tui.NewModel(orch, hooks)
+	restarted.Update(size)
+	checkBorder(&restarted, "╭────")
+	submit("/settings")
+	if !strings.Contains(ansi.Strip(m.View()), "Input Border") {
+		t.Fatal("settings form did not show the input border selector")
+	}
 }
 
 func TestChatShortcutsAndTeamSwitch(t *testing.T) {

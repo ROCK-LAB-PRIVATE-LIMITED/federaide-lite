@@ -489,10 +489,11 @@ type Model struct {
 	ideMouseCapture         bool
 	chatViewport            *chatViewport
 
-	input      textarea.Model
-	passInput  textinput.Model
-	inputWidth int
-	mode       inputMode
+	input       textarea.Model
+	passInput   textinput.Model
+	inputBorder string
+	inputWidth  int
+	mode        inputMode
 
 	width     int
 	height    int
@@ -597,6 +598,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		mouseOn:     false,
 		input:       ta,
 		passInput:   pi,
+		inputBorder: initGS.InputBorder,
 		inputWidth:  80,
 		mode:        modeChat,
 		width:       100,
@@ -2722,6 +2724,14 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		gs.UserName = v
 	case "user_color":
 		gs.UserColor = v
+	case "input_border":
+		v = strings.ToLower(strings.TrimSpace(v))
+		switch v {
+		case config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded:
+			gs.InputBorder = v
+		default:
+			return "input_border must be double, bold, or rounded", false
+		}
 	case "chat_width_percent":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 20 || n > 100 {
@@ -3088,9 +3098,13 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if len(args) >= 2 {
-			msg, ok := applyGlobalSettingKV(args[0], strings.Join(args[1:], " "), m.orch.Keystore)
+			value := strings.Join(args[1:], " ")
+			msg, ok := applyGlobalSettingKV(args[0], value, m.orch.Keystore)
 			if ok {
-				if strings.EqualFold(args[0], "use_os_keychain") {
+				switch strings.ToLower(args[0]) {
+				case "input_border":
+					m.inputBorder = strings.ToLower(value)
+				case "use_os_keychain":
 					m.orch.Keystore.SetUseOSKeychain(config.LoadGlobalSettings().UseOSKeychain)
 					if m.orch.Keystore.NeedsUnlock() {
 						m.mode = modeUnlock
@@ -4064,6 +4078,7 @@ func (m *Model) renderBottomArea() string {
 	composerBody := lipgloss.JoinHorizontal(lipgloss.Top, strings.Join(promptCol, "\n"), inputView)
 
 	composer := m.sty.ComposerBox.
+		Border(composerBorder(m.inputBorder)).
 		BorderForeground(lipgloss.Color(agColor)).
 		Width(maxInt(10, w-2)).
 		Render(composerBody)

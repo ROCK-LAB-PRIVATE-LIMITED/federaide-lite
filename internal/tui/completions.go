@@ -95,6 +95,9 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 		listNode,
 		{Name: "user_name", Desc: fmt.Sprintf("Display name (cur: %s)", gs.UserName), NeedsArg: true, Children: valHint("<name>", gs.UserName)},
 		{Name: "user_color", Desc: fmt.Sprintf("User badge color (cur: %s)", gs.UserColor), NeedsArg: true, Children: valHint("<hex_or_color>", gs.UserColor)},
+		{Name: "input_border", Desc: fmt.Sprintf("Input box border (cur: %s)", gs.InputBorder), NeedsArg: true, Children: makeOpts([]string{
+			config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded,
+		}, "Input border style")},
 		{Name: "chat_width_percent", Desc: fmt.Sprintf("Chat width 20..100%% (cur: %d)", gs.ChatWidthPercent), NeedsArg: true, Children: makeOpts([]string{"60", "70", "80", "90", "100"}, "Chat block width percentage")},
 		{Name: "chat_alignment", Desc: fmt.Sprintf("Block alignment (cur: %s)", gs.ChatAlignment), NeedsArg: true, Children: makeOpts([]string{"user_right", "agents_right", "both_left", "both_right"}, "Chat alignment mode")},
 		{Name: "embedding_provider", Desc: fmt.Sprintf("Embedding backend (cur: %s)", gs.EmbeddingProvider), NeedsArg: true, Children: makeOpts([]string{"disabled", "auto", "local", "gemini", "openai"}, "Embedding provider")},

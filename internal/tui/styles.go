@@ -28,7 +28,19 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rock-lab/fedlite/internal/config"
 )
+
+func composerBorder(style string) lipgloss.Border {
+	switch style {
+	case config.InputBorderBold:
+		return lipgloss.ThickBorder()
+	case config.InputBorderRounded:
+		return lipgloss.RoundedBorder()
+	default:
+		return lipgloss.DoubleBorder()
+	}
+}
 
 type ThemePalette struct {
 	Name             string
@@ -457,7 +469,7 @@ func buildStyles(p ThemePalette) Styles {
 		ToolErrTag:   lipgloss.NewStyle().Background(lipgloss.Color(p.Destructive)).Foreground(lipgloss.Color(ContrastInk(p.Destructive, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 		ToolWarnTag:  lipgloss.NewStyle().Background(lipgloss.Color(p.Attention)).Foreground(lipgloss.Color(ContrastInk(p.Attention, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 
-		ComposerBox:    lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).Padding(1),
+		ComposerBox:    lipgloss.NewStyle().Padding(1),
 		ComposerPrompt: lipgloss.NewStyle().Bold(true),
 		Panel:          filledStyle(p.BgBase).Foreground(lipgloss.Color(p.FgBase)),
 		PopupBox:       filledStyle(p.BgLeastVisible).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Padding(0, 1),

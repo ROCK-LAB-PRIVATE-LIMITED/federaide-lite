@@ -62,6 +62,7 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 	rows := []struct{ k, v string }{
 		{"user_name", gs.UserName},
 		{"user_color", gs.UserColor},
+		{"input_border", gs.InputBorder},
 		{"chat_width_percent", strconv.Itoa(gs.ChatWidthPercent)},
 		{"chat_alignment", gs.ChatAlignment},
 		{"embedding_provider", gs.EmbeddingProvider},

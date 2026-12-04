@@ -53,11 +53,18 @@ type TeamEntry struct {
 	Path string `json:"path"`
 }
 
+const (
+	InputBorderDouble  = "double"
+	InputBorderBold    = "bold"
+	InputBorderRounded = "rounded"
+)
+
 type GlobalSettings struct {
 	ActiveTeamDir                string      `json:"active_team_dir"`
 	RegisteredTeams              []TeamEntry `json:"registered_teams"`
 	UserName                     string      `json:"user_name"`
 	UserColor                    string      `json:"user_color"`
+	InputBorder                  string      `json:"input_border"`
 	ChatWidthPercent             int         `json:"chat_width_percent"`
 	ChatAlignment                string      `json:"chat_alignment"`
 	SearchPacingDelay            float64     `json:"search_pacing_delay"`
@@ -173,6 +180,7 @@ func DefaultGlobalSettings() GlobalSettings {
 		RegisteredTeams:              []TeamEntry{{Name: "Default", Path: defTeam}},
 		UserName:                     "User",
 		UserColor:                    "#dda0dd",
+		InputBorder:                  InputBorderDouble,
 		ChatWidthPercent:             80,
 		ChatAlignment:                "user_right",
 		SearchPacingDelay:            65.0,
@@ -402,6 +410,11 @@ func LoadGlobalSettings() GlobalSettings {
 	data, err := os.ReadFile(GlobalSettingsFile())
 	if err == nil {
 		_ = json.Unmarshal(data, &gs)
+	}
+	switch gs.InputBorder {
+	case InputBorderDouble, InputBorderBold, InputBorderRounded:
+	default:
+		gs.InputBorder = InputBorderDouble
 	}
 	switch strings.ToLower(strings.TrimSpace(gs.ChatAlignment)) {
 	case "user_right", "agents_right", "both_left", "both_right":
