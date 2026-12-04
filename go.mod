@@ -17,6 +17,7 @@ require (
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/clipperhouse/uax29/v2 v2.5.0
 	github.com/doug/termtex v0.0.0-20260918165034-c407d5cf5251
+	github.com/go-images/heif v0.1.0
 	github.com/go-opentype/fonts v0.14.0
 	github.com/go-opentype/opentype v0.22.0
 	github.com/go-opentype/shape v0.5.0
@@ -53,10 +54,13 @@ require (
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
+	github.com/go-avkit/bitstream v0.4.0 // indirect
+	github.com/go-avkit/h265 v0.24.2 // indirect
 	github.com/go-gfx/gfx v0.41.0 // indirect
 	github.com/go-images/jpeg v0.3.0 // indirect
 	github.com/go-images/jpeg2000 v0.14.0 // indirect
 	github.com/go-simd/highway v0.0.14 // indirect
+	github.com/go-videodsp/kernels v0.21.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/flatbuffers v23.5.26+incompatible // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect

@@ -22,14 +22,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -38,8 +34,7 @@ import (
 )
 
 var (
-	attachedImageRe = regexp.MustCompile(`\[Attached Image:\s*(.*?)\]`)
-	imageBase64Re   = regexp.MustCompile(`\[ImageBase64:\s*(data:image/[a-zA-Z]+;base64,[^\]]+)\]`)
+	imageBase64Re = regexp.MustCompile(`\[ImageBase64:\s*(data:image/[a-zA-Z0-9+.-]+;base64,[^\]]+)\]`)
 )
 
 type Client struct {
@@ -79,10 +74,11 @@ func (c *Client) ResolveEndpoint(agent config.AgentConfig) (model, baseURL, apiK
 }
 
 // PreprocessMessages mirrors agent_core.py preprocess_messages & screenshot deduplication.
-func (c *Client) PreprocessMessages(msgs []Message, isVisionCapable bool, workspaceDir string) []Message {
-	var processed []Message
-	for _, m := range msgs {
-		copied := m
+func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisionCapable bool, workspaceDir string) []Message {
+	images := newImageParts(ctx)
+	groups := make([][]Message, len(msgs))
+	for i := len(msgs) - 1; i >= 0; i-- {
+		copied := msgs[i]
 		if c.keystore != nil {
 			copied.Content = c.keystore.MaskSecrets(copied.Content)
 			for i := range copied.ToolCalls {
@@ -92,57 +88,30 @@ func (c *Client) PreprocessMessages(msgs []Message, isVisionCapable bool, worksp
 		if !isVisionCapable {
 			copied.Content = stripBase64Data(copied.Content)
 		}
-		processed = append(processed, copied)
+		groups[i] = []Message{copied}
+		if !isVisionCapable {
+			continue
+		}
 
-		if copied.Role == RoleTool {
+		switch copied.Role {
+		case RoleTool:
 			switch copied.Name {
 			case "edit_file", "save_file", "list_files", "search_web", "fetch_url", "perform_research", "manage_agenda":
 				continue
 			}
-			for _, match := range attachedImageRe.FindAllStringSubmatch(copied.Content, -1) {
-				fp := strings.TrimSpace(match[1])
-				if isVisionCapable {
-					if part := loadLocalImagePart(fp, workspaceDir); part != nil {
-						processed = append(processed, Message{
-							Role: RoleUser,
-							Parts: []ContentPart{
-								{Type: "text", Text: fmt.Sprintf("[Attached Image: %s]", fp)},
-								*part,
-							},
-						})
-					}
-				}
+			if parts := buildVisionParts(images, copied.Content, workspaceDir, false); len(parts) > 0 {
+				groups[i][0].Content = imageBase64Re.ReplaceAllString(copied.Content, "[ImageBase64: <see attached image output>]")
+				groups[i] = append(groups[i], Message{Role: RoleUser, Parts: parts})
 			}
-			for _, match := range imageBase64Re.FindAllStringSubmatch(copied.Content, -1) {
-				u := strings.NewReplacer("\n", "", "\r", "", " ", "").Replace(strings.TrimSpace(match[1]))
-				if strings.ContainsAny(u, "{}<>") || strings.Contains(u, "b64_str") || strings.Contains(u, "base64data") {
-					continue
-				}
-				b64Parts := strings.SplitN(u, ";base64,", 2)
-				if len(b64Parts) != 2 {
-					continue
-				}
-				if dec, err := base64.StdEncoding.DecodeString(b64Parts[1]); err != nil || len(dec) == 0 {
-					continue
-				}
-				copied.Content = strings.ReplaceAll(copied.Content, match[0], "[ImageBase64: <data_transmitted>]")
-				processed[len(processed)-1] = copied
-				if isVisionCapable {
-					processed = append(processed, Message{
-						Role: RoleUser,
-						Parts: []ContentPart{
-							{Type: "text", Text: "[Dynamic Visual Output]:"},
-							{Type: "image_url", ImageURL: &ImageURL{URL: u}},
-						},
-					})
-				}
-			}
-		} else if copied.Role == RoleUser && isVisionCapable && (strings.Contains(copied.Content, "[Attached Image:") || strings.Contains(copied.Content, "[ImageBase64:")) {
-			parts := buildVisionParts(copied.Content, workspaceDir)
-			if len(parts) > 0 {
-				processed[len(processed)-1].Parts = parts
+		case RoleUser:
+			if parts := buildVisionParts(images, copied.Content, workspaceDir, true); len(parts) > 0 {
+				groups[i][0].Parts = parts
 			}
 		}
+	}
+	var processed []Message
+	for _, group := range groups {
+		processed = append(processed, group...)
 	}
 
 	// Optimization Pass: strip older automated screenshots, keeping only the latest one.
@@ -174,63 +143,46 @@ func (c *Client) PreprocessMessages(msgs []Message, isVisionCapable bool, worksp
 	return processed
 }
 
-var base64StripRe = regexp.MustCompile(`data:(?:image|application/pdf);base64,[A-Za-z0-9+/=]+`)
+var base64StripRe = regexp.MustCompile(`data:(?:image(?:/[a-zA-Z0-9+.-]+)?|application/pdf);base64,[A-Za-z0-9+/=\r\n]+`)
 
 func stripBase64Data(s string) string {
 	return base64StripRe.ReplaceAllString(s, "[Attachment stripped: Agent not vision capable]")
 }
 
-func loadLocalImagePart(fp string, workspaceDir string) *ContentPart {
-	target := fp
-	if !filepath.IsAbs(target) && workspaceDir != "" {
-		target = filepath.Join(workspaceDir, fp)
-	}
-	data, err := os.ReadFile(target)
-	if err != nil {
-		return nil
-	}
-	m := mime.TypeByExtension(strings.ToLower(filepath.Ext(target)))
-	if m == "" {
-		m = "image/png"
-	}
-	return &ContentPart{
-		Type:     "image_url",
-		ImageURL: &ImageURL{URL: fmt.Sprintf("data:%s;base64,%s", m, base64.StdEncoding.EncodeToString(data))},
-	}
-}
-
 var userMediaTagRe = regexp.MustCompile(`\[Attached Image:\s*(.*?)\]|\[ImageBase64:\s*(data:image/[a-zA-Z0-9+.-]+;base64,[^\]]+)\]`)
 
-func buildVisionParts(text, workspaceDir string) []ContentPart {
+func buildVisionParts(images *imageParts, text, workspaceDir string, preserveText bool) []ContentPart {
 	matches := userMediaTagRe.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return nil
 	}
 	var parts []ContentPart
+	if !preserveText {
+		parts = append(parts, ContentPart{Type: "text", Text: "[Attached visual output]"})
+	}
 	cursor := 0
 	for _, loc := range matches {
-		before := strings.TrimSpace(text[cursor:loc[0]])
-		if before != "" {
+		if before := strings.TrimSpace(text[cursor:loc[0]]); preserveText && before != "" {
 			parts = append(parts, ContentPart{Type: "text", Text: before})
 		}
+		var attachment []ContentPart
+		var err error
 		if loc[2] >= 0 {
 			fp := strings.TrimSpace(text[loc[2]:loc[3]])
-			if imgPart := loadLocalImagePart(fp, workspaceDir); imgPart != nil {
-				parts = append(parts, *imgPart)
-			} else {
-				parts = append(parts, ContentPart{Type: "text", Text: fmt.Sprintf("[Failed to load attached image: %s]", fp)})
+			if !preserveText {
+				parts = append(parts, ContentPart{Type: "text", Text: fmt.Sprintf("[Attached Image: %s]", fp)})
 			}
-		} else if loc[4] >= 0 {
-			u := strings.NewReplacer("\n", "", "\r", "", " ", "").Replace(strings.TrimSpace(text[loc[4]:loc[5]]))
-			if b64Parts := strings.SplitN(u, ";base64,", 2); len(b64Parts) == 2 {
-				if dec, err := base64.StdEncoding.DecodeString(b64Parts[1]); err == nil && len(dec) > 0 {
-					parts = append(parts, ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: u}})
-				}
-			}
+			attachment, err = images.fromPath(fp, workspaceDir)
+		} else {
+			attachment, err = images.fromInline(text[loc[4]:loc[5]])
+		}
+		parts = append(parts, attachment...)
+		if err != nil {
+			parts = append(parts, ContentPart{Type: "text", Text: fmt.Sprintf("[Failed to attach image: %v]", err)})
 		}
 		cursor = loc[1]
 	}
-	if tail := strings.TrimSpace(text[cursor:]); tail != "" {
+	if tail := strings.TrimSpace(text[cursor:]); preserveText && tail != "" {
 		parts = append(parts, ContentPart{Type: "text", Text: tail})
 	}
 	return parts

@@ -42,8 +42,8 @@ var (
 	stubIDRe         = regexp.MustCompile(`id="(\d+)"`)
 	fullStubTagRe    = regexp.MustCompile(`(?s)<AGENT_INTERCOM_TOOL_RESPONSE[^>]*id="(\d+)"[^>]*>.*?</AGENT_INTERCOM_TOOL_RESPONSE>`)
 	attachedImgRe    = regexp.MustCompile(`\[Attached Image:\s*(.*?)\]`)
-	b64ImgTagRe      = regexp.MustCompile(`\[ImageBase64:\s*(data:image/([a-zA-Z]+);base64,([^\]]+))\]`)
-	b64ImgStripRe    = regexp.MustCompile(`\[ImageBase64:\s*data:image/[a-zA-Z]+;base64,[^\]]+\]`)
+	b64ImgTagRe      = regexp.MustCompile(`\[ImageBase64:\s*(data:image/([a-zA-Z0-9+.-]+);base64,([^\]]+))\]`)
+	b64ImgStripRe    = regexp.MustCompile(`\[ImageBase64:\s*data:image/[a-zA-Z0-9+.-]+;base64,[^\]]+\]`)
 	intercomSenderRe = regexp.MustCompile(`<AGENT_INTERCOM\s+sender="([^"]+)">`)
 	intercomToolAgRe = regexp.MustCompile(`<AGENT_INTERCOM_TOOL_RESPONSE\s+agent="([^"]+)"`)
 )
@@ -482,22 +482,12 @@ func CompressHistory(
 	// Preserve image attachments and base64 images
 	var extractedImageTags []string
 	seenImg := map[string]bool{}
-	var visionParts []llm.ContentPart
 
 	for _, m := range attachedImgRe.FindAllStringSubmatch(historyText, -1) {
 		tag := m[0]
-		fp := strings.TrimSpace(m[1])
 		if !seenImg[tag] {
 			seenImg[tag] = true
 			extractedImageTags = append(extractedImageTags, tag)
-			if agent.IsCapableVision && !strings.HasSuffix(strings.ToLower(fp), ".pdf") {
-				if data, err := os.ReadFile(fp); err == nil && len(data) > 0 {
-					visionParts = append(visionParts, llm.ContentPart{
-						Type:     "image_url",
-						ImageURL: &llm.ImageURL{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)},
-					})
-				}
-			}
 		}
 	}
 
@@ -521,16 +511,23 @@ func CompressHistory(
 			if !seenImg[newTag] {
 				seenImg[newTag] = true
 				extractedImageTags = append(extractedImageTags, newTag)
-				if agent.IsCapableVision {
-					visionParts = append(visionParts, llm.ContentPart{
-						Type:     "image_url",
-						ImageURL: &llm.ImageURL{URL: fullData},
-					})
-				}
 			}
 		}
 	}
 	historyText = b64ImgStripRe.ReplaceAllString(historyText, "[ImageBase64: <data_transmitted>]")
+
+	var visionParts []llm.ContentPart
+	if agent.IsCapableVision && len(extractedImageTags) > 0 {
+		var imageTags []string
+		for _, tag := range extractedImageTags {
+			if !strings.HasSuffix(strings.ToLower(strings.TrimSuffix(tag, "]")), ".pdf") {
+				imageTags = append(imageTags, tag)
+			}
+		}
+		attachment := llm.Message{Role: llm.RoleUser, Content: strings.Join(imageTags, "\n")}
+		processed := client.PreprocessMessages(ctx, []llm.Message{attachment}, true, paths.WorkspaceDir())
+		visionParts = processed[0].Parts
+	}
 
 	buildPrompt := func(chunk string, isRolling bool, existingSum string) string {
 		querySec := ""

@@ -1548,8 +1548,8 @@ func downscaleImageInt(src image.Image, maxDim, maxPixels int) image.Image {
 			scale = s
 		}
 	}
-	if sw*sh > maxPixels {
-		if s := math.Sqrt(float64(maxPixels) / float64(sw*sh)); s < scale {
+	if pixels := int64(sw) * int64(sh); pixels > int64(maxPixels) {
+		if s := math.Sqrt(float64(maxPixels) / float64(pixels)); s < scale {
 			scale = s
 		}
 	}
@@ -1560,15 +1560,15 @@ func downscaleImageInt(src image.Image, maxDim, maxPixels int) image.Image {
 	dh := int(math.Max(1, math.Round(float64(sh)*scale)))
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 
-	xRatio := (sw << 16) / dw
-	yRatio := (sh << 16) / dh
+	xRatio := (int64(sw) << 16) / int64(dw)
+	yRatio := (int64(sh) << 16) / int64(dh)
 	for y := 0; y < dh; y++ {
-		sy := ((y * yRatio) >> 16) + b.Min.Y
+		sy := int((int64(y)*yRatio)>>16) + b.Min.Y
 		if sy >= b.Max.Y {
 			sy = b.Max.Y - 1
 		}
 		for x := 0; x < dw; x++ {
-			sx := ((x * xRatio) >> 16) + b.Min.X
+			sx := int((int64(x)*xRatio)>>16) + b.Min.X
 			if sx >= b.Max.X {
 				sx = b.Max.X - 1
 			}

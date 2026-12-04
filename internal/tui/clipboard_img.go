@@ -120,7 +120,7 @@ func readWindowsClipboardImage(ctx context.Context) (string, []byte, bool) {
 }
 
 func readUnixClipboardImage(ctx context.Context) (string, []byte, bool) {
-	cands := []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
+	cands := []string{"image/png", "image/heic", "image/heif", "image/jpeg", "image/webp", "image/gif", "image/bmp"}
 	if _, err := exec.LookPath("wl-paste"); err == nil {
 		if typesOut, tErr := exec.CommandContext(ctx, "wl-paste", "--list-types").Output(); tErr == nil {
 			typesStr := string(typesOut)

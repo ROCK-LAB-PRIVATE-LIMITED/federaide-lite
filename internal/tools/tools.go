@@ -89,6 +89,7 @@ func FormatNumberedLines(lines []string, startLineNum int, totalLines int) strin
 var (
 	ampersandImageExts = map[string]bool{
 		".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+		".bmp": true, ".heic": true, ".heif": true,
 	}
 	ampersandIgnoreDirs = map[string]bool{
 		".git": true, "node_modules": true, "__pycache__": true,
@@ -187,11 +188,27 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 				continue
 			}
 			if ampersandImageExts[ext] {
-				mediaRemaining--
 				if logFn != nil {
-					logFn("Attached image: " + slashDisp)
+					logFn("Converting image '" + slashDisp + "' to PNG...")
 				}
-				out.WriteString(leadingWS + fmt.Sprintf("\n[Attached Image: %s]\n", safePath) + suffix)
+				request := pdfPageRange{defaultCount: 20}
+				if lowMem {
+					request.maxCount = mediaRemaining
+				}
+				result, err := renderImageToPNGs(ctx, safePath, request)
+				if err != nil {
+					out.WriteString(leadingWS + fmt.Sprintf("[Unable to attach %s: %v]", slashDisp, err) + suffix)
+					continue
+				}
+				mediaRemaining -= len(result.paths)
+				out.WriteString(leadingWS)
+				for _, frame := range result.paths {
+					fmt.Fprintf(&out, "\n[Attached Image: %s]\n", frame)
+				}
+				if len(result.paths) < result.total {
+					fmt.Fprintf(&out, "(Attached the first %d of %d GIF frames. Use read on %q with start_page=%d for more frames.)", len(result.paths), result.total, slashDisp, len(result.paths)+1)
+				}
+				out.WriteString(suffix)
 				continue
 			}
 			if ext == ".pdf" {

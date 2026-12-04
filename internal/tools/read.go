@@ -40,9 +40,29 @@ func ReadPath(ctx context.Context, workspaceDir, targetPath string, startLine, e
 		ext := strings.ToLower(filepath.Ext(safePath))
 		if ampersandImageExts[ext] {
 			if logFn != nil {
-				logFn("Reading image: " + slashDisp)
+				logFn("Converting image '" + slashDisp + "' to PNG...")
 			}
-			return fmt.Sprintf("Image '%s' (%.1f KB):\n[Attached Image: %s]", slashDisp, float64(info.Size())/1024.0, safePath)
+			request := pdfPageRange{first: startPage, last: endPage, defaultCount: 20}
+			if lowMem {
+				request.defaultCount, request.maxCount = 6, 6
+			}
+			result, err := renderImageToPNGs(ctx, safePath, request)
+			if err != nil {
+				return fmt.Sprintf("Error reading image '%s': %v", slashDisp, err)
+			}
+			if result.total == 1 {
+				return fmt.Sprintf("Image '%s' (converted to PNG):\n[Attached Image: %s]", slashDisp, result.paths[0])
+			}
+			var sb strings.Builder
+			last := result.first + len(result.paths) - 1
+			fmt.Fprintf(&sb, "GIF '%s' (frames %d-%d of %d rendered as PNG):", slashDisp, result.first, last, result.total)
+			for _, frame := range result.paths {
+				fmt.Fprintf(&sb, "\n[Attached Image: %s]", frame)
+			}
+			if last < result.total {
+				fmt.Fprintf(&sb, "\n(Call read(path=%q, start_page=%d) for more frames.)", slashDisp, last+1)
+			}
+			return sb.String()
 		}
 
 		if ext == ".pdf" {

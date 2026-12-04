@@ -128,6 +128,9 @@ func clearTerminal() {
 }
 
 func RunCLI(opts CLIOptions) {
+	if len(os.Args) >= 2 && os.Args[1] == "--render-image" {
+		os.Exit(tools.RunImageRenderWorker(os.Args[2:]))
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "--git-askpass-client" {
 		os.Exit(gitauth.RunAskpassClient(os.Args[2:]))
 	}
