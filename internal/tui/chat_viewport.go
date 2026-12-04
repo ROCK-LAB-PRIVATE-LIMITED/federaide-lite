@@ -1,0 +1,137 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// The alternate-screen chat owns its transcript so each resize can reflow it.
+type chatViewport struct {
+	model      viewport.Model
+	followTail bool
+	dirty      bool
+	width      int
+}
+
+func newChatViewport() *chatViewport {
+	vp := viewport.New(80, 20)
+	vp.MouseWheelEnabled = true
+	vp.MouseWheelDelta = 3
+	return &chatViewport{model: vp, followTail: true, dirty: true}
+}
+
+func (m *Model) updateChatViewport(msg tea.Msg, previousCount int, previousExpanded bool, previousTheme string) {
+	vp := m.chatViewport
+	if m.pendingClearBeforeFlush {
+		m.pendingClearBeforeFlush = false
+		vp.followTail = true
+		vp.dirty = true
+	}
+	if len(m.items) != previousCount || m.expanded != previousExpanded || m.sty.ThemeName != previousTheme {
+		vp.dirty = true
+	}
+	switch msg.(type) {
+	case aiStartMsg, aiDeltaMsg, thoughtMsg, aiEndMsg, turnEndMsg,
+		toolCallMsg, toolResultMsg, toolErrorMsg, logMsg, reindexProgressMsg, reindexDoneMsg,
+		confirmReqMsg, termInputReqMsg:
+		vp.dirty = true
+	case tea.KeyMsg:
+		// Answering or deferring a prompt can change an existing tool card.
+		vp.dirty = vp.dirty || len(m.activeTools) > 0
+	}
+}
+
+func (m *Model) scrollChatViewport(msg tea.KeyMsg) bool {
+	vp := m.chatViewport
+	switch msg.String() {
+	case "pgup", "ctrl+u":
+		vp.model.HalfPageUp()
+	case "pgdown", "ctrl+d":
+		vp.model.HalfPageDown()
+	case "end":
+		if m.activeInputValue() != "" {
+			return false
+		}
+		vp.model.GotoBottom()
+	default:
+		return false
+	}
+	vp.followTail = vp.model.AtBottom()
+	return true
+}
+
+func (m *Model) renderChatViewport() string {
+	vp := m.chatViewport
+	w, h := max(1, m.width), max(1, m.height)
+	if m.overlay != overlayNone {
+		if m.toastText != "" && h > 1 {
+			body := desktopLines(m.renderActiveOverlay(w, h-1), w)
+			return strings.Join(append(body[:min(len(body), h-1)], m.renderToastLine(w)), "\n")
+		}
+		body := desktopLines(m.renderActiveOverlay(w, h), w)
+		return strings.Join(body[:min(len(body), h)], "\n")
+	}
+
+	bottom := desktopLines(m.renderBottomArea(), w)
+	if len(bottom) >= h {
+		return strings.Join(bottom[len(bottom)-h:], "\n")
+	}
+	top := desktopLines(m.renderHeader(), w)
+	headerRows := max(0, h-len(bottom)-3)
+	if len(top) > headerRows {
+		switch headerRows {
+		case 0:
+			// Keep at least one header row when the composer leaves room.
+			top = top[:min(1, h-len(bottom)-1)]
+		case 1:
+			top = top[:1]
+		default:
+			top = append(top[:headerRows-1], top[len(top)-1])
+		}
+	}
+	vp.model.Width = w
+	vp.model.Height = h - len(top) - len(bottom)
+	if vp.dirty || vp.width != w {
+		var blocks []string
+		for _, it := range m.items {
+			if _, banner := it.(*BannerItem); banner {
+				continue
+			}
+			rendered := it.Render(m.sty, w, m.expanded)
+			if strings.TrimSpace(rendered) != "" {
+				blocks = append(blocks, rendered)
+			}
+		}
+		vp.model.SetContent(strings.Join(blocks, "\n\n"))
+		vp.width, vp.dirty = w, false
+	}
+
+	if vp.followTail {
+		vp.model.GotoBottom()
+	} else {
+		vp.model.SetYOffset(vp.model.YOffset)
+		if vp.model.AtBottom() {
+			vp.followTail = true
+		} else if vp.model.Height > 1 {
+			vp.model.Height--
+			jump := m.sty.ToastInfo.Render("↓ Jump to latest (End / PgDn)")
+			bottom = append([]string{TruncateANSI(jump, w, "…")}, bottom...)
+		}
+	}
+
+	lines := append(top, desktopLines(vp.model.View(), w)...)
+	return strings.Join(append(lines, bottom...), "\n")
+}
+
+func desktopLines(s string, width int) []string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if lipgloss.Width(line) > width {
+			lines[i] = TruncateANSI(line, width, "…")
+		}
+	}
+	return lines
+}

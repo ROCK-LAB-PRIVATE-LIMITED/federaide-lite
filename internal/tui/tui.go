@@ -488,6 +488,7 @@ type Model struct {
 	altScreenExiting        bool
 	pendingClearBeforeFlush bool
 	mouseOn                 bool
+	chatViewport            *chatViewport
 
 	input      textarea.Model
 	passInput  textinput.Model
@@ -612,6 +613,11 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		GradColorB:  sty.Palette.Secondary,
 		SuffixColor: sty.Palette.FgMostSubtle,
 	})
+
+	if !iphoneMode.Load() {
+		m.chatViewport = newChatViewport()
+		m.mouseOn = true
+	}
 
 	if orch.Keystore.NeedsUnlock() {
 		m.mode = modeUnlock
@@ -767,7 +773,7 @@ func (m *Model) Init() tea.Cmd {
 	if cmd := m.ensureAnimTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	if m.overlay != overlayNone && !m.inAltScreen {
+	if m.chatViewport == nil && m.overlay != overlayNone && !m.inAltScreen {
 		m.inAltScreen = true
 		m.altScreenPending = true
 		cmds = append(cmds, tea.Sequence(tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} }))
@@ -854,6 +860,9 @@ func (m *Model) finalizeActiveAI(agent string) {
 }
 
 func (m *Model) finalizeAllOnIdle() {
+	if m.chatViewport != nil {
+		m.chatViewport.dirty = true
+	}
 	for ag := range m.activeAI {
 		m.finalizeActiveAI(ag)
 	}
@@ -870,6 +879,9 @@ func (m *Model) finalizeAllOnIdle() {
 }
 
 func (m *Model) finalizeAllOnAbort() {
+	if m.chatViewport != nil {
+		m.chatViewport.dirty = true
+	}
 	for ag := range m.activeAI {
 		m.finalizeActiveAI(ag)
 	}
@@ -955,6 +967,9 @@ func isChatItemFinalized(it ChatItem) bool {
 }
 
 func (m *Model) syncAltScreenCmd() tea.Cmd {
+	if m.chatViewport != nil {
+		return nil
+	}
 	if m.overlay != overlayNone && !m.inAltScreen {
 		m.inAltScreen = true
 		m.altScreenPending = true
@@ -974,7 +989,7 @@ func (m *Model) syncAltScreenCmd() tea.Cmd {
 }
 
 func (m *Model) flushFinalizedCmd() tea.Cmd {
-	if !m.sizeReady || m.overlay != overlayNone || m.inAltScreen || m.altScreenPending || m.altScreenExiting {
+	if m.chatViewport != nil || !m.sizeReady || m.overlay != overlayNone || m.inAltScreen || m.altScreenPending || m.altScreenExiting {
 		return nil
 	}
 	var cmds []tea.Cmd
@@ -1016,7 +1031,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if msg == nil {
 		return m, nil
 	}
+	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
 	_, cmd := m.updateInner(msg)
+	if m.chatViewport != nil {
+		m.updateChatViewport(msg, previousCount, previousExpanded, previousTheme)
+	}
 	if m.quitting {
 		return m, cmd
 	}
@@ -1066,7 +1085,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, it := range m.items {
 			it.Restyle(m.sty)
 		}
-		if !m.orch.IsBusy() && len(m.items) > 0 {
+		if m.chatViewport == nil && !m.orch.IsBusy() && len(m.items) > 0 {
 			if m.hasChatHistory() {
 				m.replayChat(true)
 			} else {
@@ -1092,13 +1111,19 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.WindowSizeMsg:
+		resized := m.sizeReady && (m.width != msg.Width || m.height != msg.Height)
 		m.resizeMCPPanel(msg.Width, msg.Height)
 		m.width = msg.Width
 		m.height = msg.Height
 		m.sizeReady = true
-		m.gitBranch = readGitBranch(m.orch.Paths.WorkspaceDir())
+		if m.chatViewport == nil || !resized {
+			m.gitBranch = readGitBranch(m.orch.Paths.WorkspaceDir())
+		}
 		m.resizeActiveHuhForms()
 		m.syncLayout()
+		if m.chatViewport != nil && resized {
+			return m, tea.ClearScreen
+		}
 		return m, nil
 
 	case clearToastMsg:
@@ -1158,8 +1183,13 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			changed = m.statusAnim.Advance()
 		}
 		for _, it := range m.items {
-			if it.IsSpinning() && it.Advance() {
-				changed = true
+			if it.IsSpinning() {
+				if m.chatViewport != nil {
+					m.chatViewport.dirty = true
+				}
+				if it.Advance() {
+					changed = true
+				}
 			}
 		}
 		_ = changed
@@ -1509,6 +1539,13 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
+		if m.chatViewport != nil && m.overlay == overlayNone && m.mouseOn {
+			vp := m.chatViewport
+			var cmd tea.Cmd
+			vp.model, cmd = vp.model.Update(msg)
+			vp.followTail = vp.model.AtBottom()
+			return m, cmd
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -1531,6 +1568,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.overlay != overlayNone {
 			return m.handleOverlayKey(msg)
+		}
+		if m.chatViewport != nil && m.mode == modeChat && m.scrollChatViewport(msg) {
+			return m, nil
 		}
 
 		if m.mode == modeChat {
@@ -1644,7 +1684,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, it := range m.items {
 				it.Restyle(m.sty)
 			}
-			if !m.orch.IsBusy() && len(m.items) > 0 {
+			if m.chatViewport == nil && !m.orch.IsBusy() && len(m.items) > 0 {
 				if m.hasChatHistory() {
 					m.replayChat(true)
 				} else {
@@ -2741,7 +2781,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		for _, it := range m.items {
 			it.Restyle(m.sty)
 		}
-		if !m.orch.IsBusy() && len(m.items) > 0 {
+		if m.chatViewport == nil && !m.orch.IsBusy() && len(m.items) > 0 {
 			if m.hasChatHistory() {
 				m.replayChat(true)
 			} else {
@@ -2763,6 +2803,9 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		m.mouseOn = !m.mouseOn
 		if m.mouseOn {
 			return tea.Batch(tea.EnableMouseCellMotion, m.showToast(toastInfo, "Mouse capture enabled")), false
+		}
+		if m.chatViewport != nil {
+			return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, "Mouse scroll disabled (terminal selection)")), false
 		}
 		return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, "Mouse capture disabled (native scrollback & selection)")), false
 
@@ -3715,6 +3758,9 @@ func (m *Model) renderHeader() string {
 	}
 
 	rule := m.sty.Divider.Render(strings.Repeat("─", maxInt(16, w-1)))
+	if m.chatViewport != nil {
+		return headerBody + "\n" + rule
+	}
 	return rule + "\n" + headerBody
 }
 
@@ -3856,7 +3902,9 @@ func (m *Model) renderBottomArea() string {
 	}
 	footer := modeBadge + "  " + strings.Join(hStr, m.sty.StatusHelpSep.Render(" · "))
 	parts = append(parts, TruncateANSI(footer, w, "…"))
-	parts = append(parts, m.renderHeader())
+	if m.chatViewport == nil {
+		parts = append(parts, m.renderHeader())
+	}
 
 	return strings.Join(parts, "\n")
 }
@@ -3940,6 +3988,9 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 func (m *Model) View() string {
 	if m.quitting || !m.sizeReady {
 		return ""
+	}
+	if m.chatViewport != nil {
+		return m.renderChatViewport()
 	}
 	if m.overlay != overlayNone {
 		if m.altScreenPending {

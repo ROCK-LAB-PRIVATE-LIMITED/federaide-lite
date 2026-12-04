@@ -127,6 +127,24 @@ func clearTerminal() {
 	_, _ = os.Stdout.WriteString(ansi.EraseEntireDisplay + ansi.EraseEntireScreen + ansi.CursorHomePosition)
 }
 
+// Bubble Tea writes the screen switch separately from the frame. Toggle
+// Kitty keyboard reporting on that screen's own stack to keep Ctrl+Shift+K.
+type altScreenKeyboardOutput struct{ *os.File }
+
+func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
+	switch s {
+	case ansi.SetAltScreenSaveCursorMode:
+		n, err := out.File.WriteString(s)
+		if err == nil {
+			_, err = out.File.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+		}
+		return n, err
+	case ansi.ResetAltScreenSaveCursorMode:
+		_, _ = out.File.WriteString(ansi.PopKittyKeyboard(1))
+	}
+	return out.File.WriteString(s)
+}
+
 func RunCLI(opts CLIOptions) {
 	if len(os.Args) >= 2 && os.Args[1] == "--render-image" {
 		os.Exit(tools.RunImageRenderWorker(os.Args[2:]))
@@ -201,8 +219,12 @@ func RunCLI(opts CLIOptions) {
 	model.ApplyPromptFlag(initialPrompt)
 
 	var progOpts []tea.ProgramOption
-	if opts.UseAltScreen {
+	useAltScreen := opts.UseAltScreen || interactiveOutput && model.chatViewport != nil
+	if useAltScreen {
 		progOpts = append(progOpts, tea.WithAltScreen())
+	}
+	if interactiveOutput && model.chatViewport != nil && model.mouseOn {
+		progOpts = append(progOpts, tea.WithMouseCellMotion(), tea.WithOutput(altScreenKeyboardOutput{os.Stdout}))
 	}
 	p := tea.NewProgram(&model, progOpts...)
 	hooks.SetProgram(p)
@@ -210,7 +232,7 @@ func RunCLI(opts CLIOptions) {
 	debuglog.SetPhase("tui_running")
 	// Keep the main screen's keyboard mode on its own stack so modal
 	// alternate screens and the shell retain their original modes.
-	extendedKeys := !opts.UseAltScreen && interactiveOutput
+	extendedKeys := !useAltScreen && interactiveOutput
 	if extendedKeys {
 		_, _ = os.Stdout.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
 	}

@@ -21,9 +21,12 @@ package react
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -1580,6 +1583,8 @@ func chatProviderRetry(err error, streaming bool) (string, time.Duration) {
 	settings := config.LoadGlobalSettings()
 	delay := settings.APIRetryDelay
 	var message string
+	var dns *net.DNSError
+	var networkErr net.Error
 	switch {
 	case status == http.StatusTooManyRequests || status == 0 && llm.IsRateLimitError(err):
 		message = "Provider rate limit (429)"
@@ -1588,6 +1593,13 @@ func chatProviderRetry(err error, streaming bool) (string, time.Duration) {
 		message = fmt.Sprintf("Provider unavailable (HTTP %d)", status)
 	case status == 0 && (strings.Contains(text, "503") || strings.Contains(text, "service unavailable")):
 		message = "Provider unavailable (503)"
+	case status == 0 && runtime.GOOS == "android" && errors.As(err, &dns):
+		message = "Provider DNS lookup failed for " + dns.Name
+	case status == 0 && runtime.GOOS == "android" && errors.As(err, &networkErr) && networkErr.Timeout():
+		message = "Provider request timed out"
+		if streaming {
+			delay = settings.StreamRetryDelay
+		}
 	case status == 0 && (strings.Contains(text, "connection") || strings.Contains(text, "reset") ||
 		strings.Contains(text, "timeout") || strings.Contains(text, "eof")):
 		message = "Provider connection interrupted"

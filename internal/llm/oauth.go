@@ -163,7 +163,7 @@ func (s *OAuthTokenStore) refreshToken(ctx context.Context, tok ChatGPTToken) (C
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := newProviderHTTPClient(30 * time.Second).Do(req)
 	if err != nil {
 		return ChatGPTToken{}, err
 	}
@@ -250,7 +250,7 @@ func (s *OAuthTokenStore) RunAuth(ctx context.Context, mode string, onPrompt fun
 
 // RunDeviceAuth performs headless ChatGPT OAuth Device Code authorization.
 func (s *OAuthTokenStore) RunDeviceAuth(ctx context.Context, onPrompt func(verificationURI, userCode string)) error {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := newProviderHTTPClient(30 * time.Second)
 	reqBody, _ := json.Marshal(map[string]any{
 		"client_id": ChatGPTClientID,
 	})
@@ -466,7 +466,7 @@ func (s *OAuthTokenStore) RunLocalCallbackAuth(ctx context.Context, onPrompt fun
 	tReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ChatGPTTokenURL, strings.NewReader(form.Encode()))
 	tReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	tReq.Header.Set("Accept", "application/json")
-	tResp, err := (&http.Client{Timeout: 30 * time.Second}).Do(tReq)
+	tResp, err := newProviderHTTPClient(30 * time.Second).Do(tReq)
 	if err != nil {
 		return err
 	}
@@ -881,7 +881,7 @@ func executeCodexRoundTrip(ctx context.Context, oauthStore *OAuthTokenStore, cha
 		req.Header.Set("chatgpt-account-id", tok.AccountID)
 	}
 
-	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	resp, err := newProviderHTTPClient(120 * time.Second).Do(req)
 	if err != nil {
 		return nil, err
 	}
