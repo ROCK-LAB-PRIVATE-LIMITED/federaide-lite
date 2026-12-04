@@ -29,6 +29,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/debuglog"
 	"github.com/rock-lab/fedlite/internal/gitauth"
 	"github.com/rock-lab/fedlite/internal/orchestrator"
@@ -39,7 +40,6 @@ type CLIOptions struct {
 	BinaryName   string
 	UseAltScreen bool
 	PrintMCPWarn bool
-	ClearOnExit  bool
 }
 
 func ParseCLIArgs(args []string) (workspace string, resumeOffset int, initialPrompt string, showHelp bool, parseErr string) {
@@ -117,6 +117,16 @@ func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initia
 	return workspace, resumeOffset, initialPrompt, showHelp, debugMode, ""
 }
 
+func clearTerminal() {
+	output := termenv.NewOutput(os.Stdout, termenv.WithProfile(termenv.Ascii))
+	restore, err := termenv.EnableVirtualTerminalProcessing(output)
+	if err != nil {
+		return
+	}
+	defer func() { _ = restore() }()
+	_, _ = os.Stdout.WriteString(ansi.EraseEntireDisplay + ansi.EraseEntireScreen + ansi.CursorHomePosition)
+}
+
 func RunCLI(opts CLIOptions) {
 	if len(os.Args) >= 2 && os.Args[1] == "--git-askpass-client" {
 		os.Exit(gitauth.RunAskpassClient(os.Args[2:]))
@@ -140,6 +150,10 @@ func RunCLI(opts CLIOptions) {
 		}
 		fmt.Printf("Usage: %s [workspace_path] [--workspace dir] [-debug] [-p \"prompt\" | -r [n] | --resume [n]]\n", bin)
 		return
+	}
+	interactiveOutput := term.IsTerminal(os.Stdout.Fd())
+	if interactiveOutput {
+		clearTerminal()
 	}
 	if debugMode {
 		if lp, dErr := debuglog.Init(""); dErr == nil {
@@ -193,7 +207,7 @@ func RunCLI(opts CLIOptions) {
 	debuglog.SetPhase("tui_running")
 	// Keep the main screen's keyboard mode on its own stack so modal
 	// alternate screens and the shell retain their original modes.
-	extendedKeys := !opts.UseAltScreen && term.IsTerminal(os.Stdout.Fd())
+	extendedKeys := !opts.UseAltScreen && interactiveOutput
 	if extendedKeys {
 		_, _ = os.Stdout.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
 	}
@@ -201,13 +215,13 @@ func RunCLI(opts CLIOptions) {
 	if extendedKeys {
 		_, _ = os.Stdout.WriteString(ansi.PopKittyKeyboard(1))
 	}
+	if interactiveOutput {
+		clearTerminal()
+	}
 	if err != nil {
 		debuglog.Log("p.Run failed: %s", debuglog.CompactErr(err))
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)
 	}
 	debuglog.SetPhase("shutdown")
-	if opts.ClearOnExit {
-		fmt.Print("\x1b[3J\x1b[2J\x1b[H")
-	}
 }

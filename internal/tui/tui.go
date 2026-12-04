@@ -761,8 +761,7 @@ func (m *Model) refreshPromptAndSuggestions() {
 }
 
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{tea.ClearScreen}
-	cmds = append(cmds, textarea.Blink, textinput.Blink)
+	cmds := []tea.Cmd{textarea.Blink, textinput.Blink}
 	if cmd := m.ensureAnimTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
