@@ -37,10 +37,15 @@ func (c *terminalCapture) contents() string {
 
 func (c *terminalCapture) waitFor(t *testing.T, marker string) string {
 	t.Helper()
+	return c.waitForAfter(t, marker, 0)
+}
+
+func (c *terminalCapture) waitForAfter(t *testing.T, marker string, offset int) string {
+	t.Helper()
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()
 	for {
-		if output := c.contents(); strings.Contains(ansi.Strip(output), marker) {
+		if output := c.contents(); strings.Contains(ansi.Strip(output[offset:]), marker) {
 			return output
 		}
 		select {

@@ -1,12 +1,48 @@
 package tests
 
 import (
+	"io"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
+
+func TestDesktopArrowEscapeSequences(t *testing.T) {
+	m, _, hooks := newChatTestModel(t)
+	input, keys := io.Pipe()
+	capture := &terminalCapture{changed: make(chan struct{}, 1)}
+	p := tea.NewProgram(&m, tea.WithInput(input), tea.WithOutput(capture), tea.WithoutSignalHandler())
+	hooks.SetProgram(p)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+	t.Cleanup(func() {
+		p.Quit()
+		_ = keys.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+
+	p.Send(tea.WindowSizeMsg{Width: 80, Height: 25})
+	p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/help terminal-arrow-history")})
+	p.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	offset := len(capture.waitFor(t, "/mouse"))
+	for _, pair := range [][2]string{{"\x1b[A", "\x1b[B"}, {"\x1bOA", "\x1bOB"}, {"\x1b[1;1A", "\x1b[1;1:1B"}, {"\x1b[57352u", "\x1b[57353u"}} {
+		if _, err := io.WriteString(keys, pair[0]); err != nil {
+			t.Fatal(err)
+		}
+		offset = len(capture.waitForAfter(t, "terminal-arrow-history", offset))
+		if _, err := io.WriteString(keys, pair[1]); err != nil {
+			t.Fatal(err)
+		}
+		offset = len(capture.waitForAfter(t, "Message, &file", offset))
+	}
+}
 
 func TestDesktopChatViewportResizesAndScrolls(t *testing.T) {
 	m, _, _ := newChatTestModel(t)
@@ -63,4 +99,31 @@ func TestDesktopChatViewportResizesAndScrolls(t *testing.T) {
 	if got := checkFrame(88, 23); strings.Contains(got, "Jump to latest") {
 		t.Fatal("fresh chat inherited the viewport's scroll position")
 	}
+}
+
+func TestDesktopCyclesWrappedPromptHistory(t *testing.T) {
+	m, _, _ := newChatTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 46, Height: 28})
+	for _, command := range []string{"/help", "/help " + strings.Repeat("word ", 22) + "previous-prompt"} {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	checkComposer := func(want string) {
+		t.Helper()
+		frame := ansi.Strip(m.View())
+		start, end := strings.LastIndex(frame, "┏"), strings.LastIndex(frame, "┗")
+		if start < 0 || end < start || !strings.Contains(frame[start:end], want) {
+			t.Fatalf("composer does not contain %q:\n%s", want, frame)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	checkComposer("previous-prompt")
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	checkComposer("/help")
+	// A non-key update while a slash command is recalled must not reopen completions.
+	m.Update(struct{}{})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	checkComposer("previous-prompt")
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	checkComposer("Message, &file")
 }

@@ -73,18 +73,41 @@ build_macos() {
     done
 }
 
-build_android_arm64() (
-    echo "==> Building Android arm64 (fedlite-android-arm64)..."
-    # Android inherits Go's Linux build tags. Keep it outside the iSH libc fork.
-    local android_moddir
-    android_moddir=$(mktemp -d)
-    trap 'rm -f "$android_moddir/android.mod" "$android_moddir/android.sum"; rmdir "$android_moddir"' EXIT
-    cp go.mod "$android_moddir/android.mod"
-    cp go.sum "$android_moddir/android.sum"
-    go mod edit -modfile="$android_moddir/android.mod" -dropreplace=modernc.org/libc
-    GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -mod=mod -modfile="$android_moddir/android.mod" "${COMMON_FLAGS[@]}" \
+build_android() (
+    local arch="$1" compiler ndk_target
+    if [ "$arch" = "arm" ]; then
+        export GOARM=7
+        compiler="${ANDROID_ARM_CC:-}"
+        ndk_target=armv7a-linux-androideabi21
+    else
+        compiler="${ANDROID_CC:-}"
+        ndk_target=aarch64-linux-android21
+    fi
+    if [ -z "$compiler" ]; then
+        local ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+        if [ -z "$ndk" ]; then
+            echo "Set ANDROID_NDK_HOME to the Android NDK directory." >&2
+            return 1
+        fi
+        local host_arch
+        host_arch=$(uname -m)
+        if [ "$host_arch" = "aarch64" ]; then
+            host_arch=arm64
+        fi
+        compiler="$ndk/toolchains/llvm/prebuilt/linux-$host_arch/bin/$ndk_target-clang"
+        if [ ! -x "$compiler" ]; then
+            echo "Android NDK compiler not found: $compiler" >&2
+            return 1
+        fi
+    fi
+
+    echo "==> Building Android $arch (fedlite-android-$arch)..."
+    # Android uses Bionic's DNS resolver through Go's net package.
+    GOOS=android GOARCH="$arch" CGO_ENABLED=1 CC="$compiler" \
+        CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-z,max-page-size=16384" \
+        go build -tags=netcgo "${COMMON_FLAGS[@]}" \
         ${COMMON_LDFLAGS:+-ldflags="$COMMON_LDFLAGS"} \
-        -o "$OUT_DIR/fedlite-android-arm64" ./cmd/fedlite
+        -o "$OUT_DIR/fedlite-android-$arch" ./cmd/fedlite
 )
 
 build_iphone() {
@@ -107,7 +130,8 @@ build_all() {
     build_host
     build_win
     build_macos
-    build_android_arm64
+    build_android arm64
+    build_android arm
     build_iphone
     echo ""
     echo "All builds completed in '$OUT_DIR/'!"
@@ -128,7 +152,10 @@ case "$TARGET" in
         build_macos
         ;;
     droid|droid64|android-arm64|android)
-        build_android_arm64
+        build_android arm64
+        ;;
+    droid32|android-arm|android-armv7)
+        build_android arm
         ;;
     iphone|ish)
         build_iphone
@@ -138,7 +165,7 @@ case "$TARGET" in
         rm -rf "$OUT_DIR"
         ;;
     *)
-        echo "Usage: $0 [all|host|win|macos|android|droid64|iphone|clean] [-bloated]"
+        echo "Usage: $0 [all|host|win|macos|android-arm64|android-arm|iphone|clean] [-bloated]"
         exit 1
         ;;
 esac

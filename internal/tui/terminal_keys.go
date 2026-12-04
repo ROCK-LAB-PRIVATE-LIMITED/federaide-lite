@@ -27,7 +27,7 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 		return msg
 	}
 	fields := strings.Fields(encoded[len("?CSI[") : len(encoded)-2])
-	if len(fields) < 2 || len(fields) > 32 {
+	if len(fields) == 0 || len(fields) > 32 {
 		return msg
 	}
 	var data strings.Builder
@@ -39,16 +39,24 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 		data.WriteByte(byte(b))
 	}
 	raw := data.String()
+	final := raw[len(raw)-1]
 	params := strings.Split(raw[:len(raw)-1], ";")
-	var keyField, modifierField string
+	var keyField string
+	modifierField := "1"
+	desktopKeys := !iphoneMode.Load()
 	switch {
-	case raw[len(raw)-1] == 'u' && len(params) <= 3:
+	case desktopKeys && final >= 'A' && final <= 'D' && len(params) <= 2 && (params[0] == "1" || params[0] == ""):
+		// Extended cursor arrows can use A/B/C/D instead of CSI u.
+		keyField = [...]string{"57352", "57353", "57351", "57350"}[final-'A']
+		if len(params) == 2 {
+			modifierField = params[1]
+		}
+	case final == 'u' && len(params) <= 3:
 		keyField = params[0]
-		modifierField = "1"
 		if len(params) > 1 {
 			modifierField = params[1]
 		}
-	case raw[len(raw)-1] == '~' && len(params) == 3 && params[0] == "27":
+	case final == '~' && len(params) == 3 && params[0] == "27":
 		modifierField, keyField = params[1], params[2]
 	default:
 		return msg
@@ -61,6 +69,9 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 	code, err := strconv.Atoi(keyCode)
 	mod, modErr := strconv.Atoi(modifiers)
 	if err != nil || modErr != nil || code < 0 || code > utf8.MaxRune || mod < 1 {
+		return msg
+	}
+	if !desktopKeys && code >= 57344 && code <= 63743 {
 		return msg
 	}
 
@@ -99,10 +110,11 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 		km.Type = tea.KeyEnter
 	case 27, 57344:
 		km.Type = tea.KeyEscape
-	case 57352:
-		km.Type = tea.KeyUp
-	case 57353:
-		km.Type = tea.KeyDown
+	case 57350, 57351, 57352, 57353:
+		if bits&(shift|ctrl) != 0 {
+			return msg
+		}
+		km.Type = [...]tea.KeyType{tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown}[code-57350]
 	default:
 		if !unicode.IsPrint(rune(code)) || code >= 57344 && code <= 63743 {
 			return msg

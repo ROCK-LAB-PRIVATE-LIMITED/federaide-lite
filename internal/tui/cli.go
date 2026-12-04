@@ -223,8 +223,11 @@ func RunCLI(opts CLIOptions) {
 	if useAltScreen {
 		progOpts = append(progOpts, tea.WithAltScreen())
 	}
-	if interactiveOutput && model.chatViewport != nil && model.mouseOn {
-		progOpts = append(progOpts, tea.WithMouseCellMotion(), tea.WithOutput(altScreenKeyboardOutput{os.Stdout}))
+	if interactiveOutput && model.chatViewport != nil {
+		progOpts = append(progOpts, tea.WithOutput(altScreenKeyboardOutput{os.Stdout}))
+		if model.mouseOn {
+			progOpts = append(progOpts, tea.WithMouseCellMotion())
+		}
 	}
 	p := tea.NewProgram(&model, progOpts...)
 	hooks.SetProgram(p)

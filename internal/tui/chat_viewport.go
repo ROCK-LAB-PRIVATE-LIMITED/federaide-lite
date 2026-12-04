@@ -11,10 +11,11 @@ import (
 // The alternate-screen chat owns its transcript so each resize can reflow it.
 type chatViewport struct {
 	model      viewport.Model
-	header     string
 	followTail bool
 	dirty      bool
 	width      int
+	chatWidth  int
+	alignment  string
 }
 
 func newChatViewport() *chatViewport {
@@ -56,7 +57,8 @@ func (m *Model) scrollChatViewport(msg tea.KeyMsg) bool {
 		if m.activeInputValue() != "" {
 			return false
 		}
-		vp.model.GotoBottom()
+		vp.followTail = true
+		return true
 	default:
 		return false
 	}
@@ -80,10 +82,7 @@ func (m *Model) renderChatViewport() string {
 	if len(bottom) >= h {
 		return strings.Join(bottom[len(bottom)-h:], "\n")
 	}
-	if m.pendingChatSubmit == nil || vp.header == "" {
-		vp.header = m.renderHeader()
-	}
-	top := desktopLines(vp.header, w)
+	top := desktopLines(m.renderHeader(), w)
 	headerRows := max(0, h-len(bottom)-3)
 	if len(top) > headerRows {
 		switch headerRows {
@@ -98,7 +97,8 @@ func (m *Model) renderChatViewport() string {
 	}
 	vp.model.Width = w
 	vp.model.Height = h - len(top) - len(bottom)
-	if vp.dirty || vp.width != w {
+	chatWidth, alignment := GetChatWidthPercent(), GetChatAlignment()
+	if vp.dirty || vp.width != w || vp.chatWidth != chatWidth || vp.alignment != alignment {
 		var blocks []string
 		for _, it := range m.items {
 			if _, banner := it.(*BannerItem); banner {
@@ -110,7 +110,8 @@ func (m *Model) renderChatViewport() string {
 			}
 		}
 		vp.model.SetContent(strings.Join(blocks, "\n\n"))
-		vp.width, vp.dirty = w, false
+		vp.width, vp.chatWidth, vp.alignment = w, chatWidth, alignment
+		vp.dirty = false
 	}
 
 	if vp.followTail {
@@ -121,7 +122,13 @@ func (m *Model) renderChatViewport() string {
 			vp.followTail = true
 		} else if vp.model.Height > 1 {
 			vp.model.Height--
-			jump := m.sty.ToastInfo.Render("↓ Jump to latest (End / PgDn)")
+			palette := m.sty.Palette
+			jump := lipgloss.NewStyle().
+				Foreground(lipgloss.Color(ContrastInk(palette.Primary, palette.OnPrimary, palette.FgBase))).
+				Background(lipgloss.Color(palette.Primary)).
+				Padding(0, 1).
+				Bold(true).
+				Render("↓ Jump to latest (End / PgDn)")
 			bottom = append([]string{TruncateANSI(jump, w, "…")}, bottom...)
 		}
 	}

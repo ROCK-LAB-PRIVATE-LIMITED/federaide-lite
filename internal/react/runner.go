@@ -1035,7 +1035,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	// 2. Sync with SQLite checkpointer & heal any dangling tool_calls
 	cpState, err := r.db.GetCheckpoint(threadID)
 	if err != nil {
-		return RunResult{}, fmt.Errorf("read chat checkpoint: %w", err)
+		return RunResult{}, err
 	}
 
 	var activeMessages []llm.Message
@@ -1044,7 +1044,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 		activeMessages = langchainMessages
 		stepCounter = 0
 		if err := r.db.PutCheckpoint(threadID, stepCounter, activeMessages); err != nil {
-			return RunResult{}, fmt.Errorf("initialize chat checkpoint: %w", err)
+			return RunResult{}, err
 		}
 	} else {
 		existing := cpState.Messages
@@ -1088,45 +1088,32 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			}
 			stepCounter++
 			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
-				return RunResult{}, fmt.Errorf("save recovered tool calls to chat checkpoint: %w", err)
+				return RunResult{}, err
 			}
 		}
 
-		// Match each occurrence once so repeated prompts reach the model.
-		remaining := make(map[string]int, len(existing))
+		// Diff sync missing messages from session JSON into checkpointer
+		existingSet := make(map[string]bool, len(existing))
 		for _, m := range existing {
-			remaining[messageKey(m)]++
+			existingSet[messageKey(m)] = true
 		}
 		var missing []llm.Message
 		for _, m := range langchainMessages {
 			if m.Role == llm.RoleSystem {
 				continue
 			}
-			key := messageKey(m)
-			if remaining[key] > 0 {
-				remaining[key]--
-				continue
+			if !existingSet[messageKey(m)] {
+				missing = append(missing, m)
 			}
-			missing = append(missing, m)
 		}
 		if len(missing) > 0 {
 			existing = append(existing, missing...)
 			stepCounter++
 			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
-				return RunResult{}, fmt.Errorf("sync session history to chat checkpoint: %w", err)
+				return RunResult{}, err
 			}
 		}
 		activeMessages = existing
-	}
-
-	saveCheckpoint := func() {
-		if err := r.db.PutCheckpoint(threadID, stepCounter, activeMessages); err != nil {
-			debuglog.Log("react.Run write checkpoint agent=%s thread=%s step=%d err=%s",
-				agent.Name, threadID, stepCounter, debuglog.CompactErr(err))
-			if r.hooks != nil {
-				r.hooks.OnLog(agent.Name, "Chat checkpoint write failed: "+debuglog.CompactErr(err))
-			}
-		}
 	}
 
 	// 3. ReAct Loop with Stream Retries, Empty-Response Guardrail, and _rst_ Recovery
@@ -1288,7 +1275,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 				activeMessages = append(activeMessages, aiMsg)
 				stepCounter++
-				saveCheckpoint()
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
 
 				if len(resp.ToolCalls) == 0 {
 					return nil // Agent node produced final text response without tool calls.
@@ -1426,7 +1413,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 
 				stepCounter++
-				saveCheckpoint()
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
 			}
 			return fmt.Errorf("recursion limit (%d) exceeded", recursionLimit)
 		}()
@@ -1508,7 +1495,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					activeMessages[i].Content = strings.ReplaceAll(activeMessages[i].Content, "[Attached Image:", "[ImagePath:")
 				}
 				stepCounter++
-				saveCheckpoint()
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
 				if emotionsActive {
 					streamFilter = affect.NewAffectStreamFilter()
 				}
@@ -1554,7 +1541,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					Content: "System Guardrail: You have not provided a text response to the user. Please continue your turn and provide a response.",
 				})
 				stepCounter++
-				saveCheckpoint()
+				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
 				continue
 			}
 			return RunResult{}, fmt.Errorf("empty response received from API after %d retries", maxConsecutiveFails)

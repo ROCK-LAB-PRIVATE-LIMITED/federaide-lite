@@ -10,9 +10,12 @@ TARGET_ASSET=""
 
 # 1. Detect device / architecture
 if [ -d "/data/data/com.termux" ] || [ -n "$TERMUX_VERSION" ]; then
-    case "$ARCH" in
+    # The Termux userspace can be 32-bit even when the kernel is 64-bit.
+    ANDROID_ARCH=$(dpkg --print-architecture 2>/dev/null) || ANDROID_ARCH="$ARCH"
+    case "$ANDROID_ARCH" in
         aarch64|arm64) TARGET_ASSET="fedlite-android-arm64" ;;
-        *) echo "[-] Unsupported Android architecture: $ARCH (requires arm64)"; exit 1 ;;
+        arm|armhf|armv7l|armv8l) TARGET_ASSET="fedlite-android-arm" ;;
+        *) echo "[-] Unsupported Android architecture: $ANDROID_ARCH"; exit 1 ;;
     esac
 elif [ -f "/proc/ish/version" ] || grep -qi "ish" /proc/version 2>/dev/null; then
     TARGET_ASSET="fedlite-iphone"
