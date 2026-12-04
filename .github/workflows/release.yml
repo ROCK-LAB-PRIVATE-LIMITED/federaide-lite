@@ -56,6 +56,13 @@ jobs:
         if: steps.version.outputs.publish == 'true'
         run: go mod tidy
 
+      - name: Set up Android NDK
+        if: steps.version.outputs.publish == 'true'
+        run: |
+          ndk_version=27.3.13750724
+          sdkmanager "ndk;$ndk_version"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+
       - name: Build all targets
         if: steps.version.outputs.publish == 'true'
         run: bash build.sh all
