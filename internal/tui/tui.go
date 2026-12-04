@@ -1038,6 +1038,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if msg == nil {
 		return m, nil
 	}
+	if _, ok := msg.(openIDEShortcutMsg); ok &&
+		(m.mode != modeChat || m.overlay != overlayNone || m.ideRunSetup != nil) {
+		msg = tea.KeyMsg{Type: tea.KeyTab}
+	}
 	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
 	_, cmd := m.updateInner(msg)
 	if m.chatViewport != nil {
@@ -1184,6 +1188,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.startFreshChat(true)
 		}
 		return m, nil
+
+	case openIDEShortcutMsg:
+		return m, m.openIDE("")
 
 	case altScreenEnteredMsg:
 		m.altScreenPending = false
@@ -1671,6 +1678,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
+		}
+		if m.overlay == overlayIDE && m.ide.jump != nil {
+			var cmd tea.Cmd
+			*m.ide.jump, cmd = m.ide.jump.Update(msg)
+			return m, cmd
 		}
 		if m.overlay == overlayIDE && m.ide.search != nil {
 			var cmd tea.Cmd
@@ -3336,7 +3348,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /agents                Interactive agent switcher & editor
   /sessions              Browse & restore saved chat sessions
   /onboarding [name]     Guided provider, sign-in, and agent setup
-  /ide [path]            Open a file or browse a directory
+  /ide [path]            Open a file or browse a directory (Ctrl+I opens the workspace)
   /runsettings [lang]    Configure IDE executables and flags
   /setup [name]          Create or configure an agent inline
   /edit_agent [name]     Open full agent modal (or /edit_agent [agent] <key> <val> directly)
@@ -4071,6 +4083,7 @@ func (m *Model) renderBottomArea() string {
 		{"ctrl+t", "mode"},
 		{"ctrl+g", "agent"},
 		{"ctrl+o", "tools"},
+		{"ctrl+i", "IDE"},
 		{"ctrl+e", "expand"},
 		{"ctrl+y", "copy"},
 		{"ctrl+k", "new"},

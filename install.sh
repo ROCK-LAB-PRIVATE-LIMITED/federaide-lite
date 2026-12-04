@@ -14,7 +14,14 @@ function Write-InstallStatus($label, $message, $color = "Cyan") {
     }
 }
 
-function Save-ReleaseBinary($uri, $destination) {
+function Format-BinarySize([long]$bytes) {
+    if ($bytes -ge 1GB) { return "{0:F1} GiB" -f ($bytes / 1GB) }
+    if ($bytes -ge 1MB) { return "{0:F1} MiB" -f ($bytes / 1MB) }
+    if ($bytes -ge 1KB) { return "{0:F1} KiB" -f ($bytes / 1KB) }
+    return "$bytes B"
+}
+
+function Save-ReleaseBinary($uri, $destination, $downloadLabel) {
     $fetch = {
         param($uri, $destination)
         $ErrorActionPreference = "Stop"
@@ -29,12 +36,12 @@ function Save-ReleaseBinary($uri, $destination) {
 
     $frames = @('|', '/', '-', '\')
     $index = 0
-    $line = "  | Downloading fedlite"
+    $line = "  | Downloading $downloadLabel"
     $job = Start-Job -ScriptBlock $fetch -ArgumentList $uri, $destination
     try {
         while ($job.State -in @("NotStarted", "Running")) {
             $frame = $frames[$index % $frames.Count]
-            $line = "  $frame Downloading fedlite"
+            $line = "  $frame Downloading $downloadLabel"
             if ($useColor) {
                 Write-Host "`r$line" -ForegroundColor Cyan -NoNewline
             } else {
@@ -55,10 +62,11 @@ function Save-ReleaseBinary($uri, $destination) {
 
 Write-Host ""
 if ($useColor) {
-    Write-Host "  FEDERaiDE-Lite   " -ForegroundColor Cyan -NoNewline
-    Write-Host "Rock Lab Private Limited" -ForegroundColor Magenta
+    Write-Host "  FEDERaiDE-Lite" -ForegroundColor Cyan
+    Write-Host "  Rock Lab Private Limited" -ForegroundColor Magenta
 } else {
-    Write-Host "  FEDERaiDE-Lite   Rock Lab Private Limited"
+    Write-Host "  FEDERaiDE-Lite"
+    Write-Host "  Rock Lab Private Limited"
 }
 Write-Host ""
 
@@ -72,10 +80,12 @@ if ($releaseTag -notmatch '\A[a-zA-Z0-9._+-]+\z') {
     throw "Invalid fedlite release tag."
 }
 $asset = "fedlite-$releaseTag.exe"
-if ($release.assets.name -notcontains $asset) {
+$selectedAsset = $release.assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
+if (-not $selectedAsset) {
     # Older releases used the unversioned asset name.
     $asset = "fedlite.exe"
-    if ($release.assets.name -notcontains $asset) {
+    $selectedAsset = $release.assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
+    if (-not $selectedAsset) {
         throw "No fedlite $releaseTag download for Windows (amd64)."
     }
 }
@@ -90,9 +100,15 @@ if (-not (Test-Path $installDir)) {
 $destPath = Join-Path $installDir "fedlite.exe"
 $tmpPath = Join-Path $installDir ("fedlite.exe.tmp." + [Guid]::NewGuid().ToString("N"))
 
-Write-InstallStatus "Download" "$releaseTag  |  $asset"
+$sizeSuffix = if ($null -ne $selectedAsset.size) {
+    "  |  $(Format-BinarySize $selectedAsset.size)"
+}
+Write-InstallStatus "Download" "$releaseTag  |  $asset$sizeSuffix"
 try {
-    Save-ReleaseBinary $url $tmpPath
+    Save-ReleaseBinary $url $tmpPath "$releaseTag$sizeSuffix"
+    if (-not $sizeSuffix) {
+        Write-InstallStatus "Size" (Format-BinarySize (Get-Item -LiteralPath $tmpPath).Length)
+    }
     Move-Item -LiteralPath $tmpPath -Destination $destPath -Force
 } finally {
     if (Test-Path -LiteralPath $tmpPath) {

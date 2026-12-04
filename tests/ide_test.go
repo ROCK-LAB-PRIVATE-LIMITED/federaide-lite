@@ -397,9 +397,10 @@ func TestIDEUndoRedoAndMultilineSearch(t *testing.T) {
 	press(tea.KeyEnter)
 	typeText("second line")
 	press(tea.KeyCtrlR)
-	capture.waitForAfter(t, "Replaced match", searchStart)
+	output = capture.waitForAfter(t, "Replaced match", searchStart)
 	press(tea.KeyEsc)
 	press(tea.KeyCtrlS)
+	output = capture.waitForAfter(t, "Saved find.txt", len(output))
 	replaced := strings.Replace(outdented, "oneα\r\nβ", "replacement\r\nsecond line", 1)
 	if !waitForIDECondition(t.Context(), func() bool {
 		got, err := os.ReadFile(path)
@@ -409,6 +410,28 @@ func TestIDEUndoRedoAndMultilineSearch(t *testing.T) {
 		t.Fatalf("multiline replacement failed: %q", got)
 	}
 
+	press(tea.KeyCtrlL)
+	capture.waitForAfter(t, "Go to line (1-6)", len(output))
+	typeText("0")
+	press(tea.KeyEnter)
+	capture.waitForAfter(t, "Enter a line number in range", len(output))
+	press(tea.KeyBackspace)
+	typeText("5")
+	press(tea.KeyEnter)
+	typeText("!")
+	press(tea.KeyCtrlL)
+	typeText("2")
+	press(tea.KeyEsc)
+	typeText("?")
+	press(tea.KeyCtrlS)
+	jumped := strings.Replace(replaced, "\r\none\r\n", "\r\n!?one\r\n", 1)
+	if !waitForIDECondition(t.Context(), func() bool {
+		got, err := os.ReadFile(path)
+		return err == nil && string(got) == jumped
+	}) {
+		got, _ := os.ReadFile(path)
+		t.Fatalf("jump to line or cancellation moved the cursor incorrectly: %q", got)
+	}
 }
 
 func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
@@ -473,8 +496,7 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	typeText := func(text string) { p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
 
 	p.Send(tea.WindowSizeMsg{Width: 90, Height: 25})
-	typeText("/ide")
-	press(tea.KeyEnter)
+	p.Send(csiKey("105;5u"))
 	capture.waitFor(t, "bundle/")
 	typeText("m")
 	press(tea.KeySpace)
@@ -544,7 +566,9 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 		t.Fatalf("browser marks or cursor were not restored: %q, %v", got, err)
 	}
 	press(tea.KeyEsc)
-	capture.waitForAfter(t, "FED-LITE", len(output))
+	output = capture.waitForAfter(t, "FED-LITE", len(output))
+	p.Send(csiKey("27;5;105~"))
+	capture.waitForAfter(t, "bundle/", len(output))
 }
 
 func waitForIDECondition(ctx context.Context, check func() bool) bool {

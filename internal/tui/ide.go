@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ type ideScreen struct {
 	returnBrowser *ideBrowser
 	buffer        *ideBuffer
 	search        *ideSearch
+	jump          *textinput.Model
 	terminal      *ideTerminal
 	outputOffset  int
 	pending       bool
@@ -219,6 +221,9 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	if s.search != nil {
 		return m.handleIDESearchKey(key)
 	}
+	if s.jump != nil {
+		return m.handleIDEJumpKey(key)
+	}
 
 	if key.String() == "esc" || key.String() == "ctrl+q" {
 		if s.buffer != nil && s.buffer.dirty && !s.confirmExit {
@@ -257,6 +262,8 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+f":
 		return m.openIDESearch()
+	case "ctrl+l":
+		return m.openIDEJump()
 	case "ctrl+s":
 		return m.saveIDE(false)
 	case "ctrl+r":
@@ -305,6 +312,38 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		} else {
 			s.message = "Edit exceeds the buffer limit"
 		}
+	}
+	return nil
+}
+
+func (m *Model) openIDEJump() tea.Cmd {
+	input := textinput.New()
+	input.Prompt = fmt.Sprintf("Go to line (1-%d)  ", len(m.ide.buffer.lines))
+	input.CharLimit = 10
+	m.ide.jump = &input
+	return m.ide.jump.Focus()
+}
+
+func (m *Model) handleIDEJumpKey(key tea.KeyMsg) tea.Cmd {
+	s := m.ide
+	s.message = ""
+	switch key.Type {
+	case tea.KeyEsc, tea.KeyCtrlL, tea.KeyCtrlQ:
+		s.jump = nil
+	case tea.KeyEnter:
+		line, err := strconv.Atoi(strings.TrimSpace(s.jump.Value()))
+		if err != nil || line < 1 || line > len(s.buffer.lines) {
+			s.message = "Enter a line number in range"
+			return nil
+		}
+		b := s.buffer
+		b.row, b.col = line-1, 0
+		b.marked, b.manualScroll = false, false
+		s.jump = nil
+	default:
+		var cmd tea.Cmd
+		*s.jump, cmd = s.jump.Update(key)
+		return cmd
 	}
 	return nil
 }
@@ -379,7 +418,7 @@ func (m *Model) renderIDE(width, height int) string {
 		if b.hardWrap {
 			wrap = "Hard"
 		}
-		footer = wrap + " wrap [Ctrl+W]  Ctrl+F Find/Replace  Shift+Arrows Select  Ctrl+R Run  Ctrl+S Save"
+		footer = wrap + " wrap [Ctrl+W]  Ctrl+L Line  Ctrl+F Find/Replace  Shift+Arrows Select  Ctrl+R Run  Ctrl+S Save"
 		if s.search != nil {
 			title += " · Find and Replace"
 			matchCase := "off"
@@ -409,7 +448,13 @@ func (m *Model) renderIDE(width, height int) string {
 	default:
 		body = []string{s.path.View()}
 	}
-	if s.message != "" {
+	if s.jump != nil {
+		s.jump.Width = max(1, min(s.jump.CharLimit, width-len(s.jump.Prompt)-1))
+		footer = s.jump.View()
+		if s.message != "" {
+			footer += "  " + s.message
+		}
+	} else if s.message != "" {
 		footer = s.message
 	}
 	lines := []string{m.sty.HeaderTitle.Render(TruncateANSI(title, width, "…"))}

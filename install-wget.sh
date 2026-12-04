@@ -43,6 +43,45 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+asset_bytes() {
+    # Match the download URL and size from the same JSON object.
+    awk -v wanted="\"$1\"" '
+        {
+            while (match($0, /"([^"\\]|\\.)*"|[{}:]|[0-9]+/)) {
+                token = substr($0, RSTART, RLENGTH)
+                $0 = substr($0, RSTART + RLENGTH)
+                if (token == "{") {
+                    depth++
+                } else if (token == "}") {
+                    if (url[depth] == wanted && size[depth] != "") {
+                        print size[depth]
+                        exit
+                    }
+                    delete url[depth]
+                    delete size[depth]
+                    depth--
+                } else if (token == ":") {
+                    key = previous
+                } else if (previous == ":" && key == "\"browser_download_url\"") {
+                    url[depth] = token
+                } else if (previous == ":" && key == "\"size\"" && token ~ /^[0-9]+$/) {
+                    size[depth] = token
+                }
+                previous = token
+            }
+        }
+    '
+}
+
+format_size() {
+    LC_ALL=C awk -v bytes="$1" 'BEGIN {
+        if (bytes >= 1073741824) printf "%.1f GiB", bytes / 1073741824
+        else if (bytes >= 1048576) printf "%.1f MiB", bytes / 1048576
+        else if (bytes >= 1024) printf "%.1f KiB", bytes / 1024
+        else printf "%d B", bytes
+    }'
+}
+
 download() {
     if [ "$interactive" -eq 0 ]; then
         "$@"
@@ -54,7 +93,7 @@ download() {
     while kill -0 "$download_pid" 2>/dev/null; do
         for frame in '|' '/' '-' '\'; do
             kill -0 "$download_pid" 2>/dev/null || break
-            printf '\r\033[K  %s%s%s Downloading %s' "$accent" "$frame" "$reset" "$RELEASE_TAG" >&2
+            printf '\r\033[K  %s%s%s Downloading %s' "$accent" "$frame" "$reset" "$RELEASE_TAG${DOWNLOAD_SIZE:+  |  $DOWNLOAD_SIZE}" >&2
             sleep 0.12 2>/dev/null || sleep 1
         done
     done
@@ -65,7 +104,7 @@ download() {
     return "$result"
 }
 
-printf '\n  %sFEDERaiDE-Lite%s   %sRock Lab Private Limited%s\n\n' "$accent" "$reset" "$brand" "$reset" >&2
+printf '\n  %sFEDERaiDE-Lite%s\n  %sRock Lab Private Limited%s\n\n' "$accent" "$reset" "$brand" "$reset" >&2
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m | tr '[:upper:]' '[:lower:]')"
@@ -123,6 +162,11 @@ case "$RELEASE_JSON" in
     *) die "No fedlite $RELEASE_TAG download for $TARGET_ASSET." ;;
 esac
 DOWNLOAD_URL="$RELEASE_URL/$TARGET_ASSET"
+DOWNLOAD_SIZE=
+ASSET_BYTES=$(printf '%s\n' "$RELEASE_JSON" | asset_bytes "$DOWNLOAD_URL")
+if [ -n "$ASSET_BYTES" ]; then
+    DOWNLOAD_SIZE=$(format_size "$ASSET_BYTES")
+fi
 
 # 2. Pick the best directory already present in $PATH
 INSTALL_DIR=""
@@ -161,8 +205,11 @@ fi
 DEST="$INSTALL_DIR/$BINARY_NAME"
 TMP_DEST=$(mktemp "$DEST.tmp.XXXXXX") || die "Could not create a temporary file in $INSTALL_DIR."
 
-status "$accent" "Download" "$RELEASE_TAG  |  $TARGET_ASSET"
+status "$accent" "Download" "$RELEASE_TAG  |  $TARGET_ASSET${DOWNLOAD_SIZE:+  |  $DOWNLOAD_SIZE}"
 download wget -q "$DOWNLOAD_URL" -O "$TMP_DEST" || die "Could not download fedlite $RELEASE_TAG."
+if [ -z "$DOWNLOAD_SIZE" ]; then
+    status "$accent" "Size" "$(format_size "$(wc -c < "$TMP_DEST")")"
+fi
 chmod +x "$TMP_DEST" && mv -f "$TMP_DEST" "$DEST" || die "Could not install fedlite at $DEST."
 TMP_DEST=
 

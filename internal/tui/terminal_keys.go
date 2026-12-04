@@ -11,6 +11,7 @@ import (
 )
 
 type noMemoryShortcutMsg struct{}
+type openIDEShortcutMsg struct{}
 
 // Bubble Tea v1 exposes unhandled CSI input through its formatted message.
 // Decode modified keys here, before the overlay or text input handles them.
@@ -90,6 +91,11 @@ func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
 	}
 	if bits == shift|ctrl && (code == 'k' || code == 'K') {
 		return noMemoryShortcutMsg{}
+	}
+	// A legacy Ctrl+I is indistinguishable from Tab. Only extended input
+	// identifies the chord unambiguously.
+	if bits == ctrl && (code == 'i' || code == 'I') {
+		return openIDEShortcutMsg{}
 	}
 
 	km := tea.KeyMsg{Alt: bits&alt != 0}

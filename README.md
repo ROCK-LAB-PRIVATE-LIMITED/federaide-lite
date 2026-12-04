@@ -52,8 +52,9 @@ Type `/help` anytime inside the terminal to explore all commands, shortcuts, and
 
 ### Edit and run a file
 
-Use `/ide` to browse the workspace, `/ide path/to/directory` to start in a
-directory, or `/ide path/to/file.py` to open or create a UTF-8 text file.
+Press **Ctrl+I** or use `/ide` to browse the workspace. Use `/ide path/to/directory`
+to start in a directory or `/ide path/to/file.py` to open or create a UTF-8 text
+file. In terminals that send **Ctrl+I** as **Tab**, use `/ide`.
 To open the IDE directly from your shell, run `fedlite --ide [path]` or
 pass an existing file as `fedlite path/to/file.py`.
 
@@ -80,6 +81,7 @@ The editor shows line numbers and syntax highlighting, with one file open at a t
   Click to place the caret, drag to select, or **Shift+click** to extend the
   selection. Typing or pasting replaces the selection.
 - **Ctrl+Z** undoes an edit. **Ctrl+Y** redoes it.
+- **Ctrl+L** jumps to a line number. Enter confirms the jump and Esc cancels.
 - **Ctrl+F** opens Find and Replace. **Tab** switches fields, and **Enter**
   adds a line to the active field. **Ctrl+F** or **Ctrl+N** finds the next
   match, **Ctrl+P** finds the previous one, and **Ctrl+R** replaces the match.
