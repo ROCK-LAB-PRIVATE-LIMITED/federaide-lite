@@ -457,8 +457,8 @@ func buildStyles(p ThemePalette) Styles {
 		ToolErrTag:   lipgloss.NewStyle().Background(lipgloss.Color(p.Destructive)).Foreground(lipgloss.Color(ContrastInk(p.Destructive, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 		ToolWarnTag:  lipgloss.NewStyle().Background(lipgloss.Color(p.Attention)).Foreground(lipgloss.Color(ContrastInk(p.Attention, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 
-		ComposerBox:    filledStyle(p.BgLeastVisible).Border(lipgloss.DoubleBorder()).Padding(1),
-		ComposerPrompt: lipgloss.NewStyle().Background(lipgloss.Color(p.BgLeastVisible)).Bold(true),
+		ComposerBox:    lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).Padding(1),
+		ComposerPrompt: lipgloss.NewStyle().Bold(true),
 		Panel:          filledStyle(p.BgBase).Foreground(lipgloss.Color(p.FgBase)),
 		PopupBox:       filledStyle(p.BgLeastVisible).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Padding(0, 1),
 		PopupNormal:    filledStyle(p.BgLeastVisible).Foreground(lipgloss.Color(p.FgBase)).Padding(0, 1),

@@ -13,7 +13,7 @@ import (
 	"github.com/rock-lab/fedlite/internal/tui"
 )
 
-func TestComposerUsesAgentAccentAndThemeFill(t *testing.T) {
+func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 	profile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
@@ -41,11 +41,11 @@ func TestComposerUsesAgentAccentAndThemeFill(t *testing.T) {
 			if i+5 >= len(lines) {
 				t.Fatal("composer or buffer lines were clipped")
 			}
-			text := lipgloss.NewStyle().Foreground(lipgloss.Color(palette.FgBase)).
-				Background(lipgloss.Color(palette.BgLeastVisible))
+			text := lipgloss.NewStyle().Foreground(lipgloss.Color(palette.FgBase))
 			firstRow, secondRow := ansi.Strip(lines[i+2]), ansi.Strip(lines[i+3])
 			if !strings.Contains(line, agentFG) ||
-				!strings.Contains(firstRow, "::> Draft") || !strings.Contains(secondRow, "::: Continuation") ||
+				!strings.Contains(lines[i+2], agentFG+"m >> ") ||
+				!strings.Contains(firstRow, " >> Draft") || !strings.Contains(secondRow, "::: Continuation") ||
 				!strings.Contains(lines[i+3], text.Render("Continuation")) {
 				t.Fatalf("composer style or prompts did not match:\n%q", lines[i:i+6])
 			}
@@ -53,7 +53,9 @@ func TestComposerUsesAgentAccentAndThemeFill(t *testing.T) {
 				strings.Trim(ansi.Strip(lines[i+4]), "║ ") != "" || !strings.HasPrefix(ansi.Strip(lines[i+5]), "╚") {
 				t.Fatal("expected one blank row above and below the text inside the composer")
 			}
-			checkPanelBackground(t, strings.Join(lines[i:i+6], "\n"), "╔║╚")
+			if strings.Contains(strings.Join(lines[i:i+6], "\n"), "48;2;") {
+				t.Fatal("the composer overrides the terminal background")
+			}
 			return
 		}
 		t.Fatal("no double-line composer border")

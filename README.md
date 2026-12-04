@@ -26,7 +26,7 @@ wget -qO- https://raw.githubusercontent.com/ROCK-LAB-PRIVATE-LIMITED/federaide-l
 
 Open PowerShell and run:
 ```powershell
-irm https://raw.githubusercontent.com/ROCK-LAB-PRIVATE-LIMITED/federaide-lite/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/ROCK-LAB-PRIVATE-LIMITED/federaide-lite/main/install.sh | iex
 ```
 
 ---

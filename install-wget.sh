@@ -4,6 +4,69 @@ set -e
 REPO="ROCK-LAB-PRIVATE-LIMITED/federaide-lite"
 BINARY_NAME="fedlite"
 
+interactive=0
+accent= brand= green= red= reset=
+if [ -t 2 ] && [ "${TERM:-dumb}" != dumb ]; then
+    interactive=1
+    if [ -z "${NO_COLOR:-}" ]; then
+        accent=$(printf '\033[1;36m')
+        brand=$(printf '\033[1;35m')
+        green=$(printf '\033[1;32m')
+        red=$(printf '\033[1;31m')
+        reset=$(printf '\033[0m')
+    fi
+fi
+
+status() {
+    printf '  %s%-9s%s %s\n' "$1" "$2" "$reset" "$3" >&2
+}
+
+die() {
+    status "$red" "Error" "$1"
+    exit 1
+}
+
+download_pid=
+TMP_DEST=
+cleanup() {
+    if [ -n "$download_pid" ]; then
+        kill "$download_pid" 2>/dev/null || :
+        wait "$download_pid" 2>/dev/null || :
+        printf '\r\033[K' >&2
+    fi
+    if [ -n "$TMP_DEST" ]; then
+        rm -f "$TMP_DEST"
+    fi
+}
+trap cleanup 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+download() {
+    if [ "$interactive" -eq 0 ]; then
+        "$@"
+        return
+    fi
+
+    "$@" &
+    download_pid=$!
+    while kill -0 "$download_pid" 2>/dev/null; do
+        for frame in '|' '/' '-' '\'; do
+            kill -0 "$download_pid" 2>/dev/null || break
+            printf '\r\033[K  %s%s%s Downloading %s' "$accent" "$frame" "$reset" "$RELEASE_TAG" >&2
+            sleep 0.12 2>/dev/null || sleep 1
+        done
+    done
+    result=0
+    wait "$download_pid" || result=$?
+    download_pid=
+    printf '\r\033[K' >&2
+    return "$result"
+}
+
+printf '\n  %sFEDERaiDE-Lite%s   %sRock Lab Private Limited%s\n\n' "$accent" "$reset" "$brand" "$reset" >&2
+
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m | tr '[:upper:]' '[:lower:]')"
 TARGET_ASSET=""
@@ -15,7 +78,7 @@ if [ -d "/data/data/com.termux" ] || [ -n "$TERMUX_VERSION" ]; then
     case "$ANDROID_ARCH" in
         aarch64|arm64) TARGET_ASSET="fedlite-android-arm64" ;;
         arm|armhf|armv7l|armv8l) TARGET_ASSET="fedlite-android-arm" ;;
-        *) echo "[-] Unsupported Android architecture: $ANDROID_ARCH"; exit 1 ;;
+        *) die "Unsupported Android architecture: $ANDROID_ARCH" ;;
     esac
 elif [ -f "/proc/ish/version" ] || grep -qi "ish" /proc/version 2>/dev/null; then
     TARGET_ASSET="fedlite-iphone"
@@ -26,30 +89,30 @@ else
                 x86_64|amd64) TARGET_ASSET="fedlite" ;;
                 i386|i686) TARGET_ASSET="fedlite-iphone" ;;
                 aarch64|arm64) TARGET_ASSET="fedlite-android-arm64" ;;
-                *) echo "[-] Unsupported Linux architecture: $ARCH"; exit 1 ;;
+                *) die "Unsupported Linux architecture: $ARCH" ;;
             esac
             ;;
         darwin)
             case "$ARCH" in
                 x86_64|amd64) TARGET_ASSET="fedlite-darwin-amd64" ;;
                 aarch64|arm64) TARGET_ASSET="fedlite-darwin-arm64" ;;
-                *) echo "[-] Unsupported macOS architecture: $ARCH"; exit 1 ;;
+                *) die "Unsupported macOS architecture: $ARCH" ;;
             esac
             ;;
         *)
-            echo "[-] Unsupported OS: $OS"; exit 1
+            die "Unsupported OS: $OS"
             ;;
     esac
 fi
 
 RELEASE_API="https://api.github.com/repos/$REPO/releases/latest"
+status "$accent" "Release" "Checking GitHub for the latest version"
 if ! RELEASE_JSON=$(wget -qO- "$RELEASE_API"); then
-    echo "[-] Could not look up the latest fedlite release." >&2
-    exit 1
+    die "Could not look up the latest fedlite release."
 fi
 RELEASE_TAG=$(printf '%s\n' "$RELEASE_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 case "$RELEASE_TAG" in
-    ''|*[!a-zA-Z0-9._+-]*) echo "[-] Invalid fedlite release tag." >&2; exit 1 ;;
+    ''|*[!a-zA-Z0-9._+-]*) die "Invalid fedlite release tag." ;;
 esac
 RELEASE_URL="https://github.com/$REPO/releases/download/$RELEASE_TAG"
 VERSIONED_ASSET="$TARGET_ASSET-$RELEASE_TAG"
@@ -57,7 +120,7 @@ VERSIONED_ASSET="$TARGET_ASSET-$RELEASE_TAG"
 case "$RELEASE_JSON" in
     *"\"$RELEASE_URL/$VERSIONED_ASSET\""*) TARGET_ASSET="$VERSIONED_ASSET" ;;
     *"\"$RELEASE_URL/$TARGET_ASSET\""*) ;;
-    *) echo "[-] No fedlite $RELEASE_TAG download for $TARGET_ASSET." >&2; exit 1 ;;
+    *) die "No fedlite $RELEASE_TAG download for $TARGET_ASSET." ;;
 esac
 DOWNLOAD_URL="$RELEASE_URL/$TARGET_ASSET"
 
@@ -96,12 +159,12 @@ if [ -z "$INSTALL_DIR" ]; then
 fi
 
 DEST="$INSTALL_DIR/$BINARY_NAME"
-TMP_DEST="$DEST.tmp.$$"
+TMP_DEST=$(mktemp "$DEST.tmp.XXXXXX") || die "Could not create a temporary file in $INSTALL_DIR."
 
-echo "[*] Downloading fedlite $RELEASE_TAG ($TARGET_ASSET) to $DEST..."
-wget -q "$DOWNLOAD_URL" -O "$TMP_DEST"
-chmod +x "$TMP_DEST"
-mv -f "$TMP_DEST" "$DEST"
+status "$accent" "Download" "$RELEASE_TAG  |  $TARGET_ASSET"
+download wget -q "$DOWNLOAD_URL" -O "$TMP_DEST" || die "Could not download fedlite $RELEASE_TAG."
+chmod +x "$TMP_DEST" && mv -f "$TMP_DEST" "$DEST" || die "Could not install fedlite at $DEST."
+TMP_DEST=
 
 # 3. Ensure persistence in current and future sessions
 if [ "$NEEDS_PATH_EXPORT" -eq 1 ]; then
@@ -116,5 +179,8 @@ if [ "$NEEDS_PATH_EXPORT" -eq 1 ]; then
     export PATH="$INSTALL_DIR:$PATH"
 fi
 
-echo "[+] Successfully installed fedlite $RELEASE_TAG to: $DEST"
-echo "[+] You can now launch it by typing: fedlite"
+printf '\n' >&2
+status "$green" "Installed" "fedlite $RELEASE_TAG"
+status "$accent" "Location" "$DEST"
+status "$accent" "Launch" "fedlite"
+printf '\n' >&2

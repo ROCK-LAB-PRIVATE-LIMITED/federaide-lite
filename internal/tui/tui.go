@@ -2232,7 +2232,7 @@ func (m *Model) applyTheme(name string, persist bool) {
 }
 
 func styleComposerInputs(p ThemePalette, input *textarea.Model, password *textinput.Model) {
-	text := lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgBase)).Background(lipgloss.Color(p.BgLeastVisible))
+	text := lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgBase))
 	placeholder := text.Foreground(lipgloss.Color(p.FgMostSubtle))
 	input.FocusedStyle.Base = text
 	input.FocusedStyle.Text = text
@@ -3867,7 +3867,7 @@ func (m *Model) renderBottomArea() string {
 	}
 
 	gutterStyle := m.sty.ComposerPrompt.Bold(false).Foreground(lipgloss.Color(m.sty.Palette.FgMostSubtle))
-	promptFirst := gutterStyle.Render("::") + m.sty.ComposerPrompt.Foreground(lipgloss.Color(agColor)).Render("> ")
+	promptFirst := m.sty.ComposerPrompt.Foreground(lipgloss.Color(agColor)).Render(" >> ")
 	if m.mode != modeChat {
 		promptFirst = m.sty.ComposerPrompt.Foreground(lipgloss.Color(m.sty.Palette.Warning)).Render("  ? ")
 	}
