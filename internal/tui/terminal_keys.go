@@ -15,7 +15,7 @@ type openIDEShortcutMsg struct{}
 
 // Bubble Tea v1 exposes unhandled CSI input through its formatted message.
 // Decode modified keys here, before the overlay or text input handles them.
-func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
+func normalizeTerminalKey(msg tea.Msg, extendedNavigation bool) tea.Msg {
 	if _, ok := msg.(tea.KeyMsg); ok {
 		return msg
 	}
@@ -44,7 +44,7 @@ func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
 	params := strings.Split(raw[:len(raw)-1], ";")
 	var keyField string
 	modifierField := "1"
-	desktopKeys := !iphoneMode.Load() || ideKeys
+	desktopKeys := !iphoneMode.Load() || extendedNavigation
 	switch {
 	case desktopKeys && final >= 'A' && final <= 'D' && len(params) <= 2 && (params[0] == "1" || params[0] == ""):
 		// Extended cursor arrows can use A/B/C/D instead of CSI u.
@@ -52,7 +52,7 @@ func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
 		if len(params) == 2 {
 			modifierField = params[1]
 		}
-	case ideKeys && (final == 'H' || final == 'F') && len(params) <= 2 && (params[0] == "1" || params[0] == ""):
+	case extendedNavigation && (final == 'H' || final == 'F') && len(params) <= 2 && (params[0] == "1" || params[0] == ""):
 		keyField = "57356"
 		if final == 'F' {
 			keyField = "57357"
@@ -129,7 +129,7 @@ func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
 		case 0:
 			km.Type = [...]tea.KeyType{tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown}[code-57350]
 		case shift:
-			if !ideKeys {
+			if !extendedNavigation {
 				return msg
 			}
 			km.Type = [...]tea.KeyType{tea.KeyShiftLeft, tea.KeyShiftRight, tea.KeyShiftUp, tea.KeyShiftDown}[code-57350]
@@ -137,7 +137,7 @@ func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
 			return msg
 		}
 	case 57356, 57357:
-		if !ideKeys {
+		if !extendedNavigation {
 			return msg
 		}
 		var keys [2]tea.KeyType

@@ -44,14 +44,15 @@ const (
 )
 
 type onboardingState struct {
-	step       onboardingStep
-	provider   int
-	origName   string
-	draft      config.AgentConfig
-	inputs     map[onboardingStep]string
-	apiKey     string
-	authorized bool
-	auth       *onboardingAuth
+	step        onboardingStep
+	provider    int
+	origName    string
+	draft       config.AgentConfig
+	inputs      map[onboardingStep]string
+	apiKey      string
+	authorized  bool
+	auth        *onboardingAuth
+	colorPicker *onboardingColorPicker
 }
 
 type onboardingAuth struct {
@@ -136,6 +137,13 @@ func (m *Model) showOnboardingStep(step onboardingStep) {
 	o.step = step
 	m.resetActiveInput()
 	m.refreshPromptAndSuggestions()
+	if step == onbStepColor {
+		if o.colorPicker == nil {
+			o.colorPicker = newOnboardingColorPicker(o.draft.Color)
+		}
+		m.syncLayout()
+		return
+	}
 	value, edited := o.inputs[step]
 	if !edited {
 		switch step {
@@ -156,8 +164,6 @@ func (m *Model) showOnboardingStep(step onboardingStep) {
 			value = o.draft.Name
 		case onbStepBackstory:
 			value = o.draft.Backstory
-		case onbStepColor:
-			value = o.draft.Color
 		}
 	}
 	m.setActiveInputValue(value)
@@ -190,6 +196,9 @@ func (m *Model) cancelGuidedOnboarding() tea.Cmd {
 
 func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	o := m.onb
+	if o.step == onbStepColor {
+		return m, m.handleOnboardingColorKey(msg), true
+	}
 	value := m.activeInputValue()
 	switch msg.String() {
 	case "esc":
@@ -205,12 +214,7 @@ func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.showOnboardingStep(prev)
 		}
 		return m, nil, true
-	case "right":
-		if o.step == onbStepColor {
-			return m, nil, true
-		}
-		fallthrough
-	case "enter":
+	case "right", "enter":
 		return m, m.advanceOnboarding(value), true
 	case "up", "down":
 		if o.step == onbStepProvider {
@@ -322,7 +326,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 			o.draft.Backstory = config.DefaultAgentConfig(o.draft.Name).Backstory
 		}
 	case onbStepColor:
-		o.draft.Color = normalizeAgentColor(value, o.draft.Color)
+		o.draft.Color = o.colorPicker.value
 		return m.finishGuidedOnboarding()
 	}
 	if o.step != onbStepAPIKey {
@@ -420,7 +424,7 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 		hint = "Shift+Enter adds a new line."
 	case onbStepColor:
 		title = "Agent Color"
-		hint = "Use a hex code, ANSI color number, or a name such as cyan."
+		options = renderOnboardingColor(sty, o.colorPicker, o.draft.Name, innerW)
 	}
 
 	body := []string{header, sty.DialogTitle.Render(title)}
@@ -432,13 +436,24 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 	if o.step == onbStepProvider {
 		footer = "→ Next  Esc Cancel"
 	} else if o.step == onbStepColor {
-		footer = "← Back  Enter Save  Esc Cancel"
+		if o.colorPicker.channel < 0 {
+			footer = "↑/↓ Swatches  Tab RGB\n← Back  Enter Save  Esc Cancel"
+		} else {
+			footer = "↑/↓ Channel  ←/→ Adjust  +/- Fine  Tab Swatches\nBackspace Back  Enter Save  Esc Cancel"
+			if innerW < 44 {
+				footer = "↑/↓ RGB  ←/→ Adjust  Tab Colors\n⌫ Back  Enter Save  Esc Cancel"
+			}
+		}
 	}
-	if o.step != onbStepProvider && (!o.usesOAuth() || o.step != onbStepAPIKey) {
+	if o.step != onbStepProvider && o.step != onbStepColor && (!o.usesOAuth() || o.step != onbStepAPIKey) {
 		footer += "\nCtrl+B/F moves the cursor"
 	}
 	body = append(body, sty.DialogHint.Width(innerW).Render(footer))
-	return sty.DialogBox.Width(w).Render(strings.Join(body, "\n"))
+	card := sty.DialogBox.Width(w)
+	if o.step == onbStepColor && height < 16 {
+		card = card.Padding(0, 1)
+	}
+	return card.Render(strings.Join(body, "\n"))
 }
 
 func (m *Model) finishGuidedOnboarding() tea.Cmd {

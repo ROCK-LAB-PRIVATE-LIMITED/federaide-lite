@@ -49,17 +49,30 @@ func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 	press(tea.KeyCtrlJ)
 	typeText("Keep it concise.")
 	press(tea.KeyRight)
-	check("SETUP 6/6", "#00FFFF")
-	replaceInput("#224488")
+	checkColor := func(marker string) {
+		t.Helper()
+		frame := ansi.Strip(m.View())
+		if !strings.Contains(frame, "Agent Color") || !strings.Contains(frame, marker) {
+			t.Fatalf("expected color picker with %q:\n%s", marker, frame)
+		}
+	}
+	checkColor("#00FFFF  Cyan")
+	press(tea.KeyDown)
+	checkColor("#FF00FF  Magenta")
+	press(tea.KeyTab)
+	checkColor("› R")
 	press(tea.KeyLeft)
+	m.Update(csiKey("57350;2u")) // Fine adjustment with Kitty Shift+Left.
+	checkColor("#F600FF")
+	press(tea.KeyBackspace)
 	check("SETUP 5/6", "Keep it concise.")
 	press(tea.KeyRight)
-	check("SETUP 6/6", "#224488")
+	checkColor("#F600FF")
 	press(tea.KeyEnter)
 
 	got, ok := orch.Agents.GetAgent("Luna")
 	if !ok || orch.ActiveAgent().Name != "Luna" || got.Model != "gemini-custom" ||
-		got.BaseURL != "https://generativelanguage.googleapis.com/v1beta" || got.Color != "#224488" ||
+		got.BaseURL != "https://generativelanguage.googleapis.com/v1beta" || got.Color != "#F600FF" ||
 		got.Backstory != "Help users debug issues.\nKeep it concise." {
 		t.Fatalf("unexpected saved agent: %+v", got)
 	}
@@ -138,6 +151,38 @@ func TestGuidedOnboardingDoesNotReuseKeysAcrossCustomEndpoints(t *testing.T) {
 	press(tea.KeyEsc)
 	if key := orch.Keystore.GetAgentAPIKey(agent.Name, false); key != "existing-secret" {
 		t.Fatal("canceling onboarding modified the saved credential")
+	}
+}
+
+func TestGuidedOnboardingColorPickerPreservesExistingANSIColor(t *testing.T) {
+	_, orch, hooks := newChatTestModel(t)
+	agent := orch.ActiveAgent()
+	agent.Color = "33"
+	if err := orch.Agents.SaveAgent(agent); err != nil {
+		t.Fatal(err)
+	}
+	orch.SelectAgent(agent.Name)
+	tui.SetIPhoneMode(true)
+	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	m := tui.NewModel(orch, hooks)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
+	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
+	write := func(text string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
+	press(tea.KeyRight)
+	press(tea.KeyRight)
+	write("skip")
+	press(tea.KeyRight)
+	press(tea.KeyRight)
+	press(tea.KeyRight)
+	press(tea.KeyTab)
+	preview := ansi.Strip(m.View())
+	if !strings.Contains(preview, "Agent Color") || !strings.Contains(preview, "› R") {
+		t.Fatalf("RGB picker was not visible on a compact terminal:\n%s", preview)
+	}
+	press(tea.KeyEnter)
+	saved, ok := orch.Agents.GetAgent(agent.Name)
+	if !ok || saved.Color != "33" {
+		t.Fatalf("untouched ANSI color changed to %q", saved.Color)
 	}
 }
 

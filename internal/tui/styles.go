@@ -21,7 +21,6 @@ package tui
 import (
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -392,25 +391,8 @@ var builtinPalettes = map[string]ThemePalette{
 	},
 }
 
-func BuiltinThemeNames() []string {
-	names := make([]string, 0, len(builtinPalettes))
-	for k := range builtinPalettes {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	return names
-}
-
 func LoadTheme(name string) Styles {
-	key := strings.ToLower(strings.TrimSpace(name))
-	if key == "" {
-		key = "tokyo-night"
-	}
-	p, ok := builtinPalettes[key]
-	if !ok {
-		p = builtinPalettes["charmtone-panther"]
-	}
-	return buildStyles(p)
+	return buildStyles(themePalette(name, nil))
 }
 
 func buildStyles(p ThemePalette) Styles {

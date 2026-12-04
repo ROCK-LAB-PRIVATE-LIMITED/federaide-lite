@@ -537,8 +537,12 @@ type Model struct {
 
 	overlay       overlayKind
 	overlayCursor int
-	origTheme     string
+	origTheme     ThemePalette
 	themeList     []string
+	themeNames    []string
+	themeFilter   string
+	customThemes  map[string]ThemePalette
+	themeRefresh  uint64
 	agentList     []config.AgentConfig
 	sessionList   []SessionEntry
 	ilAgentIdx    int
@@ -571,7 +575,8 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	SetChatWidthPercent(initGS.ChatWidthPercent)
 	SetChatAlignment(initGS.ChatAlignment)
 	ts := orch.Paths.LoadTeamSettings()
-	sty := LoadTheme(ts.Theme)
+	customThemes, _ := readCustomThemes()
+	sty := buildStyles(themePalette(ts.Theme, customThemes))
 
 	ta := textarea.New()
 	ta.ShowLineNumbers = false
@@ -592,22 +597,24 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	styleComposerInputs(sty.Palette, &ta, &pi)
 
 	m := Model{
-		orch:        orch,
-		hooks:       hooks,
-		sty:         sty,
-		mouseOn:     false,
-		input:       ta,
-		passInput:   pi,
-		inputBorder: initGS.InputBorder,
-		inputWidth:  80,
-		mode:        modeChat,
-		width:       100,
-		height:      30,
-		histIdx:     -1,
-		activeAI:    map[string]*AIMsgItem{},
-		activeTools: map[string][]*ToolCallItem{},
-		agentTurns:  map[string]*agentTurnState{},
-		gitBranch:   readGitBranch(orch.Paths.WorkspaceDir()),
+		orch:         orch,
+		hooks:        hooks,
+		sty:          sty,
+		customThemes: customThemes,
+		themeNames:   themeNames(customThemes),
+		mouseOn:      false,
+		input:        ta,
+		passInput:    pi,
+		inputBorder:  initGS.InputBorder,
+		inputWidth:   80,
+		mode:         modeChat,
+		width:        100,
+		height:       30,
+		histIdx:      -1,
+		activeAI:     map[string]*AIMsgItem{},
+		activeTools:  map[string][]*ToolCallItem{},
+		agentTurns:   map[string]*agentTurnState{},
+		gitBranch:    readGitBranch(orch.Paths.WorkspaceDir()),
 	}
 
 	m.statusAnim = NewAnim(AnimSettings{
@@ -1036,7 +1043,8 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE)
+	colorPicker := m.mode == modeOnboarding && m.onb != nil && m.onb.step == onbStepColor
+	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE || colorPicker)
 	if msg == nil {
 		return m, nil
 	}
@@ -1184,6 +1192,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.ide.message = ""
 		}
 		return m, nil
+
+	case themeRefreshMsg:
+		return m, m.finishThemeRefresh(msg)
 
 	case noMemoryShortcutMsg:
 		if m.mode == modeChat && m.overlay == overlayNone {
@@ -2170,7 +2181,7 @@ func (m *Model) completionContext() CompletionContext {
 		Agents:       m.orch.Agents.AllAgents(),
 		ActiveAgent:  m.orch.ActiveAgent(),
 		WorkspaceDir: m.orch.Paths.WorkspaceDir(),
-		Themes:       BuiltinThemeNames(),
+		Themes:       m.themeNames,
 		MCPTools:     mcpTools,
 		Global:       gs,
 		GetSessions: func() []SessionEntry {
@@ -2267,39 +2278,53 @@ func (m *Model) acceptCompletion(exact bool) {
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.overlay {
 	case overlayTheme:
-		switch msg.String() {
-		case "esc", "ctrl+c":
-			m.applyTheme(m.origTheme, false)
+		switch msg.Type {
+		case tea.KeyEsc, tea.KeyCtrlC:
+			m.applyThemePalette(m.origTheme)
 			m.overlay = overlayNone
 			m.syncLayout()
-			return m, m.showToast(toastInfo, "Reverted theme preview")
-		case "up", "k":
+			return m, nil
+		case tea.KeyUp:
+			if m.overlayCursor == 0 {
+				m.previewTheme(len(m.themeList) - 1)
+			} else {
+				m.previewTheme(m.overlayCursor - 1)
+			}
+		case tea.KeyDown:
 			if len(m.themeList) > 0 {
-				if m.overlayCursor > 0 {
-					m.overlayCursor--
-				} else {
-					m.overlayCursor = len(m.themeList) - 1
+				m.previewTheme((m.overlayCursor + 1) % len(m.themeList))
+			}
+		case tea.KeyPgUp:
+			m.previewTheme(m.overlayCursor - max(1, m.height-10))
+		case tea.KeyPgDown:
+			m.previewTheme(m.overlayCursor + max(1, m.height-10))
+		case tea.KeyHome:
+			m.previewTheme(0)
+		case tea.KeyEnd:
+			m.previewTheme(len(m.themeList) - 1)
+		case tea.KeyBackspace:
+			if m.themeFilter != "" {
+				_, n := utf8.DecodeLastRuneInString(m.themeFilter)
+				m.editThemeFilter(m.themeFilter[:len(m.themeFilter)-n])
+			}
+		case tea.KeyCtrlU:
+			m.editThemeFilter("")
+		case tea.KeyRunes, tea.KeySpace:
+			if !msg.Alt {
+				text := string(msg.Runes)
+				if msg.Type == tea.KeySpace && text == "" {
+					text = " "
 				}
-				m.applyTheme(m.themeList[m.overlayCursor], false)
+				m.appendThemeFilter(text)
 			}
-			return m, nil
-		case "down", "j":
+		case tea.KeyEnter:
 			if len(m.themeList) > 0 {
-				m.overlayCursor = (m.overlayCursor + 1) % len(m.themeList)
-				m.applyTheme(m.themeList[m.overlayCursor], false)
-			}
-			return m, nil
-		case "enter":
-			if m.overlayCursor >= 0 && m.overlayCursor < len(m.themeList) {
 				chosen := m.themeList[m.overlayCursor]
-				m.applyTheme(chosen, true)
 				m.overlay = overlayNone
-				m.syncLayout()
-				return m, m.showToast(toastSuccess, "Theme: "+chosen)
+				return m, m.saveTheme(chosen)
 			}
-			m.overlay = overlayNone
-			return m, nil
 		}
+		return m, nil
 
 	case overlayAgents:
 		switch msg.String() {
@@ -2393,8 +2418,12 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) applyTheme(name string, persist bool) {
-	m.sty = LoadTheme(name)
+func (m *Model) applyTheme(name string) {
+	m.applyThemePalette(themePalette(name, m.customThemes))
+}
+
+func (m *Model) applyThemePalette(palette ThemePalette) {
+	m.sty = buildStyles(palette)
 	styleComposerInputs(m.sty.Palette, &m.input, &m.passInput)
 	if m.input.Focused() {
 		m.pendingFocusCmd = tea.Batch(m.pendingFocusCmd, m.input.Focus())
@@ -2404,11 +2433,6 @@ func (m *Model) applyTheme(name string, persist bool) {
 	}
 	for _, it := range m.items {
 		it.Restyle(m.sty)
-	}
-	if persist {
-		ts := m.orch.Paths.LoadTeamSettings()
-		ts.Theme = m.sty.ThemeName
-		_ = m.orch.Paths.SaveTeamSettings(ts)
 	}
 }
 
@@ -2464,7 +2488,7 @@ func (m *Model) startFreshChat(noMemory bool) tea.Cmd {
 }
 
 func (m *Model) resetChatAfterTeamSwitch() {
-	m.applyTheme(m.orch.Paths.LoadTeamSettings().Theme, false)
+	m.applyTheme(m.orch.Paths.LoadTeamSettings().Theme)
 	m.history = nil
 	m.resetChatView()
 }
@@ -2955,22 +2979,20 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return nil, true
 
 	case "/theme":
-		if len(args) > 0 {
-			name := strings.ToLower(args[0])
-			m.applyTheme(name, true)
-			return m.showToast(toastSuccess, "Theme: "+m.sty.ThemeName), false
+		if len(args) == 0 {
+			return m.openThemePicker(), false
 		}
-		m.themeList = BuiltinThemeNames()
-		m.origTheme = m.sty.ThemeName
-		m.overlayCursor = 0
-		for i, t := range m.themeList {
-			if t == m.sty.ThemeName {
-				m.overlayCursor = i
-				break
+		name := strings.ToLower(args[0])
+		if !validThemeName(name) || len(args) != 1 {
+			return m.showToast(toastError, "Usage: /theme [name]"), false
+		}
+		if _, custom := m.customThemes[name]; !custom {
+			if _, ok := lookupTheme(name, nil); ok {
+				m.themeRefresh++
+				return m.saveTheme(name), false
 			}
 		}
-		m.overlay = overlayTheme
-		return nil, false
+		return m.refreshThemes(name), false
 
 	case "/agents":
 		m.agentList = m.orch.Agents.AllAgents()
@@ -3358,7 +3380,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/help":
 		help := `Commands:
-  /theme [name]          Interactive theme picker (8 themes with live preview)
+  /theme [name]          Search themes with live preview
   /agents                Interactive agent switcher & editor
   /sessions              Browse & restore saved chat sessions
   /onboarding [name]     Guided provider, sign-in, and agent setup
@@ -4039,6 +4061,9 @@ func (m *Model) renderBottomArea() string {
 	case modeOnboarding:
 		if m.onb != nil {
 			parts = append(parts, renderOnboardingCard(m.sty, m.onb, m.activeInputValue(), w, m.height))
+			if m.onb.step == onbStepColor {
+				return strings.Join(parts, "\n")
+			}
 		}
 	}
 
@@ -4128,21 +4153,17 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 	case overlayIDE:
 		return m.renderIDE(w, h)
 	case overlayTheme:
-		var rows []string
-		for _, t := range m.themeList {
-			mark := " "
-			if t == m.sty.ThemeName {
-				mark = "✓"
-			}
-			rows = append(rows, fmt.Sprintf("%s  %s", mark, t))
+		filter := m.themeFilter
+		if filter == "" {
+			filter = "type to search"
 		}
 		modal := renderOverlayModal(
 			m.sty,
 			"Themes",
-			"Live preview enabled — press Enter to save or Esc to revert",
-			rows,
+			fmt.Sprintf("Filter · %s  (%d of %d)", filter, len(m.themeList), len(m.themeNames)),
+			m.themeList,
 			m.overlayCursor,
-			"↑/↓ preview  •  enter apply  •  esc cancel",
+			"↑/↓ preview  ·  PgUp/PgDn page  ·  Enter apply  ·  Esc cancel",
 			w, h,
 		)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
@@ -4835,21 +4856,10 @@ func normalizeAgentColor(val, fallback string) string {
 		}
 		return "#00FFFF"
 	}
-	named := map[string]string{
-		"cyan":    "#00FFFF",
-		"magenta": "#FF00FF",
-		"pink":    "#FF69B4",
-		"purple":  "#BD93F9",
-		"blue":    "#87CEFA",
-		"green":   "#50FA7B",
-		"yellow":  "#F1FA8C",
-		"gold":    "#FFD700",
-		"orange":  "#FFB86C",
-		"red":     "#FF5555",
-		"white":   "#F8F8F2",
-	}
-	if hx, ok := named[strings.ToLower(s)]; ok {
-		return hx
+	for _, preset := range agentColorPresets {
+		if strings.EqualFold(s, preset.Name) {
+			return preset.Hex
+		}
 	}
 	return s
 }

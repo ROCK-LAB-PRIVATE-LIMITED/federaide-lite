@@ -193,20 +193,11 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 		}
 	}
 
-	colorOpts := []huh.Option[string]{
-		huh.NewOption("Cyan (#00FFFF)", "#00FFFF"),
-		huh.NewOption("Magenta (#FF00FF)", "#FF00FF"),
-		huh.NewOption("Pink (#FF69B4)", "#FF69B4"),
-		huh.NewOption("Purple (#BD93F9)", "#BD93F9"),
-		huh.NewOption("Blue (#87CEFA)", "#87CEFA"),
-		huh.NewOption("Green (#50FA7B)", "#50FA7B"),
-		huh.NewOption("Yellow (#F1FA8C)", "#F1FA8C"),
-		huh.NewOption("Gold (#FFD700)", "#FFD700"),
-		huh.NewOption("Orange (#FFB86C)", "#FFB86C"),
-		huh.NewOption("Red (#FF5555)", "#FF5555"),
-		huh.NewOption("White (#F8F8F2)", "#F8F8F2"),
-		huh.NewOption("Custom hex / ANSI...", "custom"),
+	colorOpts := make([]huh.Option[string], 0, len(agentColorPresets)+1)
+	for _, preset := range agentColorPresets {
+		colorOpts = append(colorOpts, huh.NewOption(preset.Name+" ("+preset.Hex+")", preset.Hex))
 	}
+	colorOpts = append(colorOpts, huh.NewOption("Custom hex / ANSI...", "custom"))
 	colorChoice := "custom"
 	curColor := normalizeAgentColor(cfg.Color, "#00FFFF")
 	for _, opt := range colorOpts {
