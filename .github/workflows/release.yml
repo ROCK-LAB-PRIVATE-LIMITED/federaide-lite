@@ -59,9 +59,15 @@ jobs:
       - name: Set up Android NDK
         if: steps.version.outputs.publish == 'true'
         run: |
-          ndk_version=27.3.13750724
-          sdkmanager "ndk;$ndk_version"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          ndk_release=r27d
+          ndk_dir=$(mktemp -d "$RUNNER_TEMP/android-ndk.XXXXXX")
+          archive="$ndk_dir/android-ndk-$ndk_release-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" "https://dl.google.com/android/repository/android-ndk-$ndk_release-linux.zip"
+          echo "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9  $archive" | sha256sum --check
+          unzip -q "$archive" -d "$ndk_dir"
+          rm "$archive"
+          echo "ANDROID_NDK_HOME=$ndk_dir/android-ndk-$ndk_release" >> "$GITHUB_ENV"
 
       - name: Build all targets
         if: steps.version.outputs.publish == 'true'
