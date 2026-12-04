@@ -22,13 +22,61 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 )
+
+func clipboardTextCommand(ctx context.Context) *exec.Cmd {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.CommandContext(ctx, "pbcopy")
+	case "windows":
+		return exec.CommandContext(ctx, "clip")
+	default:
+		for _, binary := range []struct {
+			name string
+			args []string
+		}{
+			{"termux-clipboard-set", nil},
+			{"wl-copy", nil},
+			{"xclip", []string{"-selection", "clipboard"}},
+			{"xsel", []string{"--clipboard", "--input"}},
+		} {
+			if path, err := exec.LookPath(binary.name); err == nil {
+				return exec.CommandContext(ctx, path, binary.args...)
+			}
+		}
+	}
+	return nil
+}
+
+func copyTextToClipboard(ctx context.Context, text string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if cmd := clipboardTextCommand(ctx); cmd != nil {
+		cmd.Stdin = strings.NewReader(text)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if term.IsTerminal(os.Stdout.Fd()) {
+		encoded := base64.StdEncoding.EncodeToString([]byte(text))
+		_, err := fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\a", encoded)
+		return err
+	}
+	return errors.New("no clipboard command or interactive terminal available")
+}
 
 func readClipboardImage() (mimeType string, data []byte, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)

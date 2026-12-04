@@ -44,6 +44,7 @@ const (
 	overlaySettingsForm
 	overlayMCP
 	overlayTools
+	overlayIDE
 )
 
 type SessionEntry struct {

@@ -129,7 +129,7 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 			o.log("SECURITY", alert)
 		})
 	}()
-	go o.meshPollLoop()
+	go o.meshPollLoop(o.stopPollerCh)
 	return o, nil
 }
 
@@ -251,6 +251,16 @@ func (o *Orchestrator) ClearAllContexts(noMemory bool) {
 }
 
 func (o *Orchestrator) SubmitPrompt(prompt string) error {
+	return o.submitPrompt(prompt, nil)
+}
+
+// SubmitFileSelection sends browser-selected files to the active agent.
+// Attachment contents aren't interpreted as agent mentions or & references.
+func (o *Orchestrator) SubmitFileSelection(summary string, files tools.TextSelection) error {
+	return o.submitPrompt(summary, &files)
+}
+
+func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) error {
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
 		return nil
@@ -264,6 +274,9 @@ func (o *Orchestrator) SubmitPrompt(prompt string) error {
 	isInterrupt := len(o.runningAgents) > 0
 	o.turnLock.Unlock()
 
+	if files != nil && isInterrupt {
+		return errors.New("wait for the active turn to finish before forwarding files")
+	}
 	if isInterrupt {
 		o.Abort()
 	}
@@ -388,7 +401,7 @@ func (o *Orchestrator) SubmitPrompt(prompt string) error {
 		}
 	}
 
-	if len(actingAgents) > 0 && strings.Contains(cleanPrompt, "&") {
+	if len(actingAgents) > 0 && (files != nil || strings.Contains(cleanPrompt, "&")) {
 		var toLaunch []config.AgentConfig
 		var skipped []string
 		o.turnLock.Lock()
@@ -403,9 +416,11 @@ func (o *Orchestrator) SubmitPrompt(prompt string) error {
 		o.turnLock.Unlock()
 		go func(rawPrompt string) {
 			defer debuglog.RecoverWorker("orchestrator.expandAndDispatch")
-			expanded := tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), rawPrompt, func(msg string) {
-				o.log("Files", msg)
-			})
+			logFiles := func(msg string) { o.log("Files", msg) }
+			expanded := tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), rawPrompt, logFiles)
+			if files != nil {
+				expanded += files.RenderMedia(ctx, logFiles) + llm.ForwardedFileTextStart + files.Text + "\n<!-- /FEDLITE_PASTE -->"
+			}
 			o.turnLock.Lock()
 			aborted := ctx.Err() != nil || o.Sessions.IsBatchAborted(batchID) || batchID != o.currentBatchID
 			if aborted {
@@ -1083,7 +1098,7 @@ func (o *Orchestrator) alertFn() func(string) {
 	return func(alert string) { o.log("SECURITY", alert) }
 }
 
-func (o *Orchestrator) meshPollLoop() {
+func (o *Orchestrator) meshPollLoop(stop <-chan struct{}) {
 	defer debuglog.RecoverWorker("orchestrator.meshPollLoop")
 	debuglog.Log("thread started: orchestrator.meshPollLoop")
 	defer debuglog.Log("thread stopped: orchestrator.meshPollLoop")
@@ -1094,7 +1109,7 @@ func (o *Orchestrator) meshPollLoop() {
 		}
 		t := time.NewTimer(time.Duration(interval * float64(time.Second)))
 		select {
-		case <-o.stopPollerCh:
+		case <-stop:
 			t.Stop()
 			return
 		case <-t.C:

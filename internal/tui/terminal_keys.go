@@ -14,7 +14,7 @@ type noMemoryShortcutMsg struct{}
 
 // Bubble Tea v1 exposes unhandled CSI input through its formatted message.
 // Decode modified keys here, before the overlay or text input handles them.
-func normalizeTerminalKey(msg tea.Msg) tea.Msg {
+func normalizeTerminalKey(msg tea.Msg, ideKeys bool) tea.Msg {
 	if _, ok := msg.(tea.KeyMsg); ok {
 		return msg
 	}
@@ -43,11 +43,19 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 	params := strings.Split(raw[:len(raw)-1], ";")
 	var keyField string
 	modifierField := "1"
-	desktopKeys := !iphoneMode.Load()
+	desktopKeys := !iphoneMode.Load() || ideKeys
 	switch {
 	case desktopKeys && final >= 'A' && final <= 'D' && len(params) <= 2 && (params[0] == "1" || params[0] == ""):
 		// Extended cursor arrows can use A/B/C/D instead of CSI u.
 		keyField = [...]string{"57352", "57353", "57351", "57350"}[final-'A']
+		if len(params) == 2 {
+			modifierField = params[1]
+		}
+	case ideKeys && (final == 'H' || final == 'F') && len(params) <= 2 && (params[0] == "1" || params[0] == ""):
+		keyField = "57356"
+		if final == 'F' {
+			keyField = "57357"
+		}
 		if len(params) == 2 {
 			modifierField = params[1]
 		}
@@ -111,10 +119,33 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 	case 27, 57344:
 		km.Type = tea.KeyEscape
 	case 57350, 57351, 57352, 57353:
-		if bits&(shift|ctrl) != 0 {
+		switch bits & (shift | ctrl) {
+		case 0:
+			km.Type = [...]tea.KeyType{tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown}[code-57350]
+		case shift:
+			if !ideKeys {
+				return msg
+			}
+			km.Type = [...]tea.KeyType{tea.KeyShiftLeft, tea.KeyShiftRight, tea.KeyShiftUp, tea.KeyShiftDown}[code-57350]
+		default:
 			return msg
 		}
-		km.Type = [...]tea.KeyType{tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown}[code-57350]
+	case 57356, 57357:
+		if !ideKeys {
+			return msg
+		}
+		var keys [2]tea.KeyType
+		switch bits & (shift | ctrl) {
+		case 0:
+			keys = [2]tea.KeyType{tea.KeyHome, tea.KeyEnd}
+		case shift:
+			keys = [2]tea.KeyType{tea.KeyShiftHome, tea.KeyShiftEnd}
+		case ctrl:
+			keys = [2]tea.KeyType{tea.KeyCtrlHome, tea.KeyCtrlEnd}
+		case shift | ctrl:
+			keys = [2]tea.KeyType{tea.KeyCtrlShiftHome, tea.KeyCtrlShiftEnd}
+		}
+		km.Type = keys[code-57356]
 	default:
 		if !unicode.IsPrint(rune(code)) || code >= 57344 && code <= 63743 {
 			return msg

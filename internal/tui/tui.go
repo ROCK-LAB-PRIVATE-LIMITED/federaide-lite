@@ -25,10 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -488,6 +486,7 @@ type Model struct {
 	altScreenExiting        bool
 	pendingClearBeforeFlush bool
 	mouseOn                 bool
+	ideMouseCapture         bool
 	chatViewport            *chatViewport
 
 	input      textarea.Model
@@ -511,16 +510,22 @@ type Model struct {
 	activeTools map[string][]*ToolCallItem
 	agentTurns  map[string]*agentTurnState
 
-	pendingResumeOffset  int
-	initialPrompt        string
-	pendingInitialPrompt string
-	pendingReqs          []any
-	activeReq            any
-	clarifyCursor        int
-	agentForm            *agentFormState
-	settingsForm         *settingsFormState
-	mcpPanel             *mcpPanel
-	toolPicker           *toolPicker
+	pendingResumeOffset    int
+	initialPrompt          string
+	pendingInitialPrompt   string
+	pendingReqs            []any
+	activeReq              any
+	clarifyCursor          int
+	agentForm              *agentFormState
+	settingsForm           *settingsFormState
+	mcpPanel               *mcpPanel
+	toolPicker             *toolPicker
+	ideRunSetup            *ideRunSetup
+	idePreferences         *idePreferences
+	idePreferencesWriter   *idePreferencesWriter
+	idePreferencesRevision uint64
+	ide                    *ideScreen
+	ideStartup             tea.Cmd
 
 	compOpen      bool
 	compItems     []CompletionCandidate
@@ -768,6 +773,10 @@ func (m *Model) refreshPromptAndSuggestions() {
 
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{textarea.Blink, textinput.Blink}
+	if m.ideStartup != nil {
+		cmds = append(cmds, m.ideStartup)
+		m.ideStartup = nil
+	}
 	if cmd := m.ensureAnimTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -1025,7 +1034,7 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	msg = normalizeTerminalKey(msg)
+	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE)
 	if msg == nil {
 		return m, nil
 	}
@@ -1048,6 +1057,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if flushCmd != nil {
 		seq = append(seq, flushCmd)
 	}
+	if mouseCmd := m.syncIDEMouseCmd(); mouseCmd != nil {
+		seq = append(seq, mouseCmd)
+	}
 	var postCmd tea.Cmd
 	if len(seq) == 1 {
 		postCmd = seq[0]
@@ -1063,6 +1075,110 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case ideRunSetupMsg:
+		if m.ideRunSetup == msg.setup {
+			m.finishIDERunSetup(msg)
+		}
+		return m, nil
+
+	case idePreferencesSavedMsg:
+		if msg.err != nil && msg.revision == m.idePreferencesRevision {
+			if m.ide != nil {
+				m.ide.message = "IDE preference save failed: " + msg.err.Error()
+				return m, nil
+			}
+			return m, m.showToast(toastError, "IDE preference save failed: "+msg.err.Error())
+		}
+		return m, nil
+
+	case ideOpenedMsg:
+		if m.ide == msg.screen {
+			m.ide.pending = false
+			m.ide.message = ""
+			if msg.err != nil {
+				m.ide.message = msg.err.Error()
+			} else if msg.dir != nil {
+				if m.ide.browser == nil {
+					m.ide.browser = &ideBrowser{marks: make(map[string]bool)}
+				}
+				m.ide.browser.setDirectory(msg.dir)
+			} else {
+				if m.idePreferences == nil {
+					m.idePreferences = msg.prefs
+					m.idePreferencesWriter = &idePreferencesWriter{}
+				}
+				m.ide.buffer = msg.buffer
+				m.ide.buffer.hardWrap = m.idePreferences.HardWrap
+				m.ide.returnBrowser, m.ide.browser = m.ide.browser, nil
+			}
+		}
+		return m, nil
+
+	case ideClipboardMsg:
+		if m.ide == msg.screen {
+			m.finishIDEClipboard(msg)
+		}
+		return m, nil
+
+	case ideSearchMsg:
+		if m.ide == msg.screen && m.ide.search != nil {
+			m.finishIDESearch(msg)
+		}
+		return m, nil
+
+	case ideBrowserExpandMsg:
+		if m.ide == msg.screen {
+			m.finishIDEFolderExpansion(msg)
+		}
+		return m, nil
+
+	case ideBrowserActionMsg:
+		if m.ide != msg.screen {
+			return m, nil
+		}
+		m.ide.pending = false
+		if msg.err != nil {
+			m.ide.message = msg.err.Error()
+		} else if msg.forward {
+			m.closeIDE()
+			m.appendUserPrompt(msg.message)
+			m.wasBusy = true
+			m.idleTicks = 0
+		} else {
+			m.ide.message = msg.message
+		}
+		return m, nil
+
+	case ideSavedMsg:
+		if m.ide != msg.screen {
+			return m, nil
+		}
+		m.ide.pending = false
+		if msg.saved {
+			m.ide.buffer.dirty, m.ide.buffer.newFile = false, false
+			m.ide.buffer.saved = m.ide.buffer.revision
+		}
+		if msg.err != nil {
+			m.ide.message = msg.err.Error()
+		} else if msg.terminal != nil {
+			m.ide.terminal = msg.terminal
+			m.ide.outputOffset = 0
+			m.ide.message = ""
+			return m, tea.Batch(ideTerminalTick(msg.terminal), resizeIDETerminal(msg.terminal, m.width, m.height))
+		} else {
+			m.ide.message = "Saved " + filepath.Base(m.ide.buffer.path)
+		}
+		return m, nil
+
+	case ideTickMsg:
+		if m.ide != nil && m.ide.terminal == msg.terminal {
+			if finished, _ := msg.terminal.status(); !finished {
+				return m, ideTerminalTick(msg.terminal)
+			}
+			m.ide.message = ""
+		}
+		return m, nil
+
 	case noMemoryShortcutMsg:
 		if m.mode == modeChat && m.overlay == overlayNone {
 			return m, m.startFreshChat(true)
@@ -1119,10 +1235,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.resizeActiveHuhForms()
 		m.syncLayout()
-		if m.chatViewport != nil && resized {
-			return m, tea.ClearScreen
+		if m.ide != nil {
+			m.ide.path.Width = max(1, m.width-8)
+			if m.ide.terminal != nil {
+				cmds = append(cmds, resizeIDETerminal(m.ide.terminal, m.width, m.height))
+			}
 		}
-		return m, nil
+		if m.chatViewport != nil && resized {
+			cmds = append(cmds, tea.ClearScreen)
+		}
+		return m, tea.Batch(cmds...)
 
 	case clearToastMsg:
 		if msg.seq == m.toastSeq {
@@ -1550,8 +1672,22 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
+		if m.overlay == overlayIDE && m.ide.search != nil {
+			var cmd tea.Cmd
+			search := m.ide.search
+			active := search.activeInput()
+			*active, cmd = active.Update(msg)
+			if search.input.Value() != search.query {
+				search.match = nil
+			}
+			return m, cmd
+		}
 
 	case tea.MouseMsg:
+		if m.overlay == overlayIDE {
+			m.handleIDEMouse(tea.MouseEvent(msg))
+			return m, nil
+		}
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
@@ -1565,6 +1701,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.ideRunSetup != nil {
+			return m, m.handleIDERunSetupKey(msg)
+		}
+		if m.overlay == overlayIDE {
+			return m, m.handleIDEKey(msg)
+		}
 		if m.overlay == overlayMCP {
 			return m, m.handleMCPPanelKey(msg)
 		}
@@ -2049,6 +2191,10 @@ func (m *Model) completionContext() CompletionContext {
 }
 
 func (m *Model) updateCompletions() {
+	if m.ideRunSetup != nil {
+		m.compOpen = false
+		return
+	}
 	val := m.activeInputValue()
 	if m.chatViewport != nil && m.histIdx >= 0 {
 		if val == m.history[m.histIdx].display {
@@ -2517,6 +2663,17 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 		return m.handleSlashCommand(actualPrompt)
 	}
 
+	m.appendUserPrompt(displayTrimmed)
+	if err := m.orch.SubmitPrompt(actualPrompt); err != nil {
+		m.appendLog("System", "Error: "+err.Error())
+		return m.showToast(toastError, err.Error()), false
+	}
+	m.wasBusy = true
+	m.idleTicks = 0
+	return nil, false
+}
+
+func (m *Model) appendUserPrompt(text string) {
 	gs := config.LoadGlobalSettings()
 	userName := gs.UserName
 	if userName == "" {
@@ -2529,17 +2686,10 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 	m.items = append(m.items, &UserMsgItem{
 		Author:    userName,
 		Color:     userColor,
-		Text:      displayTrimmed,
+		Text:      text,
 		Timestamp: time.Now(),
 	})
 
-	if err := m.orch.SubmitPrompt(actualPrompt); err != nil {
-		m.appendLog("System", "Error: "+err.Error())
-		return m.showToast(toastError, err.Error()), false
-	}
-	m.wasBusy = true
-	m.idleTicks = 0
-	return nil, false
 }
 
 func (m *Model) runOAuthCmd(mode string) tea.Cmd {
@@ -2858,6 +3008,17 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		_, exists := m.orch.Agents.GetAgent(target)
 		return m.startGuidedOnboarding(target, !exists), false
 
+	case "/runsettings":
+		return m.startIDERunSetup(args), false
+
+	case "/ide":
+		path := strings.TrimSpace(cmdLine[len(parts[0]):])
+		if len(path) >= 2 && (path[0] == '"' && path[len(path)-1] == '"' ||
+			path[0] == '\'' && path[len(path)-1] == '\'') {
+			path = path[1 : len(path)-1]
+		}
+		return m.openIDE(path), false
+
 	case "/setup", "/new_agent":
 		target := "Rita"
 		edit := false
@@ -3175,6 +3336,8 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /agents                Interactive agent switcher & editor
   /sessions              Browse & restore saved chat sessions
   /onboarding [name]     Guided provider, sign-in, and agent setup
+  /ide [path]            Open a file or browse a directory
+  /runsettings [lang]    Configure IDE executables and flags
   /setup [name]          Create or configure an agent inline
   /edit_agent [name]     Open full agent modal (or /edit_agent [agent] <key> <val> directly)
   /delete_agent <name>   Delete an agent
@@ -3235,21 +3398,9 @@ func (m *Model) copyLastAIResponse() tea.Cmd {
 
 	go func(s string) {
 		defer debuglog.RecoverWorker("tui.clipboardCopy")
-		var cmd *exec.Cmd
-		switch runtime.GOOS {
-		case "darwin":
-			cmd = exec.Command("pbcopy")
-		case "windows":
-			cmd = exec.Command("clip")
-		default:
-			if _, err := exec.LookPath("wl-copy"); err == nil {
-				cmd = exec.Command("wl-copy")
-			} else if _, err := exec.LookPath("xclip"); err == nil {
-				cmd = exec.Command("xclip", "-selection", "clipboard")
-			} else if _, err := exec.LookPath("xsel"); err == nil {
-				cmd = exec.Command("xsel", "--clipboard", "--input")
-			}
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := clipboardTextCommand(ctx)
 		if cmd != nil {
 			cmd.Stdin = strings.NewReader(s)
 			_ = cmd.Run()
@@ -3946,6 +4097,8 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 		return m.sty.Panel.Width(w).Height(h).Render(m.renderMCPPanel(w))
 	case overlayTools:
 		return m.sty.Panel.Width(w).Height(h).Render(m.renderToolPicker(w, h))
+	case overlayIDE:
+		return m.renderIDE(w, h)
 	case overlayTheme:
 		var rows []string
 		for _, t := range m.themeList {

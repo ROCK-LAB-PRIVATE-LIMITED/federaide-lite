@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,11 +44,11 @@ type CLIOptions struct {
 }
 
 func ParseCLIArgs(args []string) (workspace string, resumeOffset int, initialPrompt string, showHelp bool, parseErr string) {
-	workspace, resumeOffset, initialPrompt, showHelp, _, parseErr = parseCLIArgsFull(args)
+	workspace, resumeOffset, initialPrompt, showHelp, _, _, parseErr = parseCLIArgsFull(args)
 	return
 }
 
-func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initialPrompt string, showHelp bool, debugMode bool, parseErr string) {
+func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initialPrompt string, showHelp bool, debugMode bool, idePath *string, parseErr string) {
 	isDigits := func(s string) bool {
 		if s == "" {
 			return false
@@ -68,9 +69,18 @@ func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initia
 			showHelp = true
 		case arg == "-debug" || arg == "--debug":
 			debugMode = true
+		case arg == "--ide":
+			idePath = new(string)
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				*idePath = args[i]
+			}
+		case strings.HasPrefix(arg, "--ide="):
+			path := strings.TrimPrefix(arg, "--ide=")
+			idePath = &path
 		case arg == "-p" || arg == "--prompt":
 			if i+1 >= len(args) {
-				return "", 0, "", false, false, "-p/--prompt requires a prompt string"
+				return "", 0, "", false, false, nil, "-p/--prompt requires a prompt string"
 			}
 			hasPrompt = true
 			initialPrompt = args[i+1]
@@ -112,9 +122,9 @@ func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initia
 		}
 	}
 	if hasPrompt && hasResume {
-		return "", 0, "", false, debugMode, "-p (--prompt) is incompatible with -r (--resume); -p always opens a fresh chat"
+		return "", 0, "", false, debugMode, nil, "-p (--prompt) is incompatible with -r (--resume); -p always opens a fresh chat"
 	}
-	return workspace, resumeOffset, initialPrompt, showHelp, debugMode, ""
+	return workspace, resumeOffset, initialPrompt, showHelp, debugMode, idePath, ""
 }
 
 func clearTerminal() {
@@ -159,7 +169,7 @@ func RunCLI(opts CLIOptions) {
 		os.Exit(tools.RunMakePDFWorker(os.Args[2:]))
 	}
 
-	ws, resumeOffset, initialPrompt, showHelp, debugMode, parseErr := parseCLIArgsFull(os.Args[1:])
+	ws, resumeOffset, initialPrompt, showHelp, debugMode, idePath, parseErr := parseCLIArgsFull(os.Args[1:])
 	if parseErr != "" {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", parseErr)
 		os.Exit(1)
@@ -169,8 +179,22 @@ func RunCLI(opts CLIOptions) {
 		if bin == "" {
 			bin = "fedlite"
 		}
-		fmt.Printf("Usage: %s [workspace_path] [--workspace dir] [-debug] [-p \"prompt\" | -r [n] | --resume [n]]\n", bin)
+		fmt.Printf("Usage: %s [workspace_path] [--workspace dir] [--ide [file-or-directory]] [-debug] [-p \"prompt\" | -r [n] | --resume [n]]\n", bin)
 		return
+	}
+	if idePath == nil && ws != "" {
+		if info, err := os.Stat(ws); err == nil && info.Mode().IsRegular() {
+			path := ws
+			idePath, ws = &path, ""
+		}
+	}
+	if idePath != nil && strings.TrimSpace(*idePath) != "" {
+		absolute, err := filepath.Abs(*idePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Cannot resolve IDE path: %v\n", err)
+			os.Exit(1)
+		}
+		idePath = &absolute
 	}
 	interactiveOutput := term.IsTerminal(os.Stdout.Fd())
 	if interactiveOutput {
@@ -217,6 +241,9 @@ func RunCLI(opts CLIOptions) {
 	model := NewModel(orch, hooks)
 	model.ApplyResumeFlag(resumeOffset)
 	model.ApplyPromptFlag(initialPrompt)
+	if idePath != nil {
+		model.ideStartup = model.openIDE(*idePath)
+	}
 
 	var progOpts []tea.ProgramOption
 	useAltScreen := opts.UseAltScreen || interactiveOutput && model.chatViewport != nil
@@ -240,6 +267,12 @@ func RunCLI(opts CLIOptions) {
 		_, _ = os.Stdout.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
 	}
 	_, err = p.Run()
+	model.shutdownIDE()
+	if model.idePreferencesRevision > 0 {
+		if saveErr := model.idePreferencesWriter.save(*model.idePreferences, model.idePreferencesRevision); saveErr != nil {
+			fmt.Fprintln(os.Stderr, "Could not save IDE preferences:", saveErr)
+		}
+	}
 	if extendedKeys {
 		_, _ = os.Stdout.WriteString(ansi.PopKittyKeyboard(1))
 	}

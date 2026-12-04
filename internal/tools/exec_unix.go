@@ -23,6 +23,8 @@ package tools
 import (
 	"os/exec"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func configureProcGroup(cmd *exec.Cmd) {
@@ -42,4 +44,12 @@ func killPIDTree(pid int) {
 	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// A job-control shell puts a running program in a separate foreground group.
+func stopPTYForeground(fd uintptr, shellPID int) {
+	group, err := unix.IoctlGetInt(int(fd), unix.TIOCGPGRP)
+	if err == nil && group > 0 && group != shellPID {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+	}
 }

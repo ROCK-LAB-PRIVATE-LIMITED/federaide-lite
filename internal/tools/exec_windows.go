@@ -41,3 +41,6 @@ func killPIDTree(pid int) {
 	}
 	_ = exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid)).Run()
 }
+
+// Windows stops the shell and its descendants together via killPIDTree.
+func stopPTYForeground(uintptr, int) {}

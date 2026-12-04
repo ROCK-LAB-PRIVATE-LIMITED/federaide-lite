@@ -73,6 +73,9 @@ func (c *Client) ResolveEndpoint(agent config.AgentConfig) (model, baseURL, apiK
 	return model, baseURL, apiKey
 }
 
+// ForwardedFileTextStart identifies a user message containing literal file text.
+const ForwardedFileTextStart = "\n\n<!-- FEDLITE_PASTE label=\"Forwarded file contents\" -->\n"
+
 // PreprocessMessages mirrors agent_core.py preprocess_messages & screenshot deduplication.
 func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisionCapable bool, workspaceDir string) []Message {
 	images := newImageParts(ctx)
@@ -85,8 +88,14 @@ func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisio
 				copied.ToolCalls[i].Function.Arguments = c.keystore.MaskSecrets(copied.ToolCalls[i].Function.Arguments)
 			}
 		}
+		attachmentText, literalFileText := copied.Content, ""
+		if copied.Role == RoleUser {
+			if i := strings.Index(copied.Content, ForwardedFileTextStart); i >= 0 {
+				attachmentText, literalFileText = copied.Content[:i], copied.Content[i:]
+			}
+		}
 		if !isVisionCapable {
-			copied.Content = stripBase64Data(copied.Content)
+			copied.Content = stripBase64Data(attachmentText) + literalFileText
 		}
 		groups[i] = []Message{copied}
 		if !isVisionCapable {
@@ -104,7 +113,10 @@ func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisio
 				groups[i] = append(groups[i], Message{Role: RoleUser, Parts: parts})
 			}
 		case RoleUser:
-			if parts := buildVisionParts(images, copied.Content, workspaceDir, true); len(parts) > 0 {
+			if parts := buildVisionParts(images, attachmentText, workspaceDir, true); len(parts) > 0 {
+				if literalFileText != "" {
+					parts = append(parts, ContentPart{Type: "text", Text: literalFileText})
+				}
 				groups[i][0].Parts = parts
 			}
 		}

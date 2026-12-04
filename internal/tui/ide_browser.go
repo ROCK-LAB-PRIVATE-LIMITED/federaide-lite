@@ -1,0 +1,393 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/rock-lab/fedlite/internal/tools"
+)
+
+type ideBrowserEntry struct {
+	name, path string
+	directory  bool
+	parent     bool
+	depth      int
+	expanded   bool
+}
+
+type ideDirectory struct {
+	path    string
+	entries []ideBrowserEntry
+	limited bool
+}
+
+type ideBrowser struct {
+	dir         *ideDirectory
+	cursor, top int
+	marks       map[string]bool
+}
+
+type ideBrowserExpandMsg struct {
+	screen *ideScreen
+	index  int
+	dir    *ideDirectory
+	err    error
+}
+
+type ideBrowserActionMsg struct {
+	screen  *ideScreen
+	message string
+	forward bool
+	err     error
+}
+
+func readIDEDirectory(ctx context.Context, path string, lowMem bool) (*ideDirectory, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	dir := &ideDirectory{path: path}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		entries, err := f.ReadDir(128)
+		for _, entry := range entries {
+			if lowMem && len(dir.entries) >= 4096 {
+				dir.limited = true
+				break
+			}
+			path := filepath.Join(path, entry.Name())
+			isDirectory := entry.IsDir()
+			if entry.Type()&os.ModeSymlink != 0 {
+				if target, err := os.Stat(path); err == nil {
+					isDirectory = target.IsDir()
+				}
+			}
+			dir.entries = append(dir.entries, ideBrowserEntry{name: entry.Name(), path: path, directory: isDirectory})
+		}
+		if err == io.EOF || dir.limited {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(dir.entries, func(i, j int) bool {
+		a, b := dir.entries[i], dir.entries[j]
+		if a.directory != b.directory {
+			return a.directory
+		}
+		return a.name < b.name
+	})
+	if parent := filepath.Dir(path); parent != path {
+		dir.entries = slices.Insert(dir.entries, 0, ideBrowserEntry{name: "..", path: parent, directory: true, parent: true})
+	}
+	return dir, nil
+}
+
+func (b *ideBrowser) setDirectory(dir *ideDirectory) {
+	var previous string
+	if b.dir != nil {
+		previous = b.dir.path
+	}
+	b.dir = dir
+	b.cursor, b.top = 0, 0
+	if len(dir.entries) > 1 && dir.entries[0].parent {
+		b.cursor = 1
+	}
+	for i, entry := range dir.entries {
+		if entry.path == previous && !entry.parent {
+			b.cursor = i
+			break
+		}
+	}
+}
+
+func ideMarked(marks map[string]bool, path string) bool {
+	for {
+		if marked, ok := marks[path]; ok {
+			return marked
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
+}
+
+func (b *ideBrowser) toggleMark(path string) {
+	mark := !ideMarked(b.marks, path)
+	for candidate := range b.marks {
+		rel, err := filepath.Rel(path, candidate)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			delete(b.marks, candidate)
+		}
+	}
+	if parent := filepath.Dir(path); parent == path || ideMarked(b.marks, parent) != mark {
+		b.marks[path] = mark
+	}
+}
+
+func (m *Model) handleIDEBrowserKey(key tea.KeyMsg) tea.Cmd {
+	s := m.ide
+	b := s.browser
+	entries := b.dir.entries
+	switch key.String() {
+	case "left":
+		if b.cursor < len(entries) {
+			entry := entries[b.cursor]
+			if entry.expanded {
+				b.collapse()
+				return nil
+			}
+			if entry.depth > 0 {
+				for i := b.cursor - 1; i >= 0; i-- {
+					if entries[i].depth < entry.depth {
+						b.cursor = i
+						return nil
+					}
+				}
+			}
+		}
+		fallthrough
+	case "backspace":
+		if parent := filepath.Dir(b.dir.path); parent != b.dir.path {
+			return m.loadIDEFile(parent)
+		}
+	case "up":
+		b.cursor = max(0, b.cursor-1)
+	case "down":
+		b.cursor = min(max(0, len(entries)-1), b.cursor+1)
+	case "pgup":
+		b.cursor = max(0, b.cursor-max(1, m.height-3))
+	case "pgdown":
+		b.cursor = min(max(0, len(entries)-1), b.cursor+max(1, m.height-3))
+	case "home":
+		b.cursor = 0
+	case "end":
+		b.cursor = max(0, len(entries)-1)
+	case "enter":
+		if b.cursor < len(entries) {
+			return m.loadIDEFile(entries[b.cursor].path)
+		}
+	case "right", " ":
+		if b.cursor < len(entries) {
+			entry := entries[b.cursor]
+			if entry.directory && !entry.parent {
+				if !entry.expanded {
+					return m.expandIDEFolder(entry.path, b.cursor)
+				}
+				if key.Type == tea.KeyRight {
+					if b.cursor+1 < len(entries) && entries[b.cursor+1].depth > entry.depth {
+						b.cursor++
+					}
+				} else {
+					b.collapse()
+				}
+			}
+		}
+	case "m", "M":
+		if b.cursor < len(entries) && !entries[b.cursor].parent {
+			b.toggleMark(entries[b.cursor].path)
+		}
+	case "ctrl+c":
+		return m.useIDEBrowserSelection(false)
+	case "ctrl+f":
+		return m.useIDEBrowserSelection(true)
+	}
+	return nil
+}
+
+func (b *ideBrowser) collapse() {
+	entries := b.dir.entries
+	entry := &entries[b.cursor]
+	end := b.cursor + 1
+	for end < len(entries) && entries[end].depth > entry.depth {
+		end++
+	}
+	entry.expanded = false
+	b.dir.entries = slices.Delete(entries, b.cursor+1, end)
+}
+
+func (m *Model) expandIDEFolder(path string, index int) tea.Cmd {
+	screen := m.ide
+	lowMem := iphoneMode.Load()
+	if lowMem && len(screen.browser.dir.entries) >= 4096 {
+		screen.message = "Collapse a folder to expand another"
+		return nil
+	}
+	screen.pending, screen.message = true, "Expanding folder…"
+	return func() tea.Msg {
+		dir, err := readIDEDirectory(screen.ctx, path, lowMem)
+		return ideBrowserExpandMsg{screen: screen, dir: dir, index: index, err: err}
+	}
+}
+
+func (m *Model) finishIDEFolderExpansion(msg ideBrowserExpandMsg) {
+	screen := m.ide
+	screen.pending, screen.message = false, ""
+	if msg.err != nil {
+		screen.message = msg.err.Error()
+		return
+	}
+	b := screen.browser
+	children := msg.dir.entries
+	if len(children) > 0 && children[0].parent {
+		children = children[1:]
+	}
+	if iphoneMode.Load() && len(b.dir.entries)+len(children) > 4096 {
+		children = children[:4096-len(b.dir.entries)]
+		msg.dir.limited = true
+	}
+	if msg.dir.limited {
+		screen.message = "Folder listing limited"
+	}
+	entry := &b.dir.entries[msg.index]
+	entry.expanded = true
+	for i := range children {
+		children[i].depth = entry.depth + 1
+	}
+	b.dir.entries = slices.Insert(b.dir.entries, msg.index+1, children...)
+}
+
+func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
+	screen := m.ide
+	browser := screen.browser
+	if forward && m.mode != modeChat {
+		screen.message = "Return to chat to unlock or finish setup before forwarding"
+		return nil
+	}
+	if forward && m.orch.IsBusy() {
+		screen.message = "Wait for the active turn to finish before forwarding files"
+		return nil
+	}
+	marks := maps.Clone(browser.marks)
+	var roots []string
+	for path, marked := range marks {
+		if marked {
+			roots = append(roots, path)
+		}
+	}
+	if len(roots) == 0 && browser.cursor < len(browser.dir.entries) {
+		entry := browser.dir.entries[browser.cursor]
+		if !entry.parent {
+			roots = append(roots, entry.path)
+			marks[entry.path] = true
+		}
+	}
+	if len(roots) == 0 {
+		screen.message = "Select or mark files to include"
+		return nil
+	}
+
+	slices.Sort(roots)
+	screen.pending, screen.message = true, "Reading selected files…"
+	orch, lowMem := m.orch, iphoneMode.Load()
+	return func() tea.Msg {
+		msg := ideBrowserActionMsg{screen: screen, forward: forward}
+		selection, err := tools.CollectTextSelection(screen.ctx, orch.Paths.WorkspaceDir(), roots, func(path string) bool {
+			return ideMarked(marks, path)
+		}, lowMem, forward)
+		if err != nil {
+			msg.err = err
+			return msg
+		}
+		if selection.Files == 0 {
+			msg.message = "No supported files in the selection"
+			if selection.Limited {
+				msg.message += " within the size limit"
+			}
+			msg.forward = false
+			return msg
+		}
+		count := fmt.Sprintf("%d files", selection.Files)
+		if selection.Files == 1 {
+			count = "1 file"
+		}
+		note := ""
+		if selection.Limited {
+			note = " (selection limit reached)"
+		}
+		if forward {
+			if err := screen.ctx.Err(); err != nil {
+				msg.err = err
+				return msg
+			}
+			msg.message = "Forwarded " + count + note
+			msg.err = orch.SubmitFileSelection(msg.message, selection)
+		} else {
+			msg.message = "Copied " + count + " as text" + note
+			msg.err = copyTextToClipboard(screen.ctx, selection.Text)
+		}
+		return msg
+	}
+}
+
+func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, footer string, lines []string) {
+	title = "Files · " + cleanMCPText(b.dir.path)
+	if ansi.StringWidth(title) > width {
+		title = "Files · …/" + cleanMCPText(filepath.Base(b.dir.path))
+	}
+	rows := max(1, height-3)
+	if b.cursor < b.top {
+		b.top = b.cursor
+	} else if b.cursor >= b.top+rows {
+		b.top = b.cursor - rows + 1
+	}
+	b.top = min(b.top, max(0, len(b.dir.entries)-rows))
+	marked := 0
+	for _, mark := range b.marks {
+		if mark {
+			marked++
+		}
+	}
+	for i := b.top; i < min(len(b.dir.entries), b.top+rows); i++ {
+		entry := b.dir.entries[i]
+		pointer, mark := "  ", "  "
+		if i == b.cursor {
+			pointer = m.sty.DialogTitle.Render("› ")
+		}
+		if !entry.parent && ideMarked(b.marks, entry.path) {
+			mark = m.sty.ToolSuccess.Render("✓ ")
+		}
+		name := strings.ReplaceAll(cleanMCPText(entry.name), "\n", "�")
+		branch := "  "
+		if entry.directory {
+			name = m.sty.DialogTitle.Render(name + "/")
+			if !entry.parent {
+				branch = "▸ "
+				if entry.expanded {
+					branch = "▾ "
+				}
+			}
+		}
+		indent := strings.Repeat("  ", min(entry.depth, max(0, (width-12)/2)))
+		lines = append(lines, pointer+mark+indent+branch+name)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "  Empty directory")
+	}
+	for len(lines) < rows {
+		lines = append(lines, "")
+	}
+	status := fmt.Sprintf("%d marks  ·  Enter Open  ·  Space Expand/Collapse", marked)
+	if b.dir.limited {
+		status += "  ·  Listing limited"
+	}
+	lines = append(lines, m.sty.DialogHint.Render(TruncateANSI(status, width, "…")))
+	footer = "M Mark  Ctrl+C Copy  Ctrl+F Send"
+	return title, footer, lines
+}

@@ -178,71 +178,19 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 
 		slashDisp := filepath.ToSlash(dispPath)
 		if !info.IsDir() {
-			ext := strings.ToLower(filepath.Ext(safePath))
 			if !info.Mode().IsRegular() {
 				out.WriteString(fullMatch)
 				continue
 			}
-			if lowMem && mediaRemaining == 0 && (ampersandImageExts[ext] || ext == ".pdf") {
-				out.WriteString(leadingWS + fmt.Sprintf("[Attachment limit reached: %s]", slashDisp) + suffix)
-				continue
-			}
-			if ampersandImageExts[ext] {
-				if logFn != nil {
-					logFn("Converting image '" + slashDisp + "' to PNG...")
-				}
-				request := pdfPageRange{defaultCount: 20}
-				if lowMem {
-					request.maxCount = mediaRemaining
-				}
-				result, err := renderImageToPNGs(ctx, safePath, request)
-				if err != nil {
-					out.WriteString(leadingWS + fmt.Sprintf("[Unable to attach %s: %v]", slashDisp, err) + suffix)
-					continue
-				}
-				mediaRemaining -= len(result.paths)
+			if isAttachmentMedia(safePath) {
 				out.WriteString(leadingWS)
-				for _, frame := range result.paths {
-					fmt.Fprintf(&out, "\n[Attached Image: %s]\n", frame)
+				attachment := renderPromptMedia(ctx, safePath, slashDisp, &mediaRemaining, logFn)
+				if attachment == "" {
+					out.WriteString(strings.TrimPrefix(fullMatch, leadingWS))
+				} else {
+					out.WriteString(attachment)
+					out.WriteString(suffix)
 				}
-				if len(result.paths) < result.total {
-					fmt.Fprintf(&out, "(Attached the first %d of %d GIF frames. Use read on %q with start_page=%d for more frames.)", len(result.paths), result.total, slashDisp, len(result.paths)+1)
-				}
-				out.WriteString(suffix)
-				continue
-			}
-			if ext == ".pdf" {
-				if logFn != nil {
-					logFn("Rendering PDF '" + slashDisp + "' to PNG...")
-				}
-				request := pdfPageRange{}
-				if lowMem {
-					request.maxCount = mediaRemaining
-				}
-				result, pErr := renderPDFToPNGs(ctx, safePath, 0, request, func(page, total int) {
-					if logFn != nil && total > 1 && (page == 1 || page%5 == 0 || page == total) {
-						logFn(fmt.Sprintf("Rendering PDF '%s': page %d/%d...", slashDisp, page, total))
-					}
-				})
-				if pErr != nil {
-					if logFn != nil {
-						logFn(fmt.Sprintf("Failed to render PDF %s: %v", slashDisp, pErr))
-					}
-					out.WriteString(fullMatch)
-					continue
-				}
-				mediaRemaining -= len(result.paths)
-				if logFn != nil {
-					logFn(fmt.Sprintf("Attached PDF '%s' (%d of %d pages rendered as PNG)", slashDisp, len(result.paths), result.total))
-				}
-				out.WriteString(leadingWS)
-				for _, page := range result.paths {
-					fmt.Fprintf(&out, "\n[Attached Image: %s]\n", page)
-				}
-				if len(result.paths) < result.total {
-					fmt.Fprintf(&out, "(Attached the first %d of %d pages. Use read on %q to inspect later pages.)", len(result.paths), result.total, slashDisp)
-				}
-				out.WriteString(suffix)
 				continue
 			}
 			if textBudget <= 0 {
