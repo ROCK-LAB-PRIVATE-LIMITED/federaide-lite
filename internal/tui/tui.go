@@ -635,7 +635,7 @@ func (m *Model) isPasswordMode() bool {
 		return true
 	}
 	if m.mode == modeOnboarding && m.onb != nil {
-		return m.onb.step == onbStepAPIKey
+		return m.onb.step == onbStepAPIKey && !m.onb.usesOAuth()
 	}
 	if m.mode == modeTermInput {
 		if req, ok := m.activeReq.(termInputReqMsg); ok {
@@ -752,13 +752,13 @@ func (m *Model) refreshPromptAndSuggestions() {
 			m.input.Placeholder = "Terminal input (Enter: send to PTY; Tab: defer to agent; Esc: cancel)..."
 		}
 	case modeOnboarding:
-		if m.onb != nil && m.onb.step == onbStepAPIKey {
-			m.passInput.Placeholder = "Paste key (Enter to confirm, /skip to skip onboarding)..."
-		} else {
-			if m.onb != nil && m.onb.step == onbStepTools {
-				m.input.Placeholder = "↑/↓ move, x toggle, Enter finish (/skip to skip)..."
-			} else {
-				m.input.Placeholder = "Type value / number, or Enter for default (/skip to skip)..."
+		m.input.Placeholder = ""
+		if m.onb != nil {
+			switch {
+			case m.onb.step == onbStepAPIKey && m.onb.usesOAuth():
+				m.input.Placeholder = "Enter or → to continue"
+			case m.onb.step == onbStepAPIKey:
+				m.passInput.Placeholder = "API key (hidden)"
 			}
 		}
 	default:
@@ -1498,6 +1498,24 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncLayout()
 		return m, nil
 
+	case onboardingAuthPromptMsg:
+		if m.onb != nil && m.onb.auth == msg.auth {
+			m.onb.auth.url, m.onb.auth.code = msg.url, msg.code
+			_ = openBrowserURL(msg.url)
+		}
+		return m, nil
+
+	case onboardingAuthDoneMsg:
+		if m.onb == nil || m.onb.auth != msg.auth {
+			return m, nil
+		}
+		m.onb.cancelAuth()
+		if msg.err != nil {
+			return m, m.showToast(toastError, "OAuth failed: "+msg.err.Error())
+		}
+		m.onb.authorized = true
+		return m, m.advanceOnboarding("")
+
 	case oauthPromptMsg:
 		_ = openBrowserURL(msg.url)
 		txt := fmt.Sprintf("Open in browser: %s", msg.url)
@@ -1604,6 +1622,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "ctrl+c":
+			if m.mode == modeOnboarding && m.onb != nil && m.onb.auth != nil {
+				return m, m.cancelGuidedOnboarding()
+			}
 			if m.orch.IsBusy() {
 				m.orch.Abort()
 				m.drainPendingReqsOnAbort()
@@ -2453,7 +2474,7 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 		return nil, false
 
 	case modeOnboarding:
-		return m.handleOnboardingSubmit(raw)
+		return m.advanceOnboarding(raw), false
 
 	case modeClarify:
 		req := m.activeReq.(clarifyReqMsg)
@@ -3153,7 +3174,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /theme [name]          Interactive theme picker (8 themes with live preview)
   /agents                Interactive agent switcher & editor
   /sessions              Browse & restore saved chat sessions
-  /onboarding [name]     Inline onboarding wizard (agent, persona, endpoints, tools)
+  /onboarding [name]     Guided provider, sign-in, and agent setup
   /setup [name]          Create or configure an agent inline
   /edit_agent [name]     Open full agent modal (or /edit_agent [agent] <key> <val> directly)
   /delete_agent <name>   Delete an agent
@@ -3840,7 +3861,7 @@ func (m *Model) renderBottomArea() string {
 		}
 	case modeOnboarding:
 		if m.onb != nil {
-			parts = append(parts, renderOnboardingCard(m.sty, m.onb, m.activeInputValue(), w))
+			parts = append(parts, renderOnboardingCard(m.sty, m.onb, m.activeInputValue(), w, m.height))
 		}
 	}
 

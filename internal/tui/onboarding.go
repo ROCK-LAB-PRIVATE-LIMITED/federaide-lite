@@ -21,11 +21,12 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/llm"
 )
@@ -33,225 +34,203 @@ import (
 type onboardingStep int
 
 const (
-	onbStepName onboardingStep = iota
-	onbStepBackstory
-	onbStepGender
-	onbStepColor
-	onbStepCustomColor
-	onbStepProvider
-	onbStepBaseURL
+	onbStepProvider onboardingStep = iota
 	onbStepModel
+	onbStepBaseURL
 	onbStepAPIKey
-	onbStepStreaming
-	onbStepTools
+	onbStepName
+	onbStepBackstory
+	onbStepColor
 )
 
-type colorPreset struct {
-	label string
-	hex   string
-}
-
-var onbColorOptions = []colorPreset{
-	{label: "Cyan (#00FFFF)", hex: "#00FFFF"},
-	{label: "Magenta (#FF00FF)", hex: "#FF00FF"},
-	{label: "Pink (#FF69B4)", hex: "#FF69B4"},
-	{label: "Purple (#BD93F9)", hex: "#BD93F9"},
-	{label: "Blue (#87CEFA)", hex: "#87CEFA"},
-	{label: "Green (#50FA7B)", hex: "#50FA7B"},
-	{label: "Yellow (#F1FA8C)", hex: "#F1FA8C"},
-	{label: "Gold (#FFD700)", hex: "#FFD700"},
-	{label: "Orange (#FFB86C)", hex: "#FFB86C"},
-	{label: "Red (#FF5555)", hex: "#FF5555"},
-	{label: "White (#F8F8F2)", hex: "#F8F8F2"},
-	{label: "Custom hex / ANSI...", hex: "custom"},
-}
-
-type onbToolItem struct {
-	name     string
-	label    string
-	desc     string
-	highPriv bool
-	enabled  bool
-}
-
 type onboardingState struct {
-	step            onboardingStep
-	cursor          int
-	isNewAgent      bool
-	origName        string
-	agentName       string
-	backstory       string
-	pronouns        string
-	color           string
-	presetID        string
-	baseURL         string
-	model           string
-	apiKey          string
-	visionCapable   bool
-	enableStreaming bool
-	enableEmotions  bool
-	enableNSFW      bool
-	tools           []onbToolItem
+	step       onboardingStep
+	provider   int
+	origName   string
+	draft      config.AgentConfig
+	inputs     map[onboardingStep]string
+	apiKey     string
+	authorized bool
+	auth       *onboardingAuth
 }
 
-func defaultBackstoryFor(name string) string {
-	return "You are " + name + ", a general purpose junior developer."
+type onboardingAuth struct {
+	cancel context.CancelFunc
+	url    string
+	code   string
 }
 
-func (m *Model) buildOnboardingTools(cfg config.AgentConfig) []onbToolItem {
-	var items []onbToolItem
-	for _, tool := range m.manageableTools() {
-		items = append(items, onbToolItem{
-			name: tool.id, label: tool.label, desc: tool.description, highPriv: !tool.alwaysSafe,
-			enabled: cfg.ConfiguredToolPermission(tool.id) != config.ToolDisabled,
-		})
+type onboardingAuthPromptMsg struct {
+	auth *onboardingAuth
+	url  string
+	code string
+}
+
+type onboardingAuthDoneMsg struct {
+	auth *onboardingAuth
+	err  error
+}
+
+func (o *onboardingState) usesOAuth() bool {
+	return providerPresets[o.provider].id == "oauth" ||
+		llm.IsChatGPTOAuthAgent(config.AgentConfig{BaseURL: o.draft.BaseURL})
+}
+
+func (o *onboardingState) usesCustomEndpoint() bool {
+	return providerPresets[o.provider].id == "custom"
+}
+
+func (o *onboardingState) cancelAuth() {
+	if o.auth != nil {
+		o.auth.cancel()
+		o.auth = nil
 	}
-
-	return items
 }
 
 func (m *Model) startGuidedOnboarding(agentName string, isNew bool) tea.Cmd {
 	cfg, exists := m.orch.Agents.GetAgent(agentName)
-	if !exists {
+	origName, apiKey := "", ""
+	if isNew || !exists {
 		cfg = config.DefaultAgentConfig(agentName)
-		isNew = true
+	} else {
+		origName = cfg.Name
+		apiKey = m.orch.Keystore.GetAgentAPIKey(cfg.Name, false)
+	}
+	cfg.Color = normalizeAgentColor(cfg.Color, "#00FFFF")
+	if strings.TrimSpace(cfg.Backstory) == "" {
+		cfg.Backstory = config.DefaultAgentConfig(cfg.Name).Backstory
+	}
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		cfg.BaseURL = providerPresets[0].baseURL
 	}
 
-	presetID := providerPresets[0].id
-	for _, p := range providerPresets {
+	provider := len(providerPresets) - 1
+	for i, p := range providerPresets {
 		if strings.EqualFold(strings.TrimRight(cfg.BaseURL, "/"), strings.TrimRight(p.baseURL, "/")) {
-			presetID = p.id
+			provider = i
 			break
 		}
 	}
-
-	pron := strings.ToLower(strings.TrimSpace(cfg.Pronouns))
-	if pron != "she/her" && pron != "he/him" && pron != "neither" {
-		pron = "she/her"
+	if strings.TrimSpace(cfg.Model) == "" {
+		cfg.Model = providerPresets[provider].model
 	}
-
-	streamDef := false
-	if !isNew && cfg.EnableStreaming != nil {
-		streamDef = *cfg.EnableStreaming
+	if cfg.EnableStreaming == nil {
+		streaming := false
+		cfg.EnableStreaming = &streaming
 	}
-
 	m.onb = &onboardingState{
-		step:            onbStepName,
-		isNewAgent:      isNew,
-		origName:        cfg.Name,
-		agentName:       cfg.Name,
-		backstory:       cfg.Backstory,
-		pronouns:        pron,
-		color:           normalizeAgentColor(cfg.Color, "#00FFFF"),
-		presetID:        presetID,
-		baseURL:         cfg.BaseURL,
-		model:           cfg.Model,
-		apiKey:          m.orch.Keystore.GetAgentAPIKey(cfg.Name, false),
-		visionCapable:   true,
-		enableStreaming: streamDef,
-		enableEmotions:  true,
-		enableNSFW:      false,
-		tools:           m.buildOnboardingTools(cfg),
+		provider: provider,
+		origName: origName,
+		draft:    cfg,
+		inputs:   make(map[onboardingStep]string),
+		apiKey:   apiKey,
 	}
 	m.mode = modeOnboarding
 	m.compOpen = false
-	m.resetActiveInput()
-	m.refreshPromptAndSuggestions()
-	m.syncLayout()
+	m.showOnboardingStep(onbStepProvider)
 	return nil
 }
 
-func (o *onboardingState) optionCount() int {
-	switch o.step {
-	case onbStepGender:
-		return 3
-	case onbStepColor:
-		return len(onbColorOptions)
-	case onbStepProvider:
-		return len(providerPresets)
-	case onbStepStreaming:
-		return 2
-	case onbStepTools:
-		return len(o.tools)
-	default:
-		return 0
+func (m *Model) showOnboardingStep(step onboardingStep) {
+	o := m.onb
+	o.step = step
+	m.resetActiveInput()
+	m.refreshPromptAndSuggestions()
+	value, edited := o.inputs[step]
+	if !edited {
+		switch step {
+		case onbStepProvider:
+			value = providerPresets[o.provider].label
+		case onbStepModel:
+			value = o.draft.Model
+		case onbStepBaseURL:
+			value = o.draft.BaseURL
+		case onbStepAPIKey:
+			if !o.usesOAuth() {
+				value = o.apiKey
+				if value == "" && llm.IsLocalEndpoint(o.draft.BaseURL) {
+					value = "ollama"
+				}
+			}
+		case onbStepName:
+			value = o.draft.Name
+		case onbStepBackstory:
+			value = o.draft.Backstory
+		case onbStepColor:
+			value = o.draft.Color
+		}
 	}
+	m.setActiveInputValue(value)
+	m.syncLayout()
 }
 
-func (o *onboardingState) stepNumber() (cur, total int) {
-	total = 9
-	switch o.step {
-	case onbStepName:
-		return 1, total
-	case onbStepBackstory:
-		return 2, total
-	case onbStepGender:
-		return 3, total
-	case onbStepColor, onbStepCustomColor:
-		return 4, total
-	case onbStepProvider, onbStepBaseURL:
-		return 5, total
-	case onbStepModel:
-		return 6, total
-	case onbStepAPIKey:
-		return 7, total
-	case onbStepStreaming:
-		return 8, total
-	default:
-		return 9, total
+func onboardingProvider(value string) (int, bool) {
+	value = strings.TrimSpace(value)
+	if i, err := strconv.Atoi(value); err == nil && i > 0 && i <= len(providerPresets) {
+		return i - 1, true
 	}
+	for i, p := range providerPresets {
+		if strings.EqualFold(p.id, value) || strings.EqualFold(p.label, value) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (m *Model) cancelGuidedOnboarding() tea.Cmd {
+	m.onb.cancelAuth()
+	m.onb = nil
+	m.mode = modeChat
+	m.pendingInitialPrompt = ""
+	m.resetActiveInput()
+	m.refreshPromptAndSuggestions()
+	m.syncLayout()
+	return m.showToast(toastInfo, "Canceled onboarding. Run /onboarding to start again.")
 }
 
 func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	o := m.onb
-	if o == nil {
-		return m, nil, false
-	}
-	k := msg.String()
-	switch k {
+	value := m.activeInputValue()
+	switch msg.String() {
 	case "esc":
-		m.onb = nil
-		m.mode = modeChat
-		m.pendingInitialPrompt = ""
-		m.resetActiveInput()
-		m.refreshPromptAndSuggestions()
-		m.syncLayout()
-		return m, m.showToast(toastInfo, "Skipped onboarding (run /onboarding anytime)"), true
-	case "up":
-		if nOpts := o.optionCount(); nOpts > 0 && m.activeInputValue() == "" {
-			if o.cursor > 0 {
-				o.cursor--
-			} else {
-				o.cursor = nOpts - 1
+		return m, m.cancelGuidedOnboarding(), true
+	case "left":
+		if o.step != onbStepProvider {
+			o.inputs[o.step] = value
+			o.cancelAuth()
+			prev := o.step - 1
+			if prev == onbStepBaseURL && !o.usesCustomEndpoint() {
+				prev = onbStepModel
 			}
-			m.syncLayout()
+			m.showOnboardingStep(prev)
+		}
+		return m, nil, true
+	case "right":
+		if o.step == onbStepColor {
 			return m, nil, true
 		}
-	case "down":
-		if nOpts := o.optionCount(); nOpts > 0 && m.activeInputValue() == "" {
-			o.cursor = (o.cursor + 1) % nOpts
-			m.syncLayout()
-			return m, nil, true
-		}
-	case "k":
-		if o.step == onbStepTools && m.activeInputValue() == "" && len(o.tools) > 0 {
-			if o.cursor > 0 {
-				o.cursor--
-			} else {
-				o.cursor = len(o.tools) - 1
+		fallthrough
+	case "enter":
+		return m, m.advanceOnboarding(value), true
+	case "up", "down":
+		if o.step == onbStepProvider {
+			i, ok := onboardingProvider(value)
+			if !ok {
+				i = o.provider
 			}
+			delta := 1
+			if msg.String() == "up" {
+				delta = -1
+			}
+			i = (i + delta + len(providerPresets)) % len(providerPresets)
+			m.setActiveInputValue(providerPresets[i].label)
 			m.syncLayout()
 			return m, nil, true
 		}
-	case "j":
-		if o.step == onbStepTools && m.activeInputValue() == "" && len(o.tools) > 0 {
-			o.cursor = (o.cursor + 1) % len(o.tools)
-			m.syncLayout()
-			return m, nil, true
-		}
-	case "x", "X", " ":
-		if o.step == onbStepTools && m.activeInputValue() == "" && o.cursor >= 0 && o.cursor < len(o.tools) {
-			o.tools[o.cursor].enabled = !o.tools[o.cursor].enabled
+	case "shift+enter", "alt+enter", "ctrl+j":
+		if o.step == onbStepBackstory {
+			m.input.SetHeight(5)
+			m.input.InsertString("\n")
 			m.syncLayout()
 			return m, nil, true
 		}
@@ -259,507 +238,245 @@ func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	return m, nil, false
 }
 
-func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width int) string {
-	if o == nil {
-		return ""
-	}
-	w := minInt(maxInt(28, width-4), 88)
-	innerW := maxInt(20, w-6)
-	cur, total := o.stepNumber()
-	hdr := TruncateANSI(
-		sty.ToastInfo.Render(fmt.Sprintf("SETUP %d/%d", cur, total))+" "+
-			sty.DialogTitle.Render("Onboarding"),
-		innerW, "…",
-	)
-
-	var body []string
-	body = append(body, hdr, "")
-	renderMenu := func(title string, labels []string, swatches []string) {
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render(title))
-		for i, lbl := range labels {
-			mark := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle)).Render("○")
-			txtStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
-			if typed == "" && i == o.cursor {
-				mark = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Secondary)).Bold(true).Render("◉")
-				txtStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true)
-			}
-			sw := ""
-			if i < len(swatches) && swatches[i] != "" {
-				sw = lipgloss.NewStyle().Foreground(lipgloss.Color(swatches[i])).Render("■") + " "
-			}
-			body = append(body, TruncateANSI(fmt.Sprintf("  %s %d) %s%s", mark, i+1, sw, txtStyle.Render(lbl)), innerW, "…"))
-		}
+func (m *Model) advanceOnboarding(raw string) tea.Cmd {
+	o := m.onb
+	value := strings.TrimSpace(raw)
+	if strings.EqualFold(value, "/skip") {
+		return m.cancelGuidedOnboarding()
 	}
 
+	next := o.step + 1
 	switch o.step {
-	case onbStepName:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("Agent Name"))
-		body = append(body, sty.DialogHint.Width(innerW).Render(
-			fmt.Sprintf("Press Enter to keep '%s', or type a new name for this agent.", o.agentName),
-		))
-
-	case onbStepBackstory:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("Backstory & Persona"))
-		body = append(body, sty.DialogHint.Width(innerW).Render(
-			fmt.Sprintf("Current: %s\nPress Enter to keep it, or type a custom backstory.", o.backstory),
-		))
-
-	case onbStepGender:
-		renderMenu("Gender / Pronouns", []string{
-			"She/Her (female persona)",
-			"He/Him (male persona)",
-			"Neither (neutral)",
-		}, nil)
-
-	case onbStepColor:
-		labels := make([]string, len(onbColorOptions))
-		swatches := make([]string, len(onbColorOptions))
-		for i, c := range onbColorOptions {
-			labels[i] = c.label
-			if c.hex != "custom" {
-				swatches[i] = c.hex
-			}
-		}
-		renderMenu("Accent Color", labels, swatches)
-
-	case onbStepCustomColor:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("Custom Accent Color"))
-		body = append(body, sty.DialogHint.Width(innerW).Render(
-			fmt.Sprintf("Enter hex (#00FFFF), ANSI 0-255, or color name (Enter for '%s').", o.color),
-		))
-
 	case onbStepProvider:
-		labels := make([]string, len(providerPresets))
-		for i, p := range providerPresets {
-			labels[i] = p.label
+		i, ok := onboardingProvider(value)
+		if !ok {
+			return m.showToast(toastWarn, "Choose a listed provider with Up/Down or its number")
 		}
-		renderMenu("Choose LLM Provider & Endpoint", labels, nil)
-		body = append(body, "", sty.DialogHint.Width(innerW).Render("OAuth uses Safari-friendly device code on iPhone"))
-
-	case onbStepBaseURL:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("Custom API Base URL"))
-		body = append(body, sty.DialogHint.Width(innerW).Render(
-			fmt.Sprintf("Press Enter for '%s', or type an OpenAI-compatible URL.", o.baseURL),
-		))
-
+		if i != o.provider {
+			o.provider = i
+			p := providerPresets[i]
+			o.draft.BaseURL, o.draft.Model = p.baseURL, p.model
+			o.apiKey = ""
+			delete(o.inputs, onbStepModel)
+			delete(o.inputs, onbStepBaseURL)
+			delete(o.inputs, onbStepAPIKey)
+		}
+		delete(o.inputs, onbStepProvider)
 	case onbStepModel:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("Model Identifier"))
-		body = append(body, sty.DialogHint.Width(innerW).Render(
-			fmt.Sprintf("Press Enter for '%s', or type any model ID for %s.", o.model, o.baseURL),
-		))
-
+		if value == "" {
+			return m.showToast(toastWarn, "Enter a model identifier")
+		}
+		o.draft.Model = value
+		if !o.usesCustomEndpoint() {
+			next = onbStepAPIKey
+		}
+	case onbStepBaseURL:
+		endpoint, err := url.Parse(value)
+		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+			return m.showToast(toastWarn, "Enter an HTTP or HTTPS API base URL")
+		}
+		if strings.TrimRight(value, "/") != strings.TrimRight(o.draft.BaseURL, "/") {
+			o.apiKey = ""
+			delete(o.inputs, onbStepAPIKey)
+		}
+		o.draft.BaseURL = value
 	case onbStepAPIKey:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("API Key for "+o.agentName))
-		if o.apiKey != "" {
-			body = append(body, sty.DialogHint.Width(innerW).Render("Key already stored in keystore. Press Enter to keep it, paste a new key, or type 'skip'."))
-		} else if llm.IsLocalEndpoint(o.baseURL) {
-			body = append(body, sty.DialogHint.Width(innerW).Render("Local endpoint detected. Press Enter to use 'ollama' placeholder, or enter a key."))
+		if o.usesOAuth() {
+			if !o.authorized {
+				return m.authorizeOnboarding()
+			}
+			o.apiKey = llm.ChatGPTOAuthMarkerKey
 		} else {
-			body = append(body, sty.DialogHint.Width(innerW).Render("Hidden input. Stored securely in your encrypted keystore (or type 'skip')."))
-		}
-
-	case onbStepStreaming:
-		renderMenu("Stream Responses?", []string{
-			"No (Streaming Off — default)",
-			"Yes (Stream tokens live)",
-		}, nil)
-		body = append(body, "", sty.DialogHint.Width(innerW).Render("Defaults: Vision On • Emotions On • NSFW Off (editable anytime via /edit_agent)"))
-
-	case onbStepTools:
-		body = append(body, lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true).Render("Tool Permissions"))
-		for i, t := range o.tools {
-			ptr := " "
-			txtStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
-			if i == o.cursor {
-				ptr = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Secondary)).Bold(true).Render("›")
-				txtStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true)
+			switch {
+			case strings.EqualFold(value, "skip"):
+				o.apiKey = ""
+			case value == "":
+				return m.showToast(toastWarn, "Enter an API key or type skip")
+			default:
+				o.apiKey = value
 			}
-			box := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle)).Render("[ ]")
-			if t.enabled {
-				box = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Success)).Bold(true).Render("[x]")
-			}
-			line := fmt.Sprintf(" %s %s %s  %s", ptr, box, txtStyle.Render(t.label), sty.DialogHint.Render(t.desc))
-			body = append(body, TruncateANSI(line, innerW, "…"))
+			o.inputs[onbStepAPIKey] = value
 		}
+	case onbStepName:
+		if value == "" || strings.ContainsAny(value, "/\\:\r\n") {
+			return m.showToast(toastWarn, "Enter a name without path separators")
+		}
+		if existing, exists := m.orch.Agents.GetAgent(value); exists {
+			if existing.Name != o.origName {
+				return m.showToast(toastWarn, "That agent name is already in use")
+			}
+			value = existing.Name
+		}
+		oldDefault := config.DefaultAgentConfig(o.draft.Name).Backstory
+		newDefault := config.DefaultAgentConfig(value).Backstory
+		if o.draft.Backstory == oldDefault {
+			o.draft.Backstory = newDefault
+		}
+		if o.inputs[onbStepBackstory] == oldDefault {
+			o.inputs[onbStepBackstory] = newDefault
+		}
+		o.draft.Name = value
+	case onbStepBackstory:
+		o.draft.Backstory = value
+		if value == "" {
+			o.draft.Backstory = config.DefaultAgentConfig(o.draft.Name).Backstory
+		}
+	case onbStepColor:
+		o.draft.Color = normalizeAgentColor(value, o.draft.Color)
+		return m.finishGuidedOnboarding()
 	}
-
-	switch {
-	case o.step == onbStepTools:
-		body = append(body, "", sty.DialogHint.Width(innerW).Render("↑/↓ move  •  x toggle  •  Enter save & finish  •  /skip (or Esc): skip"))
-	case o.optionCount() > 0:
-		body = append(body, "", sty.DialogHint.Width(innerW).Render(
-			fmt.Sprintf("↑/↓ or 1-%d + Enter  •  /skip (or Esc): skip onboarding", o.optionCount()),
-		))
-	default:
-		body = append(body, "", sty.DialogHint.Width(innerW).Render("Enter: continue (keep default)  •  /skip (or Esc): skip onboarding"))
+	if o.step != onbStepAPIKey {
+		delete(o.inputs, o.step)
 	}
-
-	return sty.DialogBox.
-		BorderForeground(lipgloss.Color(sty.Palette.Primary)).
-		Width(w).
-		Render(strings.Join(body, "\n"))
+	m.showOnboardingStep(next)
+	return nil
 }
 
-func (m *Model) handleOnboardingSubmit(raw string) (tea.Cmd, bool) {
+func (m *Model) authorizeOnboarding() tea.Cmd {
 	o := m.onb
-	if o == nil {
-		m.mode = modeChat
-		m.refreshPromptAndSuggestions()
-		return nil, false
+	if o.auth != nil {
+		return nil
 	}
-	trimmed := strings.TrimSpace(raw)
-
-	if strings.EqualFold(trimmed, "/skip") {
-		if o.step <= onbStepAPIKey {
-			m.onb = nil
-			m.mode = modeChat
-			m.pendingInitialPrompt = ""
-			m.resetActiveInput()
-			m.refreshPromptAndSuggestions()
-			m.syncLayout()
-			return m.showToast(toastInfo, "Skipped onboarding (run /onboarding anytime)"), false
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	auth := &onboardingAuth{cancel: cancel}
+	o.auth = auth
+	store, hooks := m.orch.OAuth, m.hooks
+	return func() tea.Msg {
+		defer cancel()
+		if store.HasValidToken(ctx) {
+			return onboardingAuthDoneMsg{auth: auth}
 		}
-		return m.finishGuidedOnboarding(), false
+		err := ctx.Err()
+		if err == nil {
+			err = store.RunAuth(ctx, "", func(link, code string) {
+				hooks.send(onboardingAuthPromptMsg{auth: auth, url: link, code: code})
+			})
+		}
+		return onboardingAuthDoneMsg{auth: auth, err: err}
 	}
+}
 
+func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, height int) string {
+	w := minInt(maxInt(24, width-4), 88)
+	innerW := w - 4
+	number := int(o.step) + 1
+	if o.step >= onbStepAPIKey {
+		number--
+	}
+	header := sty.ToastInfo.Render(fmt.Sprintf("SETUP %d/6", number)) + " " + sty.DialogTitle.Render("Onboarding")
+
+	var title, hint string
+	var options []string
 	switch o.step {
-	case onbStepName:
-		if trimmed != "" {
-			oldDefault := defaultBackstoryFor(o.agentName)
-			if !strings.EqualFold(trimmed, o.origName) {
-				if existing, exists := m.orch.Agents.GetAgent(trimmed); exists && !o.isNewAgent {
-					o.origName = existing.Name
-					o.backstory = existing.Backstory
-					o.pronouns = existing.Pronouns
-					o.color = normalizeAgentColor(existing.Color, "#00FFFF")
-					o.baseURL = existing.BaseURL
-					o.model = existing.Model
-					o.apiKey = m.orch.Keystore.GetAgentAPIKey(existing.Name, false)
-					if existing.EnableStreaming != nil {
-						o.enableStreaming = *existing.EnableStreaming
-					}
-					o.tools = m.buildOnboardingTools(existing)
-				} else if exists {
-					return m.showToast(toastWarn, fmt.Sprintf("Agent '%s' already exists; pick another name", existing.Name)), false
-				}
-			}
-			o.agentName = trimmed
-			if strings.TrimSpace(o.backstory) == "" || o.backstory == oldDefault {
-				o.backstory = defaultBackstoryFor(o.agentName)
-			}
-		}
-		o.step = onbStepBackstory
-
-	case onbStepBackstory:
-		if trimmed != "" {
-			o.backstory = trimmed
-		} else if strings.TrimSpace(o.backstory) == "" {
-			o.backstory = defaultBackstoryFor(o.agentName)
-		}
-		o.step = onbStepGender
-		switch strings.ToLower(strings.TrimSpace(o.pronouns)) {
-		case "he/him":
-			o.cursor = 1
-		case "neither":
-			o.cursor = 2
-		default:
-			o.cursor = 0
-		}
-
-	case onbStepGender:
-		idx := o.cursor
-		if trimmed != "" {
-			switch strings.ToLower(trimmed) {
-			case "1", "she", "she/her", "female":
-				idx = 0
-			case "2", "he", "he/him", "male":
-				idx = 1
-			case "3", "neither", "neutral":
-				idx = 2
-			default:
-				return m.showToast(toastWarn, "Enter 1-3 or use ↑/↓"), false
-			}
-		}
-		switch idx {
-		case 1:
-			o.pronouns = "he/him"
-		case 2:
-			o.pronouns = "neither"
-			o.enableNSFW = false
-		default:
-			o.pronouns = "she/her"
-		}
-		o.step = onbStepColor
-		o.cursor = 0
-		for i, c := range onbColorOptions {
-			if c.hex != "custom" && strings.EqualFold(c.hex, o.color) {
-				o.cursor = i
-				break
-			}
-		}
-
-	case onbStepColor:
-		idx := o.cursor
-		if trimmed != "" {
-			if n, err := strconv.Atoi(trimmed); err == nil && n >= 1 && n <= len(onbColorOptions) {
-				idx = n - 1
-			} else {
-				matched := false
-				low := strings.ToLower(trimmed)
-				for i, c := range onbColorOptions {
-					if strings.Contains(strings.ToLower(c.label), low) {
-						idx = i
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					o.color = normalizeAgentColor(trimmed, o.color)
-					idx = -1
-				}
-			}
-		}
-		if idx >= 0 && idx < len(onbColorOptions) {
-			chosen := onbColorOptions[idx]
-			if chosen.hex == "custom" {
-				o.step = onbStepCustomColor
-				break
-			}
-			o.color = chosen.hex
-		}
-		o.step = onbStepProvider
-		o.cursor = 0
-		for i, p := range providerPresets {
-			if p.id == o.presetID {
-				o.cursor = i
-				break
-			}
-		}
-
-	case onbStepCustomColor:
-		if trimmed != "" {
-			o.color = normalizeAgentColor(trimmed, o.color)
-		}
-		o.step = onbStepProvider
-		o.cursor = 0
-		for i, p := range providerPresets {
-			if p.id == o.presetID {
-				o.cursor = i
-				break
-			}
-		}
-
 	case onbStepProvider:
-		idx := o.cursor
-		if trimmed != "" {
-			if n, err := strconv.Atoi(trimmed); err == nil && n >= 1 && n <= len(providerPresets) {
-				idx = n - 1
-			} else {
-				matched := false
-				low := strings.ToLower(trimmed)
-				for i, p := range providerPresets {
-					if strings.EqualFold(p.id, low) || strings.Contains(strings.ToLower(p.label), low) {
-						idx = i
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					return m.showToast(toastWarn, fmt.Sprintf("Enter 1-%d or use ↑/↓", len(providerPresets))), false
-				}
+		title = "Provider"
+		active, ok := onboardingProvider(typed)
+		if !ok {
+			active = o.provider
+		}
+		count := min(len(providerPresets), max(1, height-12))
+		start := min(max(0, active-count/2), len(providerPresets)-count)
+		for i := start; i < start+count; i++ {
+			marker := "  "
+			if i == active {
+				marker = "› "
 			}
+			line := TruncateANSI(fmt.Sprintf("%s%d. %s", marker, i+1, providerPresets[i].label), innerW, "…")
+			if i == active {
+				line = sty.DialogTitle.Render(line)
+			}
+			options = append(options, line)
 		}
-		if idx < 0 || idx >= len(providerPresets) {
-			idx = 0
-		}
-		p := providerPresets[idx]
-		changedPreset := o.presetID != p.id
-		o.presetID = p.id
-		if changedPreset || strings.TrimSpace(o.baseURL) == "" {
-			o.baseURL = p.baseURL
-		}
-		if changedPreset || strings.TrimSpace(o.model) == "" {
-			o.model = p.model
-		}
-		if p.id == "custom" {
-			o.step = onbStepBaseURL
-		} else {
-			o.step = onbStepModel
-		}
-
-	case onbStepBaseURL:
-		if trimmed != "" {
-			o.baseURL = trimmed
-		}
-		o.step = onbStepModel
-
+		hint = "↑/↓ Choose a provider"
 	case onbStepModel:
-		if trimmed != "" {
-			o.model = trimmed
-		}
-		if o.presetID == "oauth" || strings.Contains(strings.ToLower(o.baseURL), "chatgpt.com") {
-			o.apiKey = llm.ChatGPTOAuthMarkerKey
-			o.step = onbStepStreaming
-			o.cursor = 0
-			if o.enableStreaming {
-				o.cursor = 1
-			}
-		} else {
-			o.step = onbStepAPIKey
-		}
-
+		title = "Model Name"
+		hint = "Use the provider's exact model identifier."
+	case onbStepBaseURL:
+		title = "Custom API Endpoint"
+		hint = "Enter the OpenAI-compatible API base URL."
 	case onbStepAPIKey:
-		if strings.EqualFold(trimmed, "skip") {
-			o.apiKey = ""
-		} else if trimmed != "" {
-			o.apiKey = trimmed
-		} else if o.apiKey == "" {
-			if llm.IsLocalEndpoint(o.baseURL) {
-				o.apiKey = "ollama"
-			} else {
-				return m.showToast(toastWarn, "API key required (type 'skip' or '/skip' to skip)"), false
-			}
-		}
-		o.step = onbStepStreaming
-		o.cursor = 0
-		if o.enableStreaming {
-			o.cursor = 1
-		}
-
-	case onbStepStreaming:
-		idx := o.cursor
-		if trimmed != "" {
-			switch strings.ToLower(trimmed) {
-			case "1", "n", "no", "false", "off":
-				idx = 0
-			case "2", "y", "yes", "true", "on":
-				idx = 1
-			default:
-				return m.showToast(toastWarn, "Enter 1/no or 2/yes"), false
-			}
-		}
-		o.enableStreaming = (idx == 1)
-		o.step = onbStepTools
-		o.cursor = 0
-
-	case onbStepTools:
-		if trimmed != "" {
-			for _, tok := range strings.Split(trimmed, ",") {
-				if n, err := strconv.Atoi(strings.TrimSpace(tok)); err == nil && n >= 1 && n <= len(o.tools) {
-					o.tools[n-1].enabled = !o.tools[n-1].enabled
+		title = "API Key"
+		hint = "Hidden input. Type skip to continue without a key."
+		if o.usesOAuth() {
+			title = "ChatGPT OAuth"
+			hint = "Continue to sign in with your browser."
+			switch {
+			case o.authorized:
+				hint = "Signed in. Continue to the agent profile."
+			case o.auth != nil && o.auth.url != "":
+				if o.auth.code != "" {
+					hint = "Code: " + o.auth.code + "\n" + o.auth.url
+				} else {
+					hint = o.auth.url
 				}
+			case o.auth != nil:
+				hint = "Waiting for authorization…"
 			}
 		}
-		return m.finishGuidedOnboarding(), false
+	case onbStepName:
+		title = "Agent Name"
+	case onbStepBackstory:
+		title = "Agent Backstory"
+		hint = "Shift+Enter adds a new line."
+	case onbStepColor:
+		title = "Agent Color"
+		hint = "Use a hex code, ANSI color number, or a name such as cyan."
 	}
 
-	m.refreshPromptAndSuggestions()
-	m.syncLayout()
-	return nil, false
+	body := []string{header, sty.DialogTitle.Render(title)}
+	body = append(body, options...)
+	if hint != "" {
+		body = append(body, sty.DialogHint.Width(innerW).Render(hint))
+	}
+	footer := "← Back  → Next  Esc Cancel"
+	if o.step == onbStepProvider {
+		footer = "→ Next  Esc Cancel"
+	} else if o.step == onbStepColor {
+		footer = "← Back  Enter Save  Esc Cancel"
+	}
+	if o.step != onbStepProvider && (!o.usesOAuth() || o.step != onbStepAPIKey) {
+		footer += "\nCtrl+B/F moves the cursor"
+	}
+	body = append(body, sty.DialogHint.Width(innerW).Render(footer))
+	return sty.DialogBox.Width(w).Render(strings.Join(body, "\n"))
 }
 
 func (m *Model) finishGuidedOnboarding() tea.Cmd {
 	o := m.onb
-	m.onb = nil
-	m.mode = modeChat
-	m.resetActiveInput()
-	if o == nil {
-		m.refreshPromptAndSuggestions()
-		return nil
-	}
-
-	draft := config.DefaultAgentConfig(o.agentName)
-	if !o.isNewAgent {
-		if existing, ok := m.orch.Agents.GetAgent(o.origName); ok {
-			draft = existing
-		}
-	}
-	draft.Name = strings.TrimSpace(o.agentName)
-	if draft.Name == "" {
-		draft.Name = "Rita"
-	}
-	draft.Backstory = strings.TrimSpace(o.backstory)
-	if draft.Backstory == "" {
-		draft.Backstory = defaultBackstoryFor(draft.Name)
-	}
-	draft.Pronouns = o.pronouns
-	draft.Color = normalizeAgentColor(o.color, draft.Color)
-	draft.BaseURL = strings.TrimSpace(o.baseURL)
-	draft.Model = strings.TrimSpace(o.model)
-	draft.IsCapableVision = o.visionCapable
-	es := o.enableStreaming
-	draft.EnableStreaming = &es
-	draft.EnableEmotions = o.enableEmotions
-	draft.EnableNSFWAffect = o.enableNSFW && o.enableEmotions && !strings.EqualFold(draft.Pronouns, "neither")
-
-	managed := map[string]bool{}
-	for _, t := range o.tools {
-		managed[t.name] = true
-	}
-	var disabledTools, enabledTools []string
-	for _, d := range draft.DisabledTools {
-		if !managed[d] && !containsStr(disabledTools, d) {
-			disabledTools = append(disabledTools, d)
-		}
-	}
-	for _, e := range draft.EnabledTools {
-		if !managed[e] && !containsStr(enabledTools, e) {
-			enabledTools = append(enabledTools, e)
-		}
-	}
-	for _, t := range o.tools {
-		if strings.HasPrefix(t.name, config.MCPToolPrefix) &&
-			t.enabled && draft.ConfiguredToolPermission(t.name) == config.ToolDefault {
-			// Keep an existing armed-only grant when the setup toggle was left on.
-			continue
-		}
-		if t.enabled {
-			if t.highPriv && !containsStr(enabledTools, t.name) {
-				enabledTools = append(enabledTools, t.name)
-			}
-		} else if !containsStr(disabledTools, t.name) {
-			disabledTools = append(disabledTools, t.name)
-		}
-	}
-	draft.DisabledTools = disabledTools
-	draft.EnabledTools = enabledTools
-
-	isOAuth := llm.IsChatGPTOAuthAgent(draft) || o.presetID == "oauth"
-	apiKey := strings.TrimSpace(o.apiKey)
-	if isOAuth && apiKey == "" {
-		apiKey = llm.ChatGPTOAuthMarkerKey
-	}
-
+	draft := o.draft
 	if err := m.orch.Agents.SaveAgent(draft); err != nil {
-		m.appendLog("Setup", "Failed to save agent: "+err.Error())
-		m.refreshPromptAndSuggestions()
-		m.syncLayout()
-		return m.showToast(toastError, "Failed to save agent")
+		return m.showToast(toastError, "Failed to save agent: "+err.Error())
 	}
-	if !o.isNewAgent && o.origName != "" && !strings.EqualFold(o.origName, draft.Name) {
-		m.orch.Agents.DeleteAgent(o.origName)
-		_ = m.orch.Keystore.SetAgentAPIKey(o.origName, false, "")
-		_ = m.orch.Keystore.SetAgentAPIKey(o.origName, true, "")
-	}
-	if apiKey != "" {
-		if err := m.orch.Keystore.SetAgentAPIKey(draft.Name, false, apiKey); err != nil {
-			m.appendLog("Keystore", "Save failed: "+err.Error())
+	ks := m.orch.Keystore
+	if ks.GetAgentAPIKey(draft.Name, false) != o.apiKey {
+		if err := ks.SetAgentAPIKey(draft.Name, false, o.apiKey); err != nil {
+			return m.showToast(toastError, "Failed to save credentials: "+err.Error())
 		}
+	}
+	if o.origName != "" && o.origName != draft.Name {
+		if ks.AgentKeyringUser(o.origName, true) != ks.AgentKeyringUser(draft.Name, true) {
+			if backupKey := ks.GetAgentAPIKey(o.origName, true); backupKey != "" {
+				if err := ks.SetAgentAPIKey(draft.Name, true, backupKey); err != nil {
+					return m.showToast(toastError, "Failed to move backup credentials: "+err.Error())
+				}
+			}
+			_ = ks.SetAgentAPIKey(o.origName, true, "")
+			_ = ks.SetAgentAPIKey(o.origName, false, "")
+		}
+		m.orch.Agents.DeleteAgent(o.origName)
 	}
 	_ = m.orch.Agents.SetDefaultAgentName(draft.Name)
 	m.orch.SelectAgent(draft.Name)
 
-	summary := fmt.Sprintf("Configured agent '%s' (%s, %s, streaming=%v, %s @ %s).",
-		draft.Name, draft.Pronouns, draft.Color, draft.StreamingEnabled(), draft.Model, draft.BaseURL)
-	m.appendLog("Setup", summary)
+	m.onb = nil
+	m.mode = modeChat
+	m.resetActiveInput()
+	m.appendLog("Setup", fmt.Sprintf("Configured %s with %s.", draft.Name, draft.Model))
 	m.refreshPromptAndSuggestions()
 	m.syncLayout()
 
-	var cmds []tea.Cmd
-	cmds = append(cmds, m.showToast(toastSuccess, "Configured "+draft.Name))
-	if isOAuth && !m.orch.OAuth.HasValidToken(context.Background()) {
-		cmds = append(cmds, m.runOAuthCmd(""))
-	} else if apiKey != "" || m.orch.Keystore.GetAgentAPIKey(draft.Name, false) != "" {
+	cmds := []tea.Cmd{m.showToast(toastSuccess, "Configured "+draft.Name)}
+	if o.apiKey != "" && !o.usesOAuth() {
 		cmds = append(cmds, m.verifyAgentCmd(draft))
 	}
 	if m.pendingInitialPrompt != "" {
