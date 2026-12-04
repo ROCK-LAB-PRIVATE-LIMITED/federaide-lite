@@ -15,8 +15,8 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
- 
- package tools
+
+package tools
 
 import (
 	"bufio"
@@ -1037,15 +1037,17 @@ func tokenizeInline(line string) []textSpan {
 }
 
 type wordChunk struct {
-	text   string
-	bold   bool
-	italic bool
-	code   bool
-	strike bool
-	link   string
-	space  bool
-	width  float64
-	math   *mathBox
+	text       string
+	bold       bool
+	italic     bool
+	code       bool
+	strike     bool
+	link       string
+	space      bool
+	width      float64
+	math       *mathBox
+	shaped     *pdfShapedRun
+	useBuiltin bool
 }
 
 func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBold, baseItalic bool, codeSize, maxW float64) [][]wordChunk {
@@ -1072,21 +1074,22 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 		}
 		parts := splitPreserveSpaces(sp.text)
 		for _, pt := range parts {
-			isSp := pt == " "
-			width := measureTextWidth(pt, fam, b, it, ttf, sz)
-			if sp.code && !isSp {
-				width += 3.0
+			for _, chunk := range w.splitPDFText(pt, ttf) {
+				chunk.bold, chunk.italic, chunk.code, chunk.strike, chunk.link = b, it, sp.code, sp.strike, sp.link
+				chunk.space = chunk.text == " "
+				measureFont := ttf
+				if chunk.useBuiltin {
+					measureFont = nil
+				}
+				chunk.width = measureTextWidth(chunk.text, fam, b, it, measureFont, sz)
+				if run := chunk.shaped; run != nil {
+					chunk.width = float64(run.width) * sz / float64(run.face.UnitsPerEm())
+				}
+				if sp.code && !chunk.space {
+					chunk.width += 3.0
+				}
+				tokens = append(tokens, chunk)
 			}
-			tokens = append(tokens, wordChunk{
-				text:   pt,
-				bold:   b,
-				italic: it,
-				code:   sp.code,
-				strike: sp.strike,
-				link:   sp.link,
-				space:  isSp,
-				width:  width,
-			})
 		}
 	}
 
@@ -1110,14 +1113,29 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 		if curW+tok.width > maxW && len(cur) > 0 && !tok.space {
 			flush()
 		}
-		if tok.width > maxW && !tok.space && tok.math == nil {
+		if tok.shaped != nil && tok.width > maxW {
+			size := st.fontSize
+			if tok.code {
+				size = codeSize
+			}
+			pieces := splitWideShapedChunk(tok, size, maxW)
+			for i, piece := range pieces {
+				cur = append(cur, piece)
+				curW += piece.width
+				if i+1 < len(pieces) {
+					flush()
+				}
+			}
+			continue
+		}
+		if tok.width > maxW && !tok.space && tok.math == nil && tok.shaped == nil {
 			fam := st.fontFamily
 			sz := st.fontSize
 			var ttf *parsedTTF
 			if tok.code {
 				fam = "mono"
 				sz = codeSize
-			} else {
+			} else if !tok.useBuiltin {
 				_, ttf = w.resolveFont(st, tok.bold, tok.italic)
 			}
 			var piece strings.Builder
@@ -1125,7 +1143,7 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 				cand := piece.String() + string(r)
 				if measureTextWidth(cand, fam, tok.bold, tok.italic, ttf, sz) > maxW && piece.Len() > 0 {
 					pw := measureTextWidth(piece.String(), fam, tok.bold, tok.italic, ttf, sz)
-					cur = append(cur, wordChunk{text: piece.String(), bold: tok.bold, italic: tok.italic, code: tok.code, strike: tok.strike, link: tok.link, width: pw})
+					cur = append(cur, wordChunk{text: piece.String(), bold: tok.bold, italic: tok.italic, code: tok.code, strike: tok.strike, link: tok.link, width: pw, useBuiltin: tok.useBuiltin})
 					flush()
 					piece.Reset()
 				}
@@ -1133,7 +1151,7 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 			}
 			if piece.Len() > 0 {
 				pw := measureTextWidth(piece.String(), fam, tok.bold, tok.italic, ttf, sz)
-				cur = append(cur, wordChunk{text: piece.String(), bold: tok.bold, italic: tok.italic, code: tok.code, strike: tok.strike, link: tok.link, width: pw})
+				cur = append(cur, wordChunk{text: piece.String(), bold: tok.bold, italic: tok.italic, code: tok.code, strike: tok.strike, link: tok.link, width: pw, useBuiltin: tok.useBuiltin})
 				curW = pw
 			}
 			continue
@@ -1156,6 +1174,8 @@ func coalesceLineChunks(line []wordChunk) []wordChunk {
 		if len(out) > 0 {
 			prev := &out[len(out)-1]
 			canMerge := !prev.code && !ch.code &&
+				prev.shaped == nil && ch.shaped == nil &&
+				prev.useBuiltin == ch.useBuiltin &&
 				prev.math == nil && ch.math == nil &&
 				prev.bold == ch.bold &&
 				prev.italic == ch.italic &&
@@ -1216,17 +1236,19 @@ type bufferedPage struct {
 }
 
 type streamingPDFWriter struct {
-	f         *os.File
-	bw        *bufio.Writer
-	offset    int64
-	offsets   map[int]int64
-	nextObjID int
-	style     pdfStyleSheet
-	lowMem    bool
-	fonts     *fontResolver
-	pages     []bufferedPage
-	imgCache  map[string]pdfImageRef
-	imgSeq    int
+	f              *os.File
+	bw             *bufio.Writer
+	offset         int64
+	offsets        map[int]int64
+	nextObjID      int
+	style          pdfStyleSheet
+	lowMem         bool
+	fonts          *fontResolver
+	unicodePages   []*pdfGlyphPage
+	missingUnicode bool
+	pages          []bufferedPage
+	imgCache       map[string]pdfImageRef
+	imgSeq         int
 
 	pageStream bytes.Buffer
 	pageAnnots []pdfLinkAnnot
@@ -1381,6 +1403,10 @@ func (w *streamingPDFWriter) finish() error {
 
 	customFontIDs, err := w.writeEmbeddedFonts()
 	if err != nil {
+		_ = w.f.Close()
+		return err
+	}
+	if err := w.writeUnicodeFonts(customFontIDs); err != nil {
 		_ = w.f.Close()
 		return err
 	}
@@ -1738,6 +1764,11 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 					lineDesc = ch.math.descent
 				}
 			}
+			if run := ch.shaped; run != nil {
+				scale := st.fontSize / float64(run.face.UnitsPerEm())
+				lineAsc = math.Max(lineAsc, float64(run.face.Ascent())*scale)
+				lineDesc = math.Max(lineDesc, -float64(run.face.Descent())*scale)
+			}
 		}
 		if lineAsc+lineDesc+2.0 > lineAdvance {
 			lineAdvance = lineAsc + lineDesc + 2.0
@@ -1762,7 +1793,11 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 
 		baseY := w.curY - lineAsc
 		curX := startX
-		for _, ch := range line {
+		positions := pdfBidiChunkPositions(line, startX)
+		for i, ch := range line {
+			if positions != nil {
+				curX = positions[i]
+			}
 			if ch.math != nil {
 				if ch.math.draw != nil {
 					ch.math.draw(w, curX, baseY, st.color)
@@ -1798,6 +1833,13 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 			} else {
 				fRef, _ = w.resolveFont(st, isBold, isItalic)
 			}
+			if ch.useBuiltin {
+				family := st.fontFamily
+				if ch.code {
+					family = "mono"
+				}
+				fRef = selectFontRef(family, isBold, isItalic)
+			}
 			if ch.link != "" && w.style.link.color.set {
 				col = w.style.link.color
 			}
@@ -1805,8 +1847,11 @@ func (w *streamingPDFWriter) drawWrappedLines(lines [][]wordChunk, x, maxW float
 			if ch.code {
 				tx += 1.5
 			}
-			w.pageStream.WriteString(fmt.Sprintf("BT /%s %.2f Tf %.3f %.3f %.3f rg %.2f %.2f Td %s Tj ET\n",
-				fRef, sz, col.r, col.g, col.b, tx, baseY, pdfEscapeWinAnsi(toWinAnsiBytes(ch.text))))
+			if ch.shaped != nil {
+				w.drawShapedText(ch.shaped, ch.text, tx, baseY, sz, col)
+			} else {
+				w.drawWinAnsiText(fRef, ch.text, tx, baseY, sz, col)
+			}
 			if ch.link != "" {
 				w.drawLine(curX, baseY-1.5, curX+ch.width, baseY-1.5, col, 0.6)
 				w.pageAnnots = append(w.pageAnnots, pdfLinkAnnot{
@@ -2058,7 +2103,7 @@ func renderMarkdownToPDFCore(
 		if len(wrapped) == 0 {
 			return
 		}
-		fRef, _ := w.resolveFont(st, false, false)
+		fRef, preferred := w.resolveFont(st, false, false)
 		w.curY -= st.marginTop
 		idx := 0
 		for idx < len(wrapped) {
@@ -2080,8 +2125,20 @@ func renderMarkdownToPDFCore(
 			w.curY -= pad
 			for _, ln := range chunk {
 				baseY := w.curY - st.fontSize*0.85
-				w.pageStream.WriteString(fmt.Sprintf("BT /%s %.2f Tf %.3f %.3f %.3f rg %.2f %.2f Td %s Tj ET\n",
-					fRef, st.fontSize, st.color.r, st.color.g, st.color.b, w.style.marginLeft+pad, baseY, pdfEscapeWinAnsi(toWinAnsiBytes(ln))))
+				x := w.style.marginLeft + pad
+				for _, part := range w.splitPDFText(ln, preferred) {
+					if run := part.shaped; run != nil {
+						w.drawShapedText(run, part.text, x, baseY, st.fontSize, st.color)
+						x += float64(run.width) * st.fontSize / float64(run.face.UnitsPerEm())
+					} else {
+						ref, measureFont := fRef, preferred
+						if part.useBuiltin {
+							ref, measureFont = selectFontRef(st.fontFamily, false, false), nil
+						}
+						w.drawWinAnsiText(ref, part.text, x, baseY, st.fontSize, st.color)
+						x += measureTextWidth(part.text, st.fontFamily, false, false, measureFont, st.fontSize)
+					}
+				}
 				w.curY -= lh
 			}
 			w.curY -= pad
@@ -2475,6 +2532,9 @@ func renderMarkdownToPDFCore(
 	msg += ")"
 	if len(imgWarnings) > 0 {
 		msg += "\nImage warnings: " + strings.Join(imgWarnings, "; ")
+	}
+	if w.missingUnicode {
+		msg += "\nFont warning: Some characters had no compatible installed font. Add a font with those glyphs to the workspace's fonts folder."
 	}
 	debuglog.Log("mkpdf.done out=%s pages=%d bytes=%d imgs=%d fonts=%d", dispOut, w.pageCount, sizeBytes, imgCount, len(fonts.embedList))
 	return msg, nil

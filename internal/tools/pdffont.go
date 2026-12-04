@@ -790,6 +790,7 @@ type fontResolver struct {
 	failed       map[string]bool
 	embedRefs    map[*parsedTTF]string
 	embedList    []*parsedTTF
+	unicode      *pdfFontCatalog
 }
 
 func newFontResolver(ctx context.Context, workspaceDir string, faces []fontFaceSpec, importURLs []string, lowMem bool) *fontResolver {

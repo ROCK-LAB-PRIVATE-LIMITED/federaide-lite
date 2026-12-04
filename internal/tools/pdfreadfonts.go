@@ -2,10 +2,13 @@ package tools
 
 import (
 	_ "embed"
+	"encoding/binary"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/go-opentype/opentype"
+	"github.com/go-pdfkit/pdffont"
 	"github.com/go-pdfkit/reader"
 )
 
@@ -20,18 +23,18 @@ var standardSymbol = sync.OnceValues(func() (*opentype.Font, error) {
 // TeX math fonts can use the embedded program's encoding without declaring
 // an Encoding dictionary. The PDF default Latin encoding then draws the
 // wrong glyphs wherever the two encodings disagree.
-func preparePDFPageFonts(doc *reader.Document, pageNum int) error {
+func preparePDFPageFonts(doc *reader.Document, pageNum int, fonts *pdfFontCatalog) error {
 	page, err := doc.Page(pageNum)
 	if err != nil {
 		return err
 	}
 	resources, _ := doc.GetDict(page, "Resources")
 	visited := make(map[reader.Ref]bool)
-	preparePDFResources(doc, resources, visited, 0)
+	preparePDFResources(doc, resources, visited, 0, fonts)
 	return nil
 }
 
-func preparePDFResources(doc *reader.Document, resources reader.Dict, visited map[reader.Ref]bool, depth int) {
+func preparePDFResources(doc *reader.Document, resources reader.Dict, visited map[reader.Ref]bool, depth int, catalog *pdfFontCatalog) {
 	if resources == nil || depth >= 32 {
 		return
 	}
@@ -39,7 +42,11 @@ func preparePDFResources(doc *reader.Document, resources reader.Dict, visited ma
 		for _, entry := range fonts {
 			value, err := doc.Resolve(entry)
 			if font, ok := reader.ToDict(value); err == nil && ok {
-				preparePDFSimpleFont(doc, font)
+				if subtype, _ := reader.ToName(font.Get("Subtype")); subtype == "Type0" {
+					preparePDFCompositeFallback(doc, font, catalog)
+				} else {
+					preparePDFSimpleFont(doc, font)
+				}
 			}
 		}
 	}
@@ -55,10 +62,152 @@ func preparePDFResources(doc *reader.Document, resources reader.Dict, visited ma
 			value, err := doc.Resolve(entry)
 			if stream, ok := reader.ToStream(value); err == nil && ok {
 				nested, _ := doc.GetDict(stream.Dict, "Resources")
-				preparePDFResources(doc, nested, visited, depth+1)
+				preparePDFResources(doc, nested, visited, depth+1, catalog)
 			}
 		}
 	}
+}
+
+// A PDF without a font program can still carry a Unicode map. Use that map to
+// match the document's CIDs to the substitute font's glyph IDs. Embedded fonts
+// already carry the shaped glyphs and retain their original mapping.
+func preparePDFCompositeFallback(doc *reader.Document, font reader.Dict, catalog *pdfFontCatalog) {
+	encoding, _ := doc.Resolve(font.Get("Encoding"))
+	if encoding != reader.Name("Identity-H") {
+		return
+	}
+	descendants, _ := doc.Resolve(font.Get("DescendantFonts"))
+	children, _ := reader.ToArray(descendants)
+	if len(children) == 0 {
+		return
+	}
+	child, _ := doc.Resolve(children[0])
+	cidFont, ok := reader.ToDict(child)
+	if !ok {
+		return
+	}
+	desc, _ := doc.GetDict(cidFont, "FontDescriptor")
+	if desc["FontFile"] != nil || desc["FontFile2"] != nil || desc["FontFile3"] != nil {
+		return
+	}
+	value, _ := doc.Resolve(font.Get("ToUnicode"))
+	stream, ok := reader.ToStream(value)
+	if !ok {
+		return
+	}
+	decoded := doc.DecodeStreamRecoveringLimit(stream, 256<<10)
+	if decoded.Recovered || decoded.Image != "" {
+		return
+	}
+	mapping := pdffont.ReadToUnicode(decoded.Data)
+	counts := make(map[rune]int)
+	for _, text := range mapping {
+		for _, char := range text {
+			if needsPDFUnicode(char) && !isPDFTextControl(char) {
+				counts[char]++
+			}
+		}
+	}
+	if len(counts) == 0 {
+		return
+	}
+	runes := make([]rune, 0, len(counts))
+	for char := range counts {
+		runes = append(runes, char)
+	}
+	sort.Slice(runes, func(i, j int) bool {
+		if counts[runes[i]] == counts[runes[j]] {
+			return runes[i] < runes[j]
+		}
+		return counts[runes[i]] > counts[runes[j]]
+	})
+	var substitute *pdfUnicodeFace
+	bestCount := 0
+	seen := make(map[*pdfUnicodeFace]bool)
+	for _, char := range runes[:min(8, len(runes))] {
+		face := catalog.fontFor(char)
+		if face == nil || face.IsCIDKeyed() || seen[face] {
+			continue
+		}
+		seen[face] = true
+		score := 0
+		for r, count := range counts {
+			if face.covers(r) {
+				score += count
+			}
+		}
+		if score > bestCount {
+			substitute, bestCount = face, score
+		}
+	}
+	if substitute == nil {
+		return
+	}
+	glyphs := make(map[int]opentype.GlyphIndex)
+	last := 0
+	for cid, text := range mapping {
+		if cid < 0 || cid > 65535 {
+			continue
+		}
+		if gid := pdfFallbackGlyph(substitute, text); gid != 0 {
+			glyphs[cid] = gid
+			last = max(last, cid)
+		}
+	}
+	if len(glyphs) == 0 {
+		return
+	}
+	cidMap := make([]byte, (last+1)*2)
+	widths := make(reader.Array, 0, len(glyphs)*2)
+	for cid := 0; cid <= last; cid++ {
+		if gid, ok := glyphs[cid]; ok {
+			binary.BigEndian.PutUint16(cidMap[cid*2:], uint16(gid))
+			if cidFont["W"] == nil {
+				width := 1000 * substitute.face.AdvanceIndex(gid) / substitute.UnitsPerEm()
+				widths = append(widths, reader.Integer(cid), reader.Array{reader.Integer(width)})
+			}
+		}
+	}
+	baseFont, _ := reader.ToName(font.Get("BaseFont"))
+	newDesc := reader.Dict{"Type": reader.Name("FontDescriptor"), "FontName": baseFont}
+	for key, value := range desc {
+		newDesc[key] = value
+	}
+	if string(substitute.raw[:4]) == "OTTO" {
+		newDesc["FontFile3"] = &reader.Stream{Dict: reader.Dict{"Subtype": reader.Name("OpenType")}, Raw: substitute.raw}
+	} else {
+		newDesc["FontFile2"] = &reader.Stream{Dict: reader.Dict{}, Raw: substitute.raw}
+	}
+	cidFont["FontDescriptor"] = newDesc
+	cidFont["Subtype"] = reader.Name("CIDFontType2")
+	cidFont["CIDToGIDMap"] = &reader.Stream{Dict: reader.Dict{}, Raw: cidMap}
+	if len(widths) > 0 {
+		cidFont["W"] = widths
+	}
+}
+
+func pdfFallbackGlyph(face *pdfUnicodeFace, text string) opentype.GlyphIndex {
+	var first rune
+	count := 0
+	for _, next := range text {
+		if count == 0 {
+			first = next
+		}
+		count++
+	}
+	if count == 1 {
+		gid, _ := face.GlyphIndex(first)
+		return gid
+	}
+	// Some PDFs map one CID to an entire conjunct. A single shaped glyph can
+	// stand in for it directly, but a general run can't fit one CID.
+	if count > 1 && count <= 16 && face.coversText(text) {
+		glyphs := face.shape(text).glyphs
+		if len(glyphs) == 1 && !glyphs[0].Invisible {
+			return glyphs[0].GID
+		}
+	}
+	return 0
 }
 
 func preparePDFSimpleFont(doc *reader.Document, font reader.Dict) {

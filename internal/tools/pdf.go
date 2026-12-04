@@ -78,13 +78,13 @@ type renderedPDF struct {
 	total int
 }
 
-func renderSinglePDFPage(doc *reader.Document, pageNum int, outPath, tempDir string, options render.Options) (retErr error) {
+func renderSinglePDFPage(doc *reader.Document, pageNum int, outPath, tempDir string, options render.Options, fonts *pdfFontCatalog) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			retErr = fmt.Errorf("panic rendering page %d: %v", pageNum, r)
 		}
 	}()
-	if err := preparePDFPageFonts(doc, pageNum); err != nil {
+	if err := preparePDFPageFonts(doc, pageNum, fonts); err != nil {
 		return err
 	}
 	img, err := render.Page(doc, pageNum, options)
@@ -283,8 +283,12 @@ func renderPDFToPNGs(ctx context.Context, pdfPath string, dpi float64, request p
 	if err != nil {
 		return renderedPDF{}, fmt.Errorf("read PDF: %w", err)
 	}
-	// Older cache entries can be missing glyphs from Symbol and embedded math fonts.
-	outDir := filepath.Join(config.SysDir(), "pdf_pages", fmt.Sprintf("v3_%s_%gdpi_%dpx", hashPrefix, dpi, maxPixels))
+	// Old cached pages predate Unicode font substitution.
+	cacheKey := fmt.Sprintf("v4_%s_%gdpi_%dpx", hashPrefix, dpi, maxPixels)
+	if info, err := os.Stat(filepath.Join(filepath.Dir(pdfPath), "fonts")); err == nil && info.IsDir() {
+		cacheKey += fmt.Sprintf("_fonts%x", info.ModTime().UnixNano())
+	}
+	outDir := filepath.Join(config.SysDir(), "pdf_pages", cacheKey)
 	if result, ok, err := loadCachedPDFPages(ctx, outDir, request); ok || err != nil {
 		return result, err
 	}
@@ -319,6 +323,7 @@ func renderPDFPages(ctx context.Context, pdfPath, outDir, tempDir string, option
 		return renderedPDF{}, err
 	}
 	result := renderedPDF{first: first, total: total}
+	fonts := &pdfFontCatalog{workspace: filepath.Dir(pdfPath), lowMem: worker}
 	for page := first; page <= last; page++ {
 		if err := ctx.Err(); err != nil {
 			return renderedPDF{}, err
@@ -328,7 +333,7 @@ func renderPDFPages(ctx context.Context, pdfPath, outDir, tempDir string, option
 			if onPage != nil {
 				onPage(page, total)
 			}
-			if err := renderSinglePDFPage(doc, page, outPath, tempDir, options); err != nil {
+			if err := renderSinglePDFPage(doc, page, outPath, tempDir, options, fonts); err != nil {
 				return renderedPDF{}, err
 			}
 			if worker {

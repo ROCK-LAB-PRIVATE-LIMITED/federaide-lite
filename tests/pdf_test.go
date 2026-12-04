@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"image/png"
 	"os"
@@ -9,7 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
+	"github.com/go-opentype/fonts/dejavusans"
+	"github.com/go-pdfkit/reader"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
 
@@ -46,6 +50,100 @@ func writePDF(t *testing.T, file string, streams []string, font string, fontObje
 }
 
 const symbolFont = "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>"
+
+func TestPDFWorkerShapesAndPreservesUnicodeText(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	fonts := filepath.Join(dir, "fonts")
+	if err := os.Mkdir(fonts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fonts, "custom-fallback.ttf"), dejavusans.TTF, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	words := []string{"বাংলা", "ক্ষুদ্র", "हिन्दी", "परीक्षण", "Русский", "العربية"}
+	job, err := json.Marshal(map[string]any{
+		"workspace_dir": dir,
+		"output_path":   "unicode.pdf",
+		"markdown":      strings.Join(words, " "),
+		"low_mem":       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobPath := filepath.Join(dir, "job.json")
+	if err := os.WriteFile(jobPath, job, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := tools.RunMakePDFWorker([]string{jobPath}); code != 0 {
+		t.Fatalf("PDF writer exited with %d", code)
+	}
+	path := filepath.Join(dir, "unicode.pdf")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := reader.Open(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := doc.PageContent(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range words {
+		var actualText strings.Builder
+		actualText.WriteString("/ActualText <FEFF")
+		for _, unit := range utf16.Encode([]rune(word)) {
+			fmt.Fprintf(&actualText, "%04X", unit)
+		}
+		actualText.WriteByte('>')
+		if !bytes.Contains(content, []byte(actualText.String())) {
+			t.Fatalf("PDF lost logical text for %q", word)
+		}
+	}
+	if code := tools.RunPDFRenderWorker([]string{path, dir, "72", "1200000"}); code != 0 {
+		t.Fatalf("PDF reader exited with %d", code)
+	}
+	ink := 0
+	for _, n := range checkPNG(t, filepath.Join(dir, "page-0001.png"))[:230] {
+		ink += n
+	}
+	if ink < 200 {
+		t.Fatalf("expected rendered Unicode glyphs, found %d ink pixels", ink)
+	}
+}
+
+func TestPDFWorkerSubstitutesMissingUnicodeFonts(t *testing.T) {
+	const font = "<< /Type /Font /Subtype /Type0 /BaseFont /MissingFont /Encoding /Identity-H /DescendantFonts [4 0 R] /ToUnicode 5 0 R >>"
+	const cidFont = "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MissingFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+	const content = "BT /F1 32 Tf 8 24 Td <FFFF> Tj 50 0 Td <0007> Tj ET"
+	for _, sample := range []struct{ language, first, second string }{
+		{"Bengali", "0995", "09AC"},
+		{"Hindi", "0915", "092D"},
+	} {
+		t.Run(sample.language, func(t *testing.T) {
+			dir := t.TempDir()
+			input := filepath.Join(dir, "missing-font.pdf")
+			cmap := fmt.Sprintf("1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n2 beginbfchar\n<FFFF> <%s>\n<0007> <%s>\nendbfchar", sample.first, sample.second)
+			writePDF(t, input, []string{content}, font, cidFont, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(cmap), cmap))
+			if code := tools.RunPDFRenderWorker([]string{input, dir, "72", "20000"}); code != 0 {
+				t.Fatalf("worker exited with %d", code)
+			}
+			columns := checkPNG(t, filepath.Join(dir, "page-0001.png"))
+			for _, start := range []int{8, 58} {
+				ink := 0
+				for _, n := range columns[start : start+40] {
+					ink += n
+				}
+				if ink == 0 {
+					t.Fatalf("missing glyph at x=%d", start)
+				}
+			}
+		})
+	}
+}
 
 func TestPDFWorkerCachesOnlyRequestedPages(t *testing.T) {
 	dir := t.TempDir()
