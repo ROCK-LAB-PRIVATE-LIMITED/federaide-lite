@@ -353,10 +353,10 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 	rule := lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(strings.Repeat("─", ruleLen))
 	var bar, agBadge string
 	if onRight {
-		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(" │")
+		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Bold(true).Render(" ┃")
 		agBadge = rule + " " + agPill
 	} else {
-		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render("│ ")
+		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Bold(true).Render("┃ ")
 		agBadge = agPill + " " + rule
 	}
 

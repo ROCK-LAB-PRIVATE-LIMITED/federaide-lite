@@ -232,20 +232,10 @@ func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNod
 }
 
 func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
-	allToolNodes := func() []cmdNode {
-		seen := map[string]bool{}
-		var out []cmdNode
-		for _, t := range ctx.MCPTools {
-			if !seen[t] {
-				seen[t] = true
-				out = append(out, cmdNode{Name: t, Desc: "MCP tool", AutoGo: true})
-			}
-		}
-		for _, t := range builtinToolNames {
-			if !seen[t] {
-				seen[t] = true
-				out = append(out, cmdNode{Name: t, Desc: "Built-in tool", AutoGo: true})
-			}
+	mcpToolNodes := func() []cmdNode {
+		out := make([]cmdNode, 0, len(ctx.MCPTools))
+		for _, name := range ctx.MCPTools {
+			out = append(out, cmdNode{Name: name, Desc: "MCP tool", AutoGo: true})
 		}
 		return out
 	}
@@ -353,12 +343,12 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 				}
 				return out
 			}},
-			{Name: "enable", Desc: "Unblock a tool on active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return allToolNodes() }},
-			{Name: "disable", Desc: "Force-disable a tool on active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return allToolNodes() }},
-			{Name: "safe_allow", Desc: "Allow tool (with confirm) in SAFE mode", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return allToolNodes() }},
-			{Name: "safe_remove", Desc: "Remove tool from SAFE-mode allowlist", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return allToolNodes() }},
+			{Name: "enable", Desc: "Unblock a tool on active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "disable", Desc: "Force-disable a tool on active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "safe_allow", Desc: "Allow tool (with confirm) in SAFE mode", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "safe_remove", Desc: "Remove tool from SAFE-mode allowlist", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
 		}},
-		{Name: "/tools", Desc: "Show tool permissions for active agent", AutoGo: true},
+		{Name: "/tools", Desc: "Manage active agent tools (Ctrl+O)", AutoGo: true},
 		{Name: "/mode", Desc: "Set permission mode", NeedsArg: true, Children: []cmdNode{
 			{Name: "safe", Desc: "Only enabled_tools allowed, all require confirmation", AutoGo: true},
 			{Name: "semi", Desc: "All tools allowed, high-priv require confirmation", AutoGo: true},

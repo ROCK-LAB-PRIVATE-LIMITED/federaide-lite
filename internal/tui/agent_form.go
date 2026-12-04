@@ -85,6 +85,7 @@ type agentFormState struct {
 	disableAllTools bool
 	enabledTools    []string
 	disabledTools   []string
+	mcpTools        []string
 
 	useBackup     bool
 	backupModel   string
@@ -279,31 +280,22 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 		presetOpts = append(presetOpts, huh.NewOption(fmt.Sprintf("%s (%s)", p.label, p.baseURL), p.id))
 	}
 
-	toolSet := map[string]bool{}
-	var safeToolNames []string
-	for _, t := range []string{"read", "fetch_url", "save_file", "edit_file", "renderpdf", "run_terminal_command"} {
-		toolSet[t] = true
-		safeToolNames = append(safeToolNames, t)
-	}
-	for _, mt := range m.orch.MCP.AllTools() {
-		if !toolSet[mt.Name] {
-			toolSet[mt.Name] = true
-			safeToolNames = append(safeToolNames, mt.Name)
+	var safeOpts, disableOpts []huh.Option[string]
+	for _, tool := range m.manageableTools() {
+		opt := huh.NewOption(tool.label, tool.id)
+		disableOpts = append(disableOpts, opt)
+		if !tool.alwaysSafe {
+			safeOpts = append(safeOpts, opt)
+		}
+		if strings.HasPrefix(tool.id, config.MCPToolPrefix) {
+			af.mcpTools = append(af.mcpTools, tool.id)
+			if cfg.ConfiguredToolPermission(tool.id) == config.ToolDisabled && !containsStr(af.disabledTools, tool.id) {
+				af.disabledTools = append(af.disabledTools, tool.id)
+			}
 		}
 	}
-	var safeOpts []huh.Option[string]
-	for _, t := range safeToolNames {
-		safeOpts = append(safeOpts, huh.NewOption(t, t))
-	}
-	var disableOpts []huh.Option[string]
-	disableCandidates := append([]string{"search_web", "send_team_dispatch"}, safeToolNames...)
-	for _, extra := range []string{"visual_computer_operation", "send_file_to_telegram"} {
-		if !toolSet[extra] {
-			disableCandidates = append(disableCandidates, extra)
-		}
-	}
-	for _, t := range disableCandidates {
-		disableOpts = append(disableOpts, huh.NewOption(t, t))
+	for _, name := range []string{"visual_computer_operation", "send_file_to_telegram"} {
+		disableOpts = append(disableOpts, huh.NewOption(name, name))
 	}
 
 	allAgents := m.orch.Agents.AllAgents()
@@ -651,6 +643,17 @@ func (m *Model) finishAgentForm() tea.Cmd {
 	draft.DisableAllTools = af.disableAllTools
 	draft.EnabledTools = append([]string(nil), af.enabledTools...)
 	draft.DisabledTools = append([]string(nil), af.disabledTools...)
+	for _, name := range af.mcpTools {
+		switch {
+		case containsStr(draft.DisabledTools, name):
+			draft.SetToolPermission(name, config.ToolDisabled)
+		case containsStr(draft.EnabledTools, name):
+			draft.SetToolPermission(name, config.ToolSafe)
+		default:
+			draft.SetToolPermission(name, config.ToolDefault)
+		}
+	}
+
 	draft.UseBackup = af.useBackup
 	draft.BackupModel = strings.TrimSpace(af.backupModel)
 	draft.BackupBaseURL = strings.TrimSpace(af.backupBaseURL)

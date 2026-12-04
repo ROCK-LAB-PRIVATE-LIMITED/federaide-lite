@@ -116,6 +116,7 @@ type AgentConfig struct {
 	UseBackup                 bool     `json:"use_backup"`
 	EnabledTools              []string `json:"enabled_tools"`
 	DisabledTools             []string `json:"disabled_tools"`
+	AllowedMCPTools           []string `json:"allowed_mcp_tools,omitempty"`
 	Pronouns                  string   `json:"pronouns"`
 	DisableAllTools           bool     `json:"disable_all_tools"`
 	EnableStreaming           *bool    `json:"enable_streaming,omitempty"`

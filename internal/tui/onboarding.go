@@ -68,6 +68,7 @@ var onbColorOptions = []colorPreset{
 
 type onbToolItem struct {
 	name     string
+	label    string
 	desc     string
 	highPriv bool
 	enabled  bool
@@ -98,37 +99,14 @@ func defaultBackstoryFor(name string) string {
 }
 
 func (m *Model) buildOnboardingTools(cfg config.AgentConfig) []onbToolItem {
-	disabledSet := map[string]bool{}
-	for _, d := range cfg.DisabledTools {
-		disabledSet[d] = true
-	}
-
-	items := []onbToolItem{
-		{name: "read", desc: "Read workspace text, folders, images, and PDFs", highPriv: true, enabled: !disabledSet["read"]},
-		{name: "search_web", desc: "Web search (DuckDuckGo / SearXNG)", highPriv: false, enabled: !disabledSet["search_web"]},
-		{name: "fetch_url", desc: "Fetch web pages as Markdown", highPriv: true, enabled: !disabledSet["fetch_url"]},
-		{name: "save_file", desc: "Create or overwrite workspace files", highPriv: true, enabled: !disabledSet["save_file"]},
-		{name: "edit_file", desc: "Edit workspace files", highPriv: true, enabled: !disabledSet["edit_file"]},
-		{name: "renderpdf", desc: "Render Markdown & PNGs to PDF", highPriv: true, enabled: !disabledSet["renderpdf"]},
-		{name: "run_terminal_command", desc: "Execute shell commands in PTY", highPriv: true, enabled: !disabledSet["run_terminal_command"]},
-		{name: "send_team_dispatch", desc: "Send encrypted team mesh messages", highPriv: false, enabled: !disabledSet["send_team_dispatch"]},
-	}
-	seen := map[string]bool{}
-	for _, it := range items {
-		seen[it.name] = true
-	}
-	for _, mt := range m.orch.MCP.AllTools() {
-		if seen[mt.Name] {
-			continue
-		}
-		seen[mt.Name] = true
+	var items []onbToolItem
+	for _, tool := range m.manageableTools() {
 		items = append(items, onbToolItem{
-			name:     mt.Name,
-			desc:     mt.ServerName + " MCP",
-			highPriv: true,
-			enabled:  !disabledSet[mt.Name],
+			name: tool.id, label: tool.label, desc: tool.description, highPriv: !tool.alwaysSafe,
+			enabled: cfg.ConfiguredToolPermission(tool.id) != config.ToolDisabled,
 		})
 	}
+
 	return items
 }
 
@@ -400,7 +378,7 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width in
 			if t.enabled {
 				box = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Success)).Bold(true).Render("[x]")
 			}
-			line := fmt.Sprintf(" %s %s %s  %s", ptr, box, txtStyle.Render(t.name), sty.DialogHint.Render(t.desc))
+			line := fmt.Sprintf(" %s %s %s  %s", ptr, box, txtStyle.Render(t.label), sty.DialogHint.Render(t.desc))
 			body = append(body, TruncateANSI(line, innerW, "…"))
 		}
 	}
@@ -730,6 +708,11 @@ func (m *Model) finishGuidedOnboarding() tea.Cmd {
 		}
 	}
 	for _, t := range o.tools {
+		if strings.HasPrefix(t.name, config.MCPToolPrefix) &&
+			t.enabled && draft.ConfiguredToolPermission(t.name) == config.ToolDefault {
+			// Keep an existing armed-only grant when the setup toggle was left on.
+			continue
+		}
 		if t.enabled {
 			if t.highPriv && !containsStr(enabledTools, t.name) {
 				enabledTools = append(enabledTools, t.name)

@@ -20,6 +20,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,7 @@ type ServersFile struct {
 type BoundTool struct {
 	ServerName  string
 	Name        string
+	RemoteName  string
 	Description string
 	Parameters  map[string]any
 	Session     *sdkmcp.ClientSession
@@ -160,7 +163,7 @@ func (m *Manager) CloseAll() {
 	m.clearTools()
 }
 
-func (m *Manager) LoadTools(ctx context.Context, forceReload bool, onAgentReload func()) ([]BoundTool, error) {
+func (m *Manager) LoadTools(ctx context.Context, forceReload bool) ([]BoundTool, error) {
 	teamDir := m.paths.TeamDir()
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -225,9 +228,6 @@ func (m *Manager) LoadTools(ctx context.Context, forceReload bool, onAgentReload
 	m.mu.Lock()
 	m.sessions, m.tools, m.order, m.servers, m.teamDir = sessions, newTools, newOrder, servers, teamDir
 	m.mu.Unlock()
-	if m.disableNewMCPTools(teamDir, newOrder) && onAgentReload != nil && teamDir == m.paths.TeamDir() {
-		onAgentReload()
-	}
 	failures = append(failures, ctx.Err())
 	return m.AllTools(), errors.Join(failures...)
 }
@@ -265,8 +265,9 @@ func (m *Manager) discoverServer(ctx context.Context, client *sdkmcp.Client, nam
 				desc = tool.Name
 			}
 			tools = append(tools, BoundTool{
-				ServerName: name, Name: tool.Name, Description: formatToolDescription(name, desc, schema),
-				Parameters: schema, Session: sess,
+				ServerName: name, Name: scopedToolName(name, tool.Name), RemoteName: tool.Name,
+				Description: formatToolDescription(name, desc, schema),
+				Parameters:  schema, Session: sess,
 			})
 		}
 		cursor = res.NextCursor
@@ -367,95 +368,24 @@ func formatToolDescription(serverName, toolDesc string, schema map[string]any) s
 	return fmt.Sprintf("[%s MCP] %s", serverName, toolDesc)
 }
 
-// disableNewMCPTools mirrors mcp_handler._disable_new_mcp_tools verbatim.
-func (m *Manager) disableNewMCPTools(teamDir string, discovered []string) bool {
-	if len(discovered) == 0 {
-		return false
-	}
-	knownPath := filepath.Join(teamDir, "known_mcp_tools.json")
-	knownSet := map[string]bool{}
-	var knownList []string
-	if b, err := os.ReadFile(knownPath); err == nil {
-		if err := json.Unmarshal(b, &knownList); err == nil {
-			for _, name := range knownList {
-				knownSet[name] = true
+// Keep provider-facing names readable and within the 64-character tool-name limit.
+// The hash uses the original names so trimming or replacing characters cannot merge tools.
+func scopedToolName(server, tool string) string {
+	slug := func(name string, limit int) string {
+		s := strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+				return r
 			}
+			return '_'
+		}, name)
+		s = strings.Trim(s[:min(len(s), limit)], "_")
+		if s == "" {
+			return "tool"
 		}
+		return s
 	}
-
-	var newTools []string
-	for _, name := range discovered {
-		if !knownSet[name] {
-			knownSet[name] = true
-			knownList = append(knownList, name)
-			newTools = append(newTools, name)
-		}
-	}
-	if len(newTools) == 0 {
-		return false
-	}
-
-	if b, err := json.MarshalIndent(knownList, "", "  "); err == nil {
-		_ = config.AtomicWriteFile(knownPath, b, 0o644)
-	}
-
-	agentsDir := filepath.Join(teamDir, "agents")
-	entries, err := os.ReadDir(agentsDir)
-	if err != nil {
-		return false
-	}
-	changedAny := false
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		if name == "settings.json" || name == "translated_backstories.json" || name == "schedules.json" {
-			continue
-		}
-		fp := filepath.Join(agentsDir, name)
-		raw, err := os.ReadFile(fp)
-		if err != nil {
-			continue
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			continue
-		}
-		dtSet := map[string]bool{}
-		var dtList []string
-		if rawDT, exists := doc["disabled_tools"]; exists {
-			if arr, ok := rawDT.([]any); ok {
-				for _, item := range arr {
-					if s, ok := item.(string); ok {
-						dtSet[s] = true
-						dtList = append(dtList, s)
-					}
-				}
-			}
-		} else {
-			dtList = []string{"visual_computer_operation", "send_file_to_telegram"}
-			for _, s := range dtList {
-				dtSet[s] = true
-			}
-		}
-		changed := false
-		for _, nt := range newTools {
-			if !dtSet[nt] {
-				dtSet[nt] = true
-				dtList = append(dtList, nt)
-				changed = true
-			}
-		}
-		if changed {
-			doc["disabled_tools"] = dtList
-			if b, err := json.MarshalIndent(doc, "", "    "); err == nil {
-				_ = config.AtomicWriteFile(fp, b, 0o644)
-				changedAny = true
-			}
-		}
-	}
-	return changedAny
+	hash := sha256.Sum256([]byte(strconv.Itoa(len(server)) + ":" + server + tool))
+	return fmt.Sprintf("%s%s_%s_%x", config.MCPToolPrefix, slug(server, 14), slug(tool, 18), hash[:12])
 }
 
 func (m *Manager) GetTool(name string) (BoundTool, bool) {
@@ -503,8 +433,15 @@ func (bt BoundTool) ToLLMDefinition() llm.ToolDefinition {
 
 func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any) string {
 	bt, ok := m.GetTool(name)
-	if !ok || bt.Session == nil {
+	if !ok {
 		return fmt.Sprintf("MCP Tool Execution Failed: unknown MCP tool '%s'", name)
+	}
+	return bt.Call(ctx, args)
+}
+
+func (bt BoundTool) Call(ctx context.Context, args map[string]any) string {
+	if bt.Session == nil {
+		return fmt.Sprintf("MCP Tool Execution Failed: tool '%s' has no session", bt.Name)
 	}
 	// Strip nil values so Zod/MCP servers never receive unexpected nulls.
 	cleanArgs := map[string]any{}
@@ -514,7 +451,7 @@ func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any
 		}
 	}
 	res, err := bt.Session.CallTool(ctx, &sdkmcp.CallToolParams{
-		Name:      name,
+		Name:      bt.RemoteName,
 		Arguments: cleanArgs,
 	})
 	if err != nil {

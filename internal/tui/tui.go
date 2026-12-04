@@ -519,6 +519,7 @@ type Model struct {
 	agentForm            *agentFormState
 	settingsForm         *settingsFormState
 	mcpPanel             *mcpPanel
+	toolPicker           *toolPicker
 
 	compOpen      bool
 	compItems     []CompletionCandidate
@@ -1079,6 +1080,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncLayout()
 		return m, nil
 
+	case toolPickerSavedMsg:
+		return m, m.finishToolPickerSave(msg)
+
 	case mcpPanelLoadedMsg:
 		m.finishMCPLoad(msg)
 		return m, nil
@@ -1511,6 +1515,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay == overlayMCP {
 			return m, m.handleMCPPanelKey(msg)
 		}
+		if m.overlay == overlayTools {
+			return m, m.handleToolPickerKey(msg)
+		}
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			if msg.String() == "esc" || msg.String() == "ctrl+c" {
 				m.overlay = overlayNone
@@ -1592,6 +1599,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+l":
 			if m.mode == modeChat {
 				m.openLoadChat()
+				return m, nil
+			}
+
+		case "ctrl+o":
+			if m.mode == modeChat {
+				m.openToolPicker()
 				return m, nil
 			}
 
@@ -2928,48 +2941,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return m.showToast(toastError, "Agent not found: "+name), false
 
 	case "/tools":
-		agent := m.orch.ActiveAgent()
-		mode := m.orch.Mode()
-		disabled := map[string]bool{}
-		for _, d := range agent.DisabledTools {
-			disabled[d] = true
-		}
-		enabled := map[string]bool{}
-		for _, e := range agent.EnabledTools {
-			enabled[e] = true
-		}
-		permStatus := func(name string, highPriv bool) string {
-			if agent.DisableAllTools || disabled[name] {
-				return "DISABLED"
-			}
-			if !highPriv || mode == react.ModeFullAuto {
-				return "ACTIVE"
-			}
-			if mode == react.ModeSemiAuto || (mode == react.ModeSafe && enabled[name]) {
-				return "CONFIRM"
-			}
-			return "INACTIVE (Requires SEMI-AUTO or FULL-AUTO)"
-		}
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("Tools for %s (%s):", agent.Name, friendlyMode(mode)))
-		for _, bt := range []struct {
-			name     string
-			highPriv bool
-		}{
-			{"read", true},
-			{"search_web", false},
-			{"fetch_url", true},
-			{"save_file", true},
-			{"edit_file", true},
-			{"renderpdf", true},
-			{"run_terminal_command", true},
-		} {
-			sb.WriteString(fmt.Sprintf("\n - %s (built-in): %s", bt.name, permStatus(bt.name, bt.highPriv)))
-		}
-		for _, mt := range m.orch.MCP.AllTools() {
-			sb.WriteString(fmt.Sprintf("\n - %s (%s): %s", mt.Name, mt.ServerName, permStatus(mt.Name, true)))
-		}
-		m.appendLog("Tools", sb.String())
+		m.openToolPicker()
 		return nil, false
 
 	case "/compress":
@@ -3129,7 +3101,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /secrets <list|add|del>Manage %mnemonic% secrets in keystore
   /mcp                  Edit MCP server JSON and refresh tools
   /mcp <list|add|del|reload|enable|disable|safe_allow|safe_remove>
-  /tools                 Show MCP tool permissions for active agent
+  /tools                 Manage active agent tools (Ctrl+O)
   /mode <safe|semi|full> Set permission mode (or press Ctrl+T)
   /memory | /skills      Inspect active agent's core memory & skills
   /inner_life | /mood    Inspect & tune 4-timescale emotions, drives, desires & sentiments
@@ -3276,7 +3248,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 		var sb strings.Builder
 		sb.WriteString("Loaded MCP Tools:")
 		for _, t := range tools {
-			sb.WriteString(fmt.Sprintf("\n  %s (%s)", t.Name, t.ServerName))
+			sb.WriteString(fmt.Sprintf("\n  %s / %s — %s", t.ServerName, t.RemoteName, t.Name))
 		}
 		m.appendLog("MCP", sb.String())
 		return nil
@@ -3323,21 +3295,26 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 		}
 		toolName := args[1]
 		ag := m.orch.ActiveAgent()
+		if _, ok := m.orch.MCP.GetTool(toolName); !ok {
+			return m.showToast(toastWarn, "Use the scoped tool ID from /mcp list, or open /tools.")
+		}
 		switch args[0] {
 		case "enable":
-			ag.DisabledTools = removeStr(ag.DisabledTools, toolName)
+			permission := config.ToolDefault
+			if containsStr(ag.EnabledTools, toolName) {
+				permission = config.ToolSafe
+			}
+			ag.SetToolPermission(toolName, permission)
 		case "disable":
-			if !containsStr(ag.DisabledTools, toolName) {
-				ag.DisabledTools = append(ag.DisabledTools, toolName)
-			}
+			ag.SetToolPermission(toolName, config.ToolDisabled)
 		case "safe_allow":
-			ag.DisabledTools = removeStr(ag.DisabledTools, toolName)
-			if !containsStr(ag.EnabledTools, toolName) {
-				ag.EnabledTools = append(ag.EnabledTools, toolName)
-			}
+			ag.SetToolPermission(toolName, config.ToolSafe)
 		case "safe_remove":
-			ag.EnabledTools = removeStr(ag.EnabledTools, toolName)
+			if ag.ConfiguredToolPermission(toolName) == config.ToolSafe {
+				ag.SetToolPermission(toolName, config.ToolDefault)
+			}
 		}
+
 		if err := m.orch.Agents.SaveAgent(ag); err != nil {
 			return m.showToast(toastError, "Failed to update agent: "+err.Error())
 		}
@@ -3865,6 +3842,7 @@ func (m *Model) renderBottomArea() string {
 	helpPairs := []struct{ k, d string }{
 		{"ctrl+t", "mode"},
 		{"ctrl+g", "agent"},
+		{"ctrl+o", "tools"},
 		{"ctrl+e", "expand"},
 		{"ctrl+y", "copy"},
 		{"ctrl+k", "new"},
@@ -3887,6 +3865,8 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 	switch m.overlay {
 	case overlayMCP:
 		return m.renderMCPPanel(w)
+	case overlayTools:
+		return m.renderToolPicker(w, h)
 	case overlayTheme:
 		var rows []string
 		for _, t := range m.themeList {

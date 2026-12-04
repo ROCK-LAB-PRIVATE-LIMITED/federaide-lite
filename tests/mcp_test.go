@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/mcp"
+	"github.com/rock-lab/fedlite/internal/react"
+	"github.com/rock-lab/fedlite/internal/session"
 )
 
 func TestMCPConfigAndRefresh(t *testing.T) {
@@ -43,10 +46,15 @@ func TestMCPConfigAndRefresh(t *testing.T) {
 	doc := map[string]any{
 		"notes": strings.Repeat("日本語", 70),
 		"mcpServers": map[string]mcp.ServerConfig{
-			"working": {
+			"working-one": {
 				Command: exe,
 				Args:    []string{"-test.run=^TestMCPStdioHelper$"},
-				Env:     map[string]string{"FEDLITE_MCP_TEST_MARKER": marker, "FEDLITE_MCP_TEST_RELEASE": release},
+				Env:     map[string]string{"FEDLITE_MCP_TEST_MARKER": marker, "FEDLITE_MCP_TEST_RELEASE": release, "FEDLITE_MCP_TEST_NAME": "first"},
+			},
+			"working_one": {
+				Command: exe,
+				Args:    []string{"-test.run=^TestMCPStdioHelper$"},
+				Env:     map[string]string{"FEDLITE_MCP_TEST_MARKER": marker + "-two", "FEDLITE_MCP_TEST_RELEASE": release, "FEDLITE_MCP_TEST_NAME": "second"},
 			},
 			"broken": {Command: filepath.Join(home, "missing-server")},
 		},
@@ -76,7 +84,7 @@ func TestMCPConfigAndRefresh(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := manager.LoadTools(ctx, true, nil)
+		_, err := manager.LoadTools(ctx, true)
 		result <- err
 	}()
 	for {
@@ -108,9 +116,56 @@ func TestMCPConfigAndRefresh(t *testing.T) {
 		t.Fatalf("expected the failed server to be reported, got %v", err)
 	}
 	tools := manager.AllTools()
-	if len(tools) != 1 || tools[0].Name != "test_mcp_echo" || tools[0].ServerName != "working" {
+	if len(tools) != 2 || tools[0].ServerName != "working-one" || tools[1].ServerName != "working_one" {
 		t.Fatalf("unexpected tools: %v", tools)
 	}
+	validName := regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	for _, tool := range tools {
+		if tool.RemoteName != "read" || tool.Name == "read" || !validName.MatchString(tool.Name) {
+			t.Fatalf("invalid scoped tool: %s (%s)", tool.Name, tool.RemoteName)
+		}
+	}
+	if tools[0].Name == tools[1].Name {
+		t.Fatal("duplicate server tool names mapped to the same ID")
+	}
+	for index, expected := range []string{"first", "second"} {
+		if got := manager.CallTool(ctx, tools[index].Name, nil); got != expected {
+			t.Fatalf("tool %s returned %q, want %q", tools[index].Name, got, expected)
+		}
+	}
+
+	agent := config.DefaultAgentConfig("test")
+	agent.EnabledTools = []string{"read"} // Legacy bare permission belongs to the built-in.
+	sessions := session.NewSessionManager(paths, nil, ks, nil, nil)
+	registry := func(mode react.OperatingMode) *react.ToolRegistry {
+		return react.BuildToolRegistry(paths, ks, nil, nil, nil, agent, mode, manager, nil, sessions, nil, nil)
+	}
+	check := func(reg *react.ToolRegistry, name string, bound, confirm bool) {
+		t.Helper()
+		entry, ok := reg.Tool(name)
+		if bound && !ok || entry.BoundToLLM != bound || entry.RequiresConfirmation != confirm {
+			t.Fatalf("unexpected registry status for %s: bound=%v confirmation=%v", name, entry.BoundToLLM, entry.RequiresConfirmation)
+		}
+	}
+	check(registry(react.ModeFullAuto), tools[0].Name, false, false)
+	check(registry(react.ModeFullAuto), tools[1].Name, false, false)
+	agent.SetToolPermission(tools[0].Name, config.ToolSafe)
+	safe := registry(react.ModeSafe)
+	check(safe, "read", true, true)
+	check(safe, tools[0].Name, true, true)
+	check(safe, tools[1].Name, false, false)
+	entry, _ := safe.Tool(tools[0].Name)
+	if got := entry.Execute(ctx, nil); got != "first" {
+		t.Fatalf("registered tool called the wrong server: %q", got)
+	}
+
+	agent.SetToolPermission(tools[0].Name, config.ToolDefault)
+	check(registry(react.ModeSafe), tools[0].Name, false, false)
+	check(registry(react.ModeSemiAuto), tools[0].Name, true, true)
+	agent.DisableAllTools = true
+	locked := registry(react.ModeFullAuto)
+	check(locked, "read", false, false)
+	check(locked, tools[0].Name, false, false)
 }
 
 func TestMCPStdioHelper(t *testing.T) {
@@ -135,9 +190,9 @@ func TestMCPStdioHelper(t *testing.T) {
 		}
 	}
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "test-server", Version: "1.0"}, nil)
-	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "test_mcp_echo", Description: "Test echo tool"},
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "read", Description: "Test tool with a name shared by both servers and a built-in"},
 		func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, struct{}, error) {
-			return nil, struct{}{}, nil
+			return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: os.Getenv("FEDLITE_MCP_TEST_NAME")}}}, struct{}{}, nil
 		})
 	if err := server.Run(ctx, &sdkmcp.StdioTransport{}); err != nil {
 		t.Fatal(err)

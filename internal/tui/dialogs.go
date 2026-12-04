@@ -43,6 +43,7 @@ const (
 	overlayAgentForm
 	overlaySettingsForm
 	overlayMCP
+	overlayTools
 )
 
 type SessionEntry struct {

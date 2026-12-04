@@ -134,16 +134,7 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 }
 
 func (o *Orchestrator) InitMCP(ctx context.Context, force bool) error {
-	_, err := o.MCP.LoadTools(ctx, force, func() {
-		o.Agents.LoadAgents()
-		if refreshed, ok := o.Agents.GetAgent(o.ActiveAgent().Name); ok {
-			o.turnLock.Lock()
-			if o.activeAgent.Name == refreshed.Name {
-				o.activeAgent = refreshed
-			}
-			o.turnLock.Unlock()
-		}
-	})
+	_, err := o.MCP.LoadTools(ctx, force)
 	return err
 }
 

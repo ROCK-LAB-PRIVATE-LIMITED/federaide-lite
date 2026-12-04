@@ -233,7 +233,7 @@ func mcpToolReport(tools []mcp.BoundTool) string {
 		if a.ServerName != b.ServerName {
 			return strings.Compare(a.ServerName, b.ServerName)
 		}
-		return strings.Compare(a.Name, b.Name)
+		return strings.Compare(a.RemoteName, b.RemoteName)
 	})
 	var report strings.Builder
 	fmt.Fprintf(&report, "%d tools\n", len(tools))
@@ -245,8 +245,8 @@ func mcpToolReport(tools []mcp.BoundTool) string {
 		}
 		desc, _, _ := strings.Cut(tool.Description, "\n\nParameters:")
 		desc = strings.TrimPrefix(desc, "["+server+" MCP] ")
-		fmt.Fprintf(&report, "  %s", tool.Name)
-		if desc != "" && desc != tool.Name {
+		fmt.Fprintf(&report, "  %s", tool.RemoteName)
+		if desc != "" && desc != tool.RemoteName {
 			fmt.Fprintf(&report, " — %s", desc)
 		}
 		report.WriteByte('\n')

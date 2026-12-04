@@ -79,6 +79,11 @@ type ToolRegistry struct {
 	llmDefs []llm.ToolDefinition
 }
 
+func (r *ToolRegistry) Tool(name string) (ToolEntry, bool) {
+	entry, ok := r.entries[name]
+	return entry, ok
+}
+
 func BuildToolRegistry(
 	paths *config.Paths,
 	ks *config.Keystore,
@@ -707,15 +712,6 @@ func BuildToolRegistry(
 		},
 	}
 
-	disabledSet := map[string]bool{}
-	for _, d := range agent.DisabledTools {
-		disabledSet[d] = true
-	}
-	enabledSet := map[string]bool{}
-	for _, e := range agent.EnabledTools {
-		enabledSet[e] = true
-	}
-
 	registerCandidate := func(name string, def llm.ToolDefinition, highPriv bool, execFn func(context.Context, map[string]any) string) {
 		if agent.DisableAllTools {
 			reg.entries[name] = ToolEntry{
@@ -727,7 +723,8 @@ func BuildToolRegistry(
 			}
 			return
 		}
-		if disabledSet[name] {
+		permission := agent.ToolPermission(name)
+		if permission == config.ToolDisabled {
 			reg.entries[name] = ToolEntry{
 				Def:        def,
 				BoundToLLM: false,
@@ -752,7 +749,7 @@ func BuildToolRegistry(
 				allowed = true
 				reqConfirm = true
 			case ModeSafe:
-				if enabledSet[name] {
+				if permission == config.ToolSafe {
 					allowed = true
 					reqConfirm = true
 				}
@@ -799,7 +796,7 @@ func BuildToolRegistry(
 			},
 		},
 	}
-	if agent.DisableAllTools || disabledSet["run_terminal_command"] || disabledSet["resume_terminal_command"] {
+	if agent.ToolPermission("run_terminal_command") == config.ToolDisabled || agent.ToolPermission("resume_terminal_command") == config.ToolDisabled {
 		reg.entries["resume_terminal_command"] = ToolEntry{
 			Def:        resumeDef,
 			BoundToLLM: false,
@@ -807,7 +804,7 @@ func BuildToolRegistry(
 				return "Error: Tool 'resume_terminal_command' is unauthorized for this agent."
 			},
 		}
-	} else if mode != ModeSafe || enabledSet["run_terminal_command"] {
+	} else if mode != ModeSafe || agent.ToolPermission("run_terminal_command") == config.ToolSafe {
 		reg.entries["resume_terminal_command"] = ToolEntry{
 			Def:                  resumeDef,
 			BoundToLLM:           true,
@@ -847,7 +844,7 @@ func BuildToolRegistry(
 	for _, mt := range mcpMgr.AllTools() {
 		mtCopy := mt
 		registerCandidate(mtCopy.Name, mtCopy.ToLLMDefinition(), true, func(ctx context.Context, args map[string]any) string {
-			return mcpMgr.CallTool(ctx, mtCopy.Name, args)
+			return mtCopy.Call(ctx, args)
 		})
 	}
 
@@ -1318,7 +1315,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 							return
 						}
 
-						entry, exists := reg.entries[tName]
+						entry, exists := reg.Tool(tName)
 						if !exists {
 							rawOut = fmt.Sprintf("Error: Tool '%s' is not registered.", tName)
 							return
@@ -1355,7 +1352,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 						return ctx.Err()
 					}
 
-					entry, exists := reg.entries[tName]
+					entry, exists := reg.Tool(tName)
 					contextContent := rawOut
 					var compressedContent string
 					if exists && !entry.IsInternal {
