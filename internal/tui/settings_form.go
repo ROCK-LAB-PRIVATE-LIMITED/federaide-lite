@@ -508,11 +508,6 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 	footer := m.sty.DialogHint.Render("enter / tab next  •  shift+tab prev  •  esc cancel")
 
 	body := hdr + "\n" + rule + "\n" + m.settingsForm.form.View() + "\n" + rule + "\n" + footer
-	modal := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(m.sty.Palette.Primary)).
-		Padding(1, 2).
-		Width(modalW).
-		Render(body)
+	modal := m.sty.DialogBox.Width(modalW).Render(body)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 }

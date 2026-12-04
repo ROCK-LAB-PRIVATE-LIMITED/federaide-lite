@@ -572,9 +572,6 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	ta.CharLimit = 0
 	ta.Prompt = ""
 	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
-	ta.FocusedStyle.Base = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase))
-	ta.FocusedStyle.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase))
-	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle))
 	ta.KeyMap.InsertNewline.SetEnabled(false)
 	ta.SetWidth(80)
 	ta.SetHeight(1)
@@ -586,6 +583,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	pi.Prompt = ""
 	pi.EchoMode = textinput.EchoPassword
 	pi.EchoCharacter = '*'
+	styleComposerInputs(sty.Palette, &ta, &pi)
 
 	m := Model{
 		orch:        orch,
@@ -2216,9 +2214,10 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) applyTheme(name string, persist bool) {
 	m.sty = LoadTheme(name)
-	m.input.FocusedStyle.Base = lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.FgBase))
-	m.input.FocusedStyle.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.FgBase))
-	m.input.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.FgMostSubtle))
+	styleComposerInputs(m.sty.Palette, &m.input, &m.passInput)
+	if m.input.Focused() {
+		m.pendingFocusCmd = tea.Batch(m.pendingFocusCmd, m.input.Focus())
+	}
 	if m.statusAnim != nil {
 		m.statusAnim.SetColors(m.sty.Palette.FgSubtle, m.sty.Palette.Primary, m.sty.Palette.Secondary, m.sty.Palette.FgMostSubtle)
 	}
@@ -2230,6 +2229,18 @@ func (m *Model) applyTheme(name string, persist bool) {
 		ts.Theme = m.sty.ThemeName
 		_ = m.orch.Paths.SaveTeamSettings(ts)
 	}
+}
+
+func styleComposerInputs(p ThemePalette, input *textarea.Model, password *textinput.Model) {
+	text := lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgBase)).Background(lipgloss.Color(p.BgLeastVisible))
+	placeholder := text.Foreground(lipgloss.Color(p.FgMostSubtle))
+	input.FocusedStyle.Base = text
+	input.FocusedStyle.Text = text
+	input.FocusedStyle.Placeholder = placeholder
+	input.Cursor.Style = text
+	password.TextStyle = text
+	password.PlaceholderStyle = placeholder
+	password.Cursor.Style = text
 }
 
 func (m *Model) popNextInteractiveReq() {
@@ -3842,17 +3853,6 @@ func (m *Model) renderBottomArea() string {
 	if agColor == "39" {
 		agColor = m.sty.Palette.Primary
 	}
-	borderColor := m.sty.Palette.Separator
-	switch m.orch.Mode() {
-	case react.ModeSemiAuto:
-		borderColor = m.sty.Palette.Attention
-	case react.ModeFullAuto:
-		borderColor = m.sty.Palette.Yolo
-	}
-	if m.mode != modeChat {
-		borderColor = m.sty.Palette.Primary
-	}
-
 	var inputView string
 	var rows int
 	if m.isPasswordMode() {
@@ -3866,11 +3866,12 @@ func (m *Model) renderBottomArea() string {
 		}
 	}
 
-	promptFirst := lipgloss.NewStyle().Foreground(lipgloss.Color(agColor)).Bold(true).Render("  > ")
+	gutterStyle := m.sty.ComposerPrompt.Bold(false).Foreground(lipgloss.Color(m.sty.Palette.FgMostSubtle))
+	promptFirst := gutterStyle.Render("::") + m.sty.ComposerPrompt.Foreground(lipgloss.Color(agColor)).Render("> ")
 	if m.mode != modeChat {
-		promptFirst = lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Warning)).Bold(true).Render("  ? ")
+		promptFirst = m.sty.ComposerPrompt.Foreground(lipgloss.Color(m.sty.Palette.Warning)).Render("  ? ")
 	}
-	promptCont := lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.FgMostSubtle)).Render("::: ")
+	promptCont := gutterStyle.Render("::: ")
 	var promptCol []string
 	promptCol = append(promptCol, promptFirst)
 	for r := 1; r < rows; r++ {
@@ -3879,7 +3880,7 @@ func (m *Model) renderBottomArea() string {
 	composerBody := lipgloss.JoinHorizontal(lipgloss.Top, strings.Join(promptCol, "\n"), inputView)
 
 	composer := m.sty.ComposerBox.
-		BorderForeground(lipgloss.Color(borderColor)).
+		BorderForeground(lipgloss.Color(agColor)).
 		Width(maxInt(10, w-2)).
 		Render(composerBody)
 	parts = append(parts, composer)
@@ -3921,9 +3922,9 @@ func (m *Model) renderBottomArea() string {
 func (m *Model) renderActiveOverlay(w, h int) string {
 	switch m.overlay {
 	case overlayMCP:
-		return m.renderMCPPanel(w)
+		return m.sty.Panel.Width(w).Height(h).Render(m.renderMCPPanel(w))
 	case overlayTools:
-		return m.renderToolPicker(w, h)
+		return m.sty.Panel.Width(w).Height(h).Render(m.renderToolPicker(w, h))
 	case overlayTheme:
 		var rows []string
 		for _, t := range m.themeList {

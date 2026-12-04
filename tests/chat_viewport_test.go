@@ -6,8 +6,143 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
+	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/tui"
 )
+
+func TestComposerUsesAgentAccentAndThemeFill(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+
+	m, orch, _ := newChatTestModel(t)
+	first := orch.ActiveAgent()
+	first.Color = "#112233"
+	second := config.DefaultAgentConfig("Second Agent")
+	second.Color = "#445566"
+	for _, agent := range []config.AgentConfig{first, second} {
+		if err := orch.Agents.SaveAgent(agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orch.SelectAgent(first.Name)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	checkComposer := func(agentFG string, palette tui.ThemePalette) {
+		t.Helper()
+		lines := strings.Split(m.View(), "\n")
+		for i, line := range lines {
+			if !strings.HasPrefix(ansi.Strip(line), "╔") {
+				continue
+			}
+			if i+5 >= len(lines) {
+				t.Fatal("composer or buffer lines were clipped")
+			}
+			text := lipgloss.NewStyle().Foreground(lipgloss.Color(palette.FgBase)).
+				Background(lipgloss.Color(palette.BgLeastVisible))
+			firstRow, secondRow := ansi.Strip(lines[i+2]), ansi.Strip(lines[i+3])
+			if !strings.Contains(line, agentFG) ||
+				!strings.Contains(firstRow, "::> Draft") || !strings.Contains(secondRow, "::: Continuation") ||
+				!strings.Contains(lines[i+3], text.Render("Continuation")) {
+				t.Fatalf("composer style or prompts did not match:\n%q", lines[i:i+6])
+			}
+			if strings.Trim(ansi.Strip(lines[i+1]), "║ ") != "" ||
+				strings.Trim(ansi.Strip(lines[i+4]), "║ ") != "" || !strings.HasPrefix(ansi.Strip(lines[i+5]), "╚") {
+				t.Fatal("expected one blank row above and below the text inside the composer")
+			}
+			checkPanelBackground(t, strings.Join(lines[i:i+6], "\n"), "╔║╚")
+			return
+		}
+		t.Fatal("no double-line composer border")
+	}
+
+	typeDraft := func() {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Draft")})
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Continuation")})
+	}
+	typeDraft()
+	initial := tui.LoadTheme(orch.Paths.LoadTeamSettings().Theme).Palette
+	checkComposer("38;2;17;34;51", initial)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	checkComposer("38;2;17;34;51", initial)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	checkComposer("38;2;68;85;102", initial)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/theme kitt")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	typeDraft()
+	checkComposer("38;2;68;85;102", tui.LoadTheme("kitt").Palette)
+}
+
+func TestThemeDialogAndCompletionsHaveContinuousFill(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	m, _, _ := newChatTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 44, Height: 24})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	checkPanelBackground(t, m.View(), "╭│╰")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/theme")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	checkPanelBackground(t, m.View(), "╭│╰")
+
+	tui.SetIPhoneMode(true)
+	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	compact := tui.RenderCompletionsPopup(tui.LoadTheme("kitt"), []tui.CompletionCandidate{
+		{Label: "/help", Desc: "Show all commands"}, {Label: "/theme", Desc: "Switch theme"},
+	}, 0, 44)
+	checkPanelBackground(t, compact, "")
+}
+
+// Check the actual terminal background at each cell between the panel's
+// borders, including the spaces after a wrapped or differently styled label.
+func checkPanelBackground(t *testing.T, frame, borders string) {
+	t.Helper()
+	rows := 0
+	for _, line := range strings.Split(frame, "\n") {
+		plain := ansi.Strip(line)
+		start, end := 0, ansi.StringWidth(plain)
+		if borders != "" {
+			start = strings.IndexAny(plain, borders)
+			if start < 0 || plain[:start] != strings.Repeat(" ", start) {
+				continue
+			}
+			end = ansi.StringWidth(strings.TrimRight(plain, " "))
+		}
+		rows++
+		filled, column, state := false, 0, ansi.NormalState
+		for rest := line; rest != ""; {
+			seq, width, size, next := ansi.DecodeSequence(rest, state, nil)
+			rest, state = rest[size:], next
+			if strings.HasPrefix(seq, "\x1b[") && strings.HasSuffix(seq, "m") {
+				params := strings.Split(seq[2:len(seq)-1], ";")
+				for i := 0; i < len(params); i++ {
+					switch params[i] {
+					case "", "0", "49":
+						filled = false
+					case "38", "48":
+						filled = filled || params[i] == "48"
+						i += 4 // TrueColor mode and the three RGB components.
+					}
+				}
+			}
+			if width > 0 && column >= start && column < end && !filled {
+				t.Fatalf("terminal background at cell %d in %q", column, line)
+			}
+			column += width
+		}
+	}
+	if rows == 0 {
+		t.Fatal("no panel rows found")
+	}
+}
 
 func TestDesktopArrowEscapeSequences(t *testing.T) {
 	m, _, hooks := newChatTestModel(t)
@@ -111,7 +246,7 @@ func TestDesktopCyclesWrappedPromptHistory(t *testing.T) {
 	checkComposer := func(want string) {
 		t.Helper()
 		frame := ansi.Strip(m.View())
-		start, end := strings.LastIndex(frame, "┏"), strings.LastIndex(frame, "┗")
+		start, end := strings.LastIndex(frame, "╔"), strings.LastIndex(frame, "╚")
 		if start < 0 || end < start || !strings.Contains(frame[start:end], want) {
 			t.Fatalf("composer does not contain %q:\n%s", want, frame)
 		}

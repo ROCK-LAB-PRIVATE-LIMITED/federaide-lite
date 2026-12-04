@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type ThemePalette struct {
@@ -52,7 +53,6 @@ type ThemePalette struct {
 	Busy             string
 	Info             string
 	Success          string
-	Yolo             string
 	Plan             string
 	DiffInsertFg     string
 	DiffInsertCodeBg string
@@ -115,6 +115,7 @@ type Styles struct {
 
 	ComposerBox    lipgloss.Style
 	ComposerPrompt lipgloss.Style
+	Panel          lipgloss.Style
 	PopupBox       lipgloss.Style
 	PopupNormal    lipgloss.Style
 	PopupSelected  lipgloss.Style
@@ -152,7 +153,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#E8FE96",
 		Info:             "#00A4FF",
 		Success:          "#12C78F",
-		Yolo:             "#E8FE96",
 		Plan:             "#6B50FF",
 		DiffInsertFg:     "#62D697",
 		DiffInsertCodeBg: "#1D332B",
@@ -184,7 +184,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#E0AF68",
 		Info:             "#7AA2F7",
 		Success:          "#9ECE6A",
-		Yolo:             "#E0AF68",
 		Plan:             "#7AA2F7",
 		DiffInsertFg:     "#9ECE6A",
 		DiffInsertCodeBg: "#20303B",
@@ -216,7 +215,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#FABD2F",
 		Info:             "#83A598",
 		Success:          "#B8BB26",
-		Yolo:             "#FABD2F",
 		Plan:             "#D3869B",
 		DiffInsertFg:     "#B8BB26",
 		DiffInsertCodeBg: "#343B27",
@@ -248,7 +246,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#F6C177",
 		Info:             "#9CCFD8",
 		Success:          "#31748F",
-		Yolo:             "#F6C177",
 		Plan:             "#C4A7E7",
 		DiffInsertFg:     "#9CCFD8",
 		DiffInsertCodeBg: "#21313D",
@@ -280,7 +277,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#F6C177",
 		Info:             "#9CCFD8",
 		Success:          "#3E8FB0",
-		Yolo:             "#F6C177",
 		Plan:             "#C4A7E7",
 		DiffInsertFg:     "#9CCFD8",
 		DiffInsertCodeBg: "#283749",
@@ -312,7 +308,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#EA9D34",
 		Info:             "#286983",
 		Success:          "#56949F",
-		Yolo:             "#EA9D34",
 		Plan:             "#907AA9",
 		DiffInsertFg:     "#286983",
 		DiffInsertCodeBg: "#DFE5E0",
@@ -344,7 +339,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#C8FF4D",
 		Info:             "#00D9C3",
 		Success:          "#00FF41",
-		Yolo:             "#C8FF4D",
 		Plan:             "#4DFFB8",
 		DiffInsertFg:     "#00FF41",
 		DiffInsertCodeBg: "#0B2914",
@@ -376,7 +370,6 @@ var builtinPalettes = map[string]ThemePalette{
 		Busy:             "#FFC247",
 		Info:             "#FFBF47",
 		Success:          "#6EE5A4",
-		Yolo:             "#DF932B",
 		Plan:             "#6EE5A4",
 		DiffInsertFg:     "#8AEFB4",
 		DiffInsertCodeBg: "#10291D",
@@ -411,7 +404,6 @@ func LoadTheme(name string) Styles {
 func buildStyles(p ThemePalette) Styles {
 	planInk := ContrastInk(p.Plan, p.OnPrimary, p.FgBase)
 	semiInk := ContrastInk(p.Attention, p.OnPrimary, p.FgBase)
-	yoloInk := ContrastInk(p.Yolo, p.OnPrimary, p.FgBase)
 	h1Ink := ContrastInk(p.Primary, p.OnPrimary, p.FgBase)
 
 	return Styles{
@@ -431,7 +423,7 @@ func buildStyles(p ThemePalette) Styles {
 
 		ModePlanBadge: lipgloss.NewStyle().Foreground(lipgloss.Color(planInk)).Background(lipgloss.Color(p.Plan)).Padding(0, 1).Bold(true),
 		ModeSemiBadge: lipgloss.NewStyle().Foreground(lipgloss.Color(semiInk)).Background(lipgloss.Color(p.Attention)).Padding(0, 1).Bold(true),
-		ModeYoloBadge: lipgloss.NewStyle().Foreground(lipgloss.Color(yoloInk)).Background(lipgloss.Color(p.Yolo)).Padding(0, 1).Bold(true),
+		ModeYoloBadge: lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(lipgloss.Color("#FF5522")).Padding(0, 1).Bold(true),
 
 		ToastSuccess: lipgloss.NewStyle().Foreground(lipgloss.Color(ContrastInk(p.Success, p.OnPrimary, p.FgBase))).Background(lipgloss.Color(p.Success)).Padding(0, 1).Bold(true),
 		ToastWarn:    lipgloss.NewStyle().Foreground(lipgloss.Color(ContrastInk(p.Warning, p.OnPrimary, p.FgBase))).Background(lipgloss.Color(p.Warning)).Padding(0, 1).Bold(true),
@@ -441,12 +433,12 @@ func buildStyles(p ThemePalette) Styles {
 		UserMeta:      lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle)),
 		AIMeta:        lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle)),
 		AIFooter:      lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMostSubtle)),
-		ThinkingBox:   lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle)).Background(lipgloss.Color(p.BgLeastVisible)).Padding(0, 1),
+		ThinkingBox:   filledStyle(p.BgLeastVisible).Foreground(lipgloss.Color(p.FgMoreSubtle)).Padding(0, 1),
 		ThinkingLabel: lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMostSubtle)).Italic(true),
 
-		CodeBox:    lipgloss.NewStyle().Background(lipgloss.Color(p.BgLeastVisible)).Foreground(lipgloss.Color(p.FgSubtle)),
-		CodeHeader: lipgloss.NewStyle().Background(lipgloss.Color(p.BgLessVisible)).Foreground(lipgloss.Color(p.FgMoreSubtle)).Padding(0, 1),
-		CodeChip:   lipgloss.NewStyle().Background(lipgloss.Color(p.BgLessVisible)).Foreground(lipgloss.Color(p.Destructive)),
+		CodeBox:    filledStyle(p.BgLeastVisible).Foreground(lipgloss.Color(p.FgSubtle)),
+		CodeHeader: filledStyle(p.BgLessVisible).Foreground(lipgloss.Color(p.FgMoreSubtle)).Padding(0, 1),
+		CodeChip:   filledStyle(p.BgLessVisible).Foreground(lipgloss.Color(p.Destructive)),
 		QuoteBar:   lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)),
 		QuoteText:  lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgSubtle)).Italic(true),
 		H1Badge:    lipgloss.NewStyle().Background(lipgloss.Color(p.Primary)).Foreground(lipgloss.Color(h1Ink)).Padding(0, 1).Bold(true),
@@ -465,15 +457,16 @@ func buildStyles(p ThemePalette) Styles {
 		ToolErrTag:   lipgloss.NewStyle().Background(lipgloss.Color(p.Destructive)).Foreground(lipgloss.Color(ContrastInk(p.Destructive, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 		ToolWarnTag:  lipgloss.NewStyle().Background(lipgloss.Color(p.Attention)).Foreground(lipgloss.Color(ContrastInk(p.Attention, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 
-		ComposerBox:    lipgloss.NewStyle().Border(lipgloss.ThickBorder()).BorderForeground(lipgloss.Color(p.Separator)).Padding(0, 1),
-		ComposerPrompt: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Bold(true),
-		PopupBox:       lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Background(lipgloss.Color(p.BgLeastVisible)).Padding(0, 1),
-		PopupNormal:    lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgBase)).Background(lipgloss.Color(p.BgLeastVisible)).Padding(0, 1),
-		PopupSelected:  lipgloss.NewStyle().Foreground(lipgloss.Color(h1Ink)).Background(lipgloss.Color(p.Primary)).Padding(0, 1).Bold(true),
+		ComposerBox:    filledStyle(p.BgLeastVisible).Border(lipgloss.DoubleBorder()).Padding(1),
+		ComposerPrompt: lipgloss.NewStyle().Background(lipgloss.Color(p.BgLeastVisible)).Bold(true),
+		Panel:          filledStyle(p.BgBase).Foreground(lipgloss.Color(p.FgBase)),
+		PopupBox:       filledStyle(p.BgLeastVisible).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Padding(0, 1),
+		PopupNormal:    filledStyle(p.BgLeastVisible).Foreground(lipgloss.Color(p.FgBase)).Padding(0, 1),
+		PopupSelected:  filledStyle(p.Primary).Foreground(lipgloss.Color(h1Ink)).Padding(0, 1).Bold(true),
 		PopupMatch:     lipgloss.NewStyle().Underline(true).Bold(true),
 		PopupDesc:      lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle)),
 
-		DialogBox:   lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Background(lipgloss.Color(p.BgBase)).Padding(1, 2),
+		DialogBox:   filledStyle(p.BgBase).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Padding(1, 2),
 		DialogTitle: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Bold(true),
 		DialogWarn:  lipgloss.NewStyle().Foreground(lipgloss.Color(p.Warning)).Bold(true),
 		DialogErr:   lipgloss.NewStyle().Foreground(lipgloss.Color(p.Destructive)).Bold(true),
@@ -603,6 +596,26 @@ func osc8Link(rawURL, text string) string {
 		return r
 	}, u)
 	return "\x1b]8;;" + u + "\x07" + text + "\x1b]8;;\x07"
+}
+
+func filledStyle(color string) lipgloss.Style {
+	background := lipgloss.Color(color)
+	fill := lipgloss.NewStyle().Background(background)
+	return fill.BorderBackground(background).Transform(func(content string) string {
+		if !strings.Contains(content, "\x1b[") {
+			return content
+		}
+		// Use Lip Gloss to encode the fill for the terminal's active color profile.
+		prefix, _, _ := strings.Cut(fill.Render(" "), " ")
+		if prefix == "" {
+			return content
+		}
+		// Child styles reset the terminal after their text. Resume the panel fill
+		// so the following text and padding don't pick up the terminal background.
+		content = strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+prefix)
+		content = strings.ReplaceAll(content, ansi.ResetStyle, ansi.ResetStyle+prefix)
+		return strings.ReplaceAll(content, "\x1b[49m", prefix)
+	})
 }
 
 func TruncateANSI(s string, maxWidth int, tail string) string {

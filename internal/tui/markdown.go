@@ -851,6 +851,8 @@ func RenderDiffWithPath(sty Styles, filePath, oldText, newText string, width int
 		limit = 10
 	}
 	codeW := maxInt(16, width-6)
+	deleteCode := filledStyle(sty.Palette.DiffDeleteCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg)).Width(codeW)
+	insertCode := filledStyle(sty.Palette.DiffInsertCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Width(codeW)
 	out := []string{FormatCondensedDiffHeader(sty, filePath, added, removed, width)}
 	for k := 0; k < limit; k++ {
 		r := rows[k]
@@ -859,11 +861,11 @@ func RenderDiffWithPath(sty Styles, filePath, oldText, newText string, width int
 		switch r.kind {
 		case '-':
 			gut := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg)).Background(lipgloss.Color(sty.Palette.DiffDeleteGutBg)).Padding(0, 1).Render(fmt.Sprintf("%2d", r.num))
-			code := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg)).Background(lipgloss.Color(sty.Palette.DiffDeleteCodeBg)).Width(codeW).Render("- " + txt)
+			code := deleteCode.Render("- " + txt)
 			out = append(out, gut+code)
 		case '+':
 			gut := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Background(lipgloss.Color(sty.Palette.DiffInsertGutBg)).Padding(0, 1).Render(fmt.Sprintf("%2d", r.num))
-			code := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Background(lipgloss.Color(sty.Palette.DiffInsertCodeBg)).Width(codeW).Render("+ " + txt)
+			code := insertCode.Render("+ " + txt)
 			out = append(out, gut+code)
 		default:
 			gut := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle)).Padding(0, 1).Render(fmt.Sprintf("%2d", r.num))

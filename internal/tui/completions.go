@@ -855,7 +855,9 @@ func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 			start = selected - maxShow + 1
 		}
 		end := minInt(len(items), start+maxShow)
-		w := maxInt(24, maxWidth-2)
+		w := max(1, maxWidth)
+		normal := sty.PopupNormal.Padding(0).Inline(true)
+		active := sty.PopupSelected.Padding(0).Inline(true)
 		var rows []string
 		for i := start; i < end; i++ {
 			it := items[i]
@@ -864,16 +866,14 @@ func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 				prefix = "> "
 			}
 			line := TruncateANSI(prefix+it.Label+"  "+it.Desc, w, "…")
+			line += strings.Repeat(" ", max(0, w-lipgloss.Width(line)))
 			if i == selected && !it.HintOnly {
-				rows = append(rows, "[7m"+line+"[0m")
+				rows = append(rows, active.Render(line))
 			} else {
-				rows = append(rows, "[2m"+line+"[0m")
+				rows = append(rows, normal.Render(line))
 			}
 		}
 		return strings.Join(rows, "\n")
-	}
-	if len(items) == 0 {
-		return ""
 	}
 	maxShow := 8
 	start := 0
