@@ -679,6 +679,11 @@ func BuildToolRegistry(
 							"markdown_path": map[string]any{"type": "string", "description": "Path to a Markdown file in workspace (optional if markdown is given)."},
 							"output_path":   map[string]any{"type": "string", "description": "Output PDF path inside workspace (default: <markdown_basename>.pdf or output.pdf)."},
 							"css_path":      map[string]any{"type": "string", "description": "Optional CSS file path inside workspace (defaults to pdfstyle.css in workspace root if present)."},
+							"languages": map[string]any{
+								"type":        "array",
+								"items":       map[string]any{"type": "string"},
+								"description": "Optional document language names or tags in order of preference, for example [\"Japanese\", \"English\"] or [\"zh-Hant\", \"ko\"]. Omit to detect scripts automatically.",
+							},
 						},
 					},
 				},
@@ -689,7 +694,15 @@ func BuildToolRegistry(
 				mdPath, _ := args["markdown_path"].(string)
 				outPath, _ := args["output_path"].(string)
 				cssPath, _ := args["css_path"].(string)
-				return tools.RenderMarkdownToPDF(ctx, paths.WorkspaceDir(), md, mdPath, outPath, cssPath, logForAgent)
+				var languages []string
+				if items, ok := args["languages"].([]any); ok {
+					for _, item := range items {
+						if language, ok := item.(string); ok {
+							languages = append(languages, language)
+						}
+					}
+				}
+				return tools.RenderMarkdownToPDF(ctx, paths.WorkspaceDir(), md, mdPath, outPath, cssPath, languages, logForAgent)
 			},
 		},
 	}

@@ -24,21 +24,23 @@ var pdfDevanagariTTF []byte
 var pdfFallbackFonts = [...][]byte{pdfBengaliTTF, pdfDevanagariTTF}
 
 type pdfFontCatalog struct {
-	workspace string
-	lowMem    bool
-	paths     []string
-	scanned   bool
-	bundled   [len(pdfFallbackFonts)]*pdfUnicodeFace
-	custom    map[*parsedTTF]*pdfUnicodeFace
-	local     []*pdfUnicodeFace
-	byRune    map[rune]*pdfUnicodeFace
-	localSize int
-	probes    int
+	workspace  string
+	lowMem     bool
+	paths      []string
+	scanned    bool
+	bundled    [len(pdfFallbackFonts)]*pdfUnicodeFace
+	custom     map[*parsedTTF]*pdfUnicodeFace
+	local      []*pdfUnicodeFace
+	byRune     map[rune]*pdfUnicodeFace
+	localSize  int
+	probes     int
+	noto       notoFallback
+	unresolved bool
 }
 
 func (fr *fontResolver) unicodeFonts() *pdfFontCatalog {
 	if fr.unicode == nil {
-		fr.unicode = &pdfFontCatalog{workspace: fr.workspaceDir, lowMem: fr.lowMem}
+		fr.unicode = &pdfFontCatalog{workspace: fr.workspaceDir, lowMem: fr.lowMem, noto: notoFallback{ctx: fr.ctx}}
 	}
 	return fr.unicode
 }
@@ -55,28 +57,25 @@ func (c *pdfFontCatalog) customFace(font *parsedTTF) *pdfUnicodeFace {
 	return face
 }
 
-func (c *pdfFontCatalog) fontFor(char rune) *pdfUnicodeFace {
+func (c *pdfFontCatalog) fontForCluster(text, preferred string) *pdfUnicodeFace {
+	char, size := utf8.DecodeRuneInString(text)
 	if c.byRune == nil {
 		c.byRune = make(map[rune]*pdfUnicodeFace)
 	}
-	if face, ok := c.byRune[char]; ok {
-		return face
+	if preferred == "" {
+		if face, ok := c.byRune[char]; ok && (size == len(text) || face != nil && face.coversText(text)) {
+			return face
+		}
 	}
-	face := c.findFont(char, string(char))
+	face := c.findFont(char, text)
+	if face == nil {
+		face = c.noto.fetch(c, char, text, preferred)
+	}
 	// Keep the cache bounded when a PDF references many unassigned characters.
-	if len(c.byRune) < 8192 {
+	if preferred == "" && size == len(text) && len(c.byRune) < 8192 {
 		c.byRune[char] = face
 	}
 	return face
-}
-
-func (c *pdfFontCatalog) fontForCluster(text string) *pdfUnicodeFace {
-	char, size := utf8.DecodeRuneInString(text)
-	face := c.fontFor(char)
-	if size == len(text) || face != nil && face.coversText(text) {
-		return face
-	}
-	return c.findFont(char, text)
 }
 
 func (c *pdfFontCatalog) findFont(char rune, text string) *pdfUnicodeFace {
@@ -105,12 +104,16 @@ func (c *pdfFontCatalog) findFont(char rune, text string) *pdfUnicodeFace {
 			runtime.Gosched()
 		}
 		if face := c.loadFont(path, char, text); face != nil {
-			c.local = append(c.local, face)
-			c.localSize += len(face.raw)
-			return face
+			return c.rememberFont(face)
 		}
 	}
 	return nil
+}
+
+func (c *pdfFontCatalog) rememberFont(face *pdfUnicodeFace) *pdfUnicodeFace {
+	c.local = append(c.local, face)
+	c.localSize += len(face.raw)
+	return face
 }
 
 func (c *pdfFontCatalog) scanFonts() {
@@ -157,11 +160,15 @@ func (c *pdfFontCatalog) scanFonts() {
 	}
 }
 
-func (c *pdfFontCatalog) loadFont(path string, char rune, text string) *pdfUnicodeFace {
-	budget := 64 << 20
+func (c *pdfFontCatalog) fontBudget() int {
 	if c.lowMem {
-		budget = 16 << 20
+		return 16 << 20
 	}
+	return 64 << 20
+}
+
+func (c *pdfFontCatalog) loadFont(path string, char rune, text string) *pdfUnicodeFace {
+	budget := c.fontBudget()
 	if c.localSize >= budget {
 		return nil
 	}

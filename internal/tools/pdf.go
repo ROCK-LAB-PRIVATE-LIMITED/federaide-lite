@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-pdfkit/reader"
 	"github.com/go-pdfkit/render"
@@ -84,6 +85,7 @@ func renderSinglePDFPage(doc *reader.Document, pageNum int, outPath, tempDir str
 			retErr = fmt.Errorf("panic rendering page %d: %v", pageNum, r)
 		}
 	}()
+	fonts.unresolved = false
 	if err := preparePDFPageFonts(doc, pageNum, fonts); err != nil {
 		return err
 	}
@@ -107,6 +109,14 @@ func renderSinglePDFPage(doc *reader.Document, pageNum int, outPath, tempDir str
 	}
 	if err := os.Rename(f.Name(), outPath); err != nil && !isCachedPDFPage(outPath) {
 		return err
+	}
+	retryPath := outPath + ".font-retry"
+	if fonts.unresolved {
+		// Keep the first render usable during an outage, then retry missing
+		// fonts instead of caching the incomplete page indefinitely.
+		_ = config.AtomicWriteFile(retryPath, nil, 0o600)
+	} else {
+		_ = os.Remove(retryPath)
 	}
 	return nil
 }
@@ -180,7 +190,11 @@ func pdfPagePath(outDir string, page int) string {
 
 func isCachedPDFPage(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	retry, err := os.Stat(path + ".font-retry")
+	return err != nil || time.Since(retry.ModTime()) < 2*time.Minute
 }
 
 func loadCachedPDFPages(ctx context.Context, outDir string, request pdfPageRange) (renderedPDF, bool, error) {
@@ -283,8 +297,8 @@ func renderPDFToPNGs(ctx context.Context, pdfPath string, dpi float64, request p
 	if err != nil {
 		return renderedPDF{}, fmt.Errorf("read PDF: %w", err)
 	}
-	// Old cached pages predate Unicode font substitution.
-	cacheKey := fmt.Sprintf("v4_%s_%gdpi_%dpx", hashPrefix, dpi, maxPixels)
+	// Earlier cached pages may predate on-demand font substitution.
+	cacheKey := fmt.Sprintf("v5_%s_%gdpi_%dpx", hashPrefix, dpi, maxPixels)
 	if info, err := os.Stat(filepath.Join(filepath.Dir(pdfPath), "fonts")); err == nil && info.IsDir() {
 		cacheKey += fmt.Sprintf("_fonts%x", info.ModTime().UnixNano())
 	}
@@ -323,7 +337,7 @@ func renderPDFPages(ctx context.Context, pdfPath, outDir, tempDir string, option
 		return renderedPDF{}, err
 	}
 	result := renderedPDF{first: first, total: total}
-	fonts := &pdfFontCatalog{workspace: filepath.Dir(pdfPath), lowMem: worker}
+	fonts := &pdfFontCatalog{workspace: filepath.Dir(pdfPath), lowMem: worker, noto: notoFallback{ctx: ctx}}
 	for page := first; page <= last; page++ {
 		if err := ctx.Err(); err != nil {
 			return renderedPDF{}, err

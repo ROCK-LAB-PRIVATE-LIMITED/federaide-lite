@@ -42,11 +42,12 @@ import (
 )
 
 type fontFaceSpec struct {
-	family  string
-	src     string
-	bold    bool
-	italic  bool
-	isLatin bool
+	family       string
+	src          string
+	bold         bool
+	italic       bool
+	isLatin      bool
+	unicodeRange string
 }
 
 type parsedTTF struct {
@@ -98,6 +99,7 @@ func decodeWOFF1(woff []byte) ([]byte, error) {
 		data     []byte
 	}
 	recs := make([]woffRec, numTables)
+	totalSize := uint64(12 + numTables*16)
 	for i := 0; i < numTables; i++ {
 		b := 44 + i*20
 		copy(recs[i].tag[:], woff[b:b+4])
@@ -109,8 +111,9 @@ func decodeWOFF1(woff []byte) ([]byte, error) {
 		if uint64(recs[i].offset)+uint64(recs[i].compLen) > uint64(len(woff)) {
 			return nil, fmt.Errorf("WOFF1 table out of bounds")
 		}
-		if recs[i].origLen > 16*1024*1024 {
-			return nil, fmt.Errorf("WOFF1 table too large")
+		totalSize += (uint64(recs[i].origLen) + 3) &^ 3
+		if totalSize > maxPDFFontBytes {
+			return nil, fmt.Errorf("decoded WOFF1 exceeds %d MiB", maxPDFFontBytes>>20)
 		}
 		rawSlice := woff[recs[i].offset : recs[i].offset+recs[i].compLen]
 		if recs[i].compLen < recs[i].origLen {
@@ -571,9 +574,13 @@ func scoreTTFVariant(normName, wantVar string) int {
 	}
 }
 
+const maxPDFFontBytes = 6 << 20
+
 var (
-	cssFontFaceURLRe = regexp.MustCompile(`url\(([^)]+)\)`)
-	cssBlockFaceRe   = regexp.MustCompile(`(?is)(?:/\*\s*([^*]+?)\s*\*/\s*)?@font-face\s*\{([^}]*)\}`)
+	cssFontFaceURLRe  = regexp.MustCompile(`url\(([^)]+)\)`)
+	cssBlockFaceRe    = regexp.MustCompile(`(?is)(?:/\*\s*([^*]+?)\s*\*/\s*)?@font-face\s*\{([^}]*)\}`)
+	cssUnicodeRangeRe = regexp.MustCompile(`(?i)unicode-range\s*:\s*([^;]+)`)
+	cssFontFamilyRe   = regexp.MustCompile(`(?i)font-family\s*:\s*([^;]+)`)
 )
 
 func parseFontFacesFromCSS(cssBody string) []fontFaceSpec {
@@ -584,7 +591,7 @@ func parseFontFacesFromCSS(cssBody string) []fontFaceSpec {
 		blkLow := strings.ToLower(blk)
 
 		var fam string
-		if fm := regexp.MustCompile(`(?i)font-family\s*:\s*([^;]+)`).FindStringSubmatch(blk); len(fm) >= 2 {
+		if fm := cssFontFamilyRe.FindStringSubmatch(blk); len(fm) >= 2 {
 			fam = strings.Trim(strings.TrimSpace(fm[1]), `"'`)
 		}
 
@@ -616,12 +623,17 @@ func parseFontFacesFromCSS(cssBody string) []fontFaceSpec {
 		isBd := strings.Contains(blkLow, "font-weight: 700") || strings.Contains(blkLow, "font-weight:700") || strings.Contains(blkLow, "font-weight: bold")
 		// Detect latin vs non-latin subset (Google Fonts puts /* latin */ or U+0000-00FF)
 		isLat := commentTag == "latin" || strings.Contains(blkLow, "u+0000-00ff") || !strings.Contains(blkLow, "unicode-range")
+		var unicodeRange string
+		if match := cssUnicodeRangeRe.FindStringSubmatch(blk); len(match) > 0 {
+			unicodeRange = match[1]
+		}
 		faces = append(faces, fontFaceSpec{
-			family:  fam,
-			src:     bestURL,
-			bold:    isBd,
-			italic:  isIt,
-			isLatin: isLat,
+			family:       fam,
+			src:          bestURL,
+			bold:         isBd,
+			italic:       isIt,
+			isLatin:      isLat,
+			unicodeRange: unicodeRange,
 		})
 	}
 	return faces
@@ -661,9 +673,12 @@ func downloadFontToCache(ctx context.Context, rawURL, cacheName string) (string,
 		return "", fmt.Errorf("HTTP %d fetching font", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 6*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPDFFontBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(data) > maxPDFFontBytes {
+		return "", fmt.Errorf("font exceeds %d MiB", maxPDFFontBytes>>20)
 	}
 	decoded, err := maybeDecodeFontBytes(data)
 	if err != nil {

@@ -44,12 +44,13 @@ import (
 )
 
 type makePDFJob struct {
-	WorkspaceDir string `json:"workspace_dir"`
-	Markdown     string `json:"markdown"`
-	MarkdownPath string `json:"markdown_path"`
-	OutputPath   string `json:"output_path"`
-	CSSPath      string `json:"css_path"`
-	LowMem       bool   `json:"low_mem"`
+	WorkspaceDir string   `json:"workspace_dir"`
+	Markdown     string   `json:"markdown"`
+	MarkdownPath string   `json:"markdown_path"`
+	OutputPath   string   `json:"output_path"`
+	CSSPath      string   `json:"css_path"`
+	Languages    []string `json:"languages,omitempty"`
+	LowMem       bool     `json:"low_mem"`
 }
 
 func RunMakePDFWorker(args []string) int {
@@ -67,7 +68,7 @@ func RunMakePDFWorker(args []string) int {
 		fmt.Fprintf(os.Stderr, "parse job: %v\n", err)
 		return 1
 	}
-	res, err := renderMarkdownToPDFCore(context.Background(), job.WorkspaceDir, job.Markdown, job.MarkdownPath, job.OutputPath, job.CSSPath, job.LowMem, nil)
+	res, err := renderMarkdownToPDFCore(context.Background(), job.WorkspaceDir, job.Markdown, job.MarkdownPath, job.OutputPath, job.CSSPath, job.Languages, job.LowMem, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
@@ -76,10 +77,10 @@ func RunMakePDFWorker(args []string) int {
 	return 0
 }
 
-func RenderMarkdownToPDF(ctx context.Context, workspaceDir, markdown, markdownPath, outputPath, cssPath string, logFn func(string)) string {
+func RenderMarkdownToPDF(ctx context.Context, workspaceDir, markdown, markdownPath, outputPath, cssPath string, languages []string, logFn func(string)) string {
 	lowMem := lowMemoryPDF.Load()
 	if !lowMem {
-		res, err := renderMarkdownToPDFCore(ctx, workspaceDir, markdown, markdownPath, outputPath, cssPath, false, logFn)
+		res, err := renderMarkdownToPDFCore(ctx, workspaceDir, markdown, markdownPath, outputPath, cssPath, languages, false, logFn)
 		if err != nil {
 			return fmt.Sprintf("Error rendering PDF: %v", err)
 		}
@@ -99,6 +100,7 @@ func RenderMarkdownToPDF(ctx context.Context, workspaceDir, markdown, markdownPa
 		MarkdownPath: markdownPath,
 		OutputPath:   outputPath,
 		CSSPath:      cssPath,
+		Languages:    languages,
 		LowMem:       true,
 	})
 	if err != nil {
@@ -1063,9 +1065,11 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 		b := baseBold || sp.bold
 		it := baseItalic || sp.italic
 		var ttf *parsedTTF
+		family := st.customFont
 		if sp.code {
 			fam = "mono"
 			sz = codeSize
+			family = w.style.codeInline.customFont
 			if w != nil && w.fonts != nil && w.style.codeInline.customFont != "" {
 				ttf = w.fonts.resolve(w.style.codeInline.customFont, b, it)
 			}
@@ -1074,7 +1078,7 @@ func (w *streamingPDFWriter) wrapSpans(spans []textSpan, st pdfElemStyle, baseBo
 		}
 		parts := splitPreserveSpaces(sp.text)
 		for _, pt := range parts {
-			for _, chunk := range w.splitPDFText(pt, ttf) {
+			for _, chunk := range w.splitPDFText(pt, ttf, family) {
 				chunk.bold, chunk.italic, chunk.code, chunk.strike, chunk.link = b, it, sp.code, sp.strike, sp.link
 				chunk.space = chunk.text == " "
 				measureFont := ttf
@@ -1930,6 +1934,7 @@ func isMDTableRow(line string) bool {
 func renderMarkdownToPDFCore(
 	ctx context.Context,
 	workspaceDir, markdown, markdownPath, outputPath, cssPath string,
+	languages []string,
 	lowMem bool,
 	logFn func(string),
 ) (string, error) {
@@ -1998,6 +2003,8 @@ func renderMarkdownToPDFCore(
 	debuglog.Log("mkpdf.start out=%s style=%s lowMem=%v", dispOut, styleName, lowMem)
 
 	fonts := newFontResolver(ctx, workspaceDir, style.fontFaces, style.importURLs, lowMem)
+	fonts.unicodeFonts().noto.cjk = notoCJKHint(mdText)
+	fonts.unicodeFonts().noto.cjkLanguages = notoCJKLanguageFamilies(languages)
 	tmpPDF := safeOut + ".tmp"
 	w, err := newStreamingPDFWriter(tmpPDF, style, lowMem, fonts)
 	if err != nil {
@@ -2126,7 +2133,7 @@ func renderMarkdownToPDFCore(
 			for _, ln := range chunk {
 				baseY := w.curY - st.fontSize*0.85
 				x := w.style.marginLeft + pad
-				for _, part := range w.splitPDFText(ln, preferred) {
+				for _, part := range w.splitPDFText(ln, preferred, st.customFont) {
 					if run := part.shaped; run != nil {
 						w.drawShapedText(run, part.text, x, baseY, st.fontSize, st.color)
 						x += float64(run.width) * st.fontSize / float64(run.face.UnitsPerEm())
@@ -2534,7 +2541,7 @@ func renderMarkdownToPDFCore(
 		msg += "\nImage warnings: " + strings.Join(imgWarnings, "; ")
 	}
 	if w.missingUnicode {
-		msg += "\nFont warning: Some characters had no compatible installed font. Add a font with those glyphs to the workspace's fonts folder."
+		msg += "\nFont warning: Some characters had no available fallback font. Add a font with those glyphs to the workspace's fonts folder."
 	}
 	debuglog.Log("mkpdf.done out=%s pages=%d bytes=%d imgs=%d fonts=%d", dispOut, w.pageCount, sizeBytes, imgCount, len(fonts.embedList))
 	return msg, nil

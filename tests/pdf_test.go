@@ -122,6 +122,7 @@ func TestPDFWorkerSubstitutesMissingUnicodeFonts(t *testing.T) {
 	for _, sample := range []struct{ language, first, second string }{
 		{"Bengali", "0995", "09AC"},
 		{"Hindi", "0915", "092D"},
+		{"mixed fallback fonts", "0995", "0915"},
 	} {
 		t.Run(sample.language, func(t *testing.T) {
 			dir := t.TempDir()

@@ -11,14 +11,18 @@ import (
 	"github.com/go-opentype/opentype"
 	"github.com/go-opentype/shape"
 	"github.com/go-typeset/bidi"
+	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
 )
 
 type pdfUnicodeFace struct {
 	*opentype.Font
-	face  *opentype.Face
-	raw   []byte
-	pages []*pdfGlyphPage
-	codes map[pdfGlyphKey]pdfGlyphCode
+	face      *opentype.Face
+	raw       []byte
+	pages     []*pdfGlyphPage
+	codes     map[pdfGlyphKey]pdfGlyphCode
+	cff       *sfnt.Font
+	cffBuffer sfnt.Buffer
 }
 
 type pdfGlyphKey struct {
@@ -88,7 +92,7 @@ func needsPDFUnicode(r rune) bool {
 // Keep the existing WinAnsi layout for ordinary text. On a Unicode word,
 // prefer the requested font if it covers the word. Otherwise keep each run
 // together for as long as its fallback font has coverage, including marks.
-func (w *streamingPDFWriter) splitPDFText(text string, preferred *parsedTTF) []wordChunk {
+func (w *streamingPDFWriter) splitPDFText(text string, preferred *parsedTTF, family string) []wordChunk {
 	if w.fonts == nil {
 		return []wordChunk{{text: text}}
 	}
@@ -126,7 +130,7 @@ func (w *streamingPDFWriter) splitPDFText(text string, preferred *parsedTTF) []w
 		case face != nil && face.coversText(cluster):
 			next = face
 		default:
-			next = catalog.fontForCluster(cluster)
+			next = catalog.fontForCluster(cluster, family)
 			if next == nil {
 				w.missingUnicode = true
 			}
@@ -341,7 +345,8 @@ func (w *streamingPDFWriter) writeUnicodeFont(page *pdfGlyphPage) (int, error) {
 		advance := page.face.face.AdvanceIndex(glyph.gid)
 		var commands strings.Builder
 		fmt.Fprintf(&commands, "%d 0 d0\n", advance)
-		writePDFGlyphOutline(&commands, page.face.face, glyph.gid)
+		outline, _ := page.face.outline(glyph.gid)
+		writePDFGlyphOutline(&commands, outline)
 		id, err := w.writeUnicodeStream(commands.String())
 		if err != nil {
 			return 0, err
@@ -390,8 +395,68 @@ func (w *streamingPDFWriter) writeUnicodeStream(content string) (int, error) {
 	return id, w.writeObject(id, []byte(body))
 }
 
-func writePDFGlyphOutline(dst *strings.Builder, face *opentype.Face, gid opentype.GlyphIndex) {
-	outline, _ := face.GlyphOutline(gid)
+// Use the shaping face's outlines first. The sfnt decoder also handles
+// CID-keyed CFF charstrings rejected by that face.
+func (face *pdfUnicodeFace) outline(gid opentype.GlyphIndex) ([]opentype.Segment, bool) {
+	if outline, ok := face.face.GlyphOutline(gid); ok {
+		return outline, true
+	}
+	if !face.IsCIDKeyed() {
+		return nil, false
+	}
+	if face.cff == nil {
+		face.cff, _ = sfnt.Parse(face.raw)
+	}
+	if face.cff == nil {
+		return nil, false
+	}
+	segments, err := face.cff.LoadGlyph(&face.cffBuffer, sfnt.GlyphIndex(gid), fixed.I(face.UnitsPerEm()), nil)
+	if err != nil {
+		return nil, false
+	}
+	point := func(p fixed.Point26_6) opentype.Point {
+		return opentype.Point{X: float64(p.X) / 64, Y: -float64(p.Y) / 64}
+	}
+	outline := make([]opentype.Segment, 0, len(segments))
+	add := func(op opentype.SegmentOp, p, q opentype.Point) {
+		outline = append(outline, opentype.Segment{Op: op, P: [2]opentype.Point{p, q}})
+	}
+	var pen, zero opentype.Point
+	for _, seg := range segments {
+		p := point(seg.Args[0])
+		switch seg.Op {
+		case sfnt.SegmentOpMoveTo:
+			if len(outline) > 0 {
+				add(opentype.SegClose, zero, zero)
+			}
+			add(opentype.SegMoveTo, p, zero)
+			pen = p
+		case sfnt.SegmentOpLineTo:
+			add(opentype.SegLineTo, p, zero)
+			pen = p
+		case sfnt.SegmentOpQuadTo:
+			pen = point(seg.Args[1])
+			add(opentype.SegQuadTo, p, pen)
+		case sfnt.SegmentOpCubeTo:
+			q, end := point(seg.Args[1]), point(seg.Args[2])
+			// Flatten cubic segments so a TrueType substitute can use them.
+			for i := 1; i <= 8; i++ {
+				t := float64(i) / 8
+				u := 1 - t
+				x := u*u*u*pen.X + 3*u*u*t*p.X + 3*u*t*t*q.X + t*t*t*end.X
+				y := u*u*u*pen.Y + 3*u*u*t*p.Y + 3*u*t*t*q.Y + t*t*t*end.Y
+				add(opentype.SegLineTo, opentype.Point{X: x, Y: y}, zero)
+			}
+			pen = end
+		}
+	}
+	if len(outline) > 0 {
+		add(opentype.SegClose, zero, zero)
+	}
+	return outline, true
+}
+
+func writePDFGlyphOutline(dst *strings.Builder, outline []opentype.Segment) {
 	var cur opentype.Point
 	for _, seg := range outline {
 		p := seg.P[0]

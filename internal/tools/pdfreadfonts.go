@@ -3,6 +3,7 @@ package tools
 import (
 	_ "embed"
 	"encoding/binary"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +73,9 @@ func preparePDFResources(doc *reader.Document, resources reader.Dict, visited ma
 // match the document's CIDs to the substitute font's glyph IDs. Embedded fonts
 // already carry the shaped glyphs and retain their original mapping.
 func preparePDFCompositeFallback(doc *reader.Document, font reader.Dict, catalog *pdfFontCatalog) {
+	if font["FEDLiteFallbackIncomplete"] != nil {
+		catalog.unresolved = true
+	}
 	encoding, _ := doc.Resolve(font.Get("Encoding"))
 	if encoding != reader.Name("Identity-H") {
 		return
@@ -100,72 +104,83 @@ func preparePDFCompositeFallback(doc *reader.Document, font reader.Dict, catalog
 		return
 	}
 	mapping := pdffont.ReadToUnicode(decoded.Data)
-	counts := make(map[rune]int)
-	for _, text := range mapping {
-		for _, char := range text {
-			if needsPDFUnicode(char) && !isPDFTextControl(char) {
-				counts[char]++
-			}
-		}
-	}
-	if len(counts) == 0 {
-		return
-	}
-	runes := make([]rune, 0, len(counts))
-	for char := range counts {
-		runes = append(runes, char)
-	}
-	sort.Slice(runes, func(i, j int) bool {
-		if counts[runes[i]] == counts[runes[j]] {
-			return runes[i] < runes[j]
-		}
-		return counts[runes[i]] > counts[runes[j]]
-	})
-	var substitute *pdfUnicodeFace
-	bestCount := 0
-	seen := make(map[*pdfUnicodeFace]bool)
-	for _, char := range runes[:min(8, len(runes))] {
-		face := catalog.fontFor(char)
-		if face == nil || face.IsCIDKeyed() || seen[face] {
-			continue
-		}
-		seen[face] = true
-		score := 0
-		for r, count := range counts {
-			if face.covers(r) {
-				score += count
-			}
-		}
-		if score > bestCount {
-			substitute, bestCount = face, score
-		}
-	}
-	if substitute == nil {
-		return
-	}
-	glyphs := make(map[int]opentype.GlyphIndex)
-	last := 0
+	var codes []int
+	var hasUnicode bool
 	for cid, text := range mapping {
-		if cid < 0 || cid > 65535 {
-			continue
-		}
-		if gid := pdfFallbackGlyph(substitute, text); gid != 0 {
-			glyphs[cid] = gid
-			last = max(last, cid)
+		if cid >= 0 && cid <= 65535 && text != "" {
+			codes = append(codes, cid)
+			hasUnicode = hasUnicode || strings.IndexFunc(text, needsPDFUnicode) >= 0
 		}
 	}
-	if len(glyphs) == 0 {
+	if !hasUnicode {
 		return
+	}
+	sort.Ints(codes)
+	codes = codes[:min(len(codes), 4096)]
+	glyphs := make(map[int]pdfSubstituteGlyph)
+	var firstFace *pdfUnicodeFace
+	var multipleFaces bool
+	last := 0
+	// Find a regional hint before asking for Han glyphs from a composite font.
+	if catalog.noto.cjk == "" {
+		for _, cid := range codes {
+			if regional := notoCJKHint(mapping[cid]); regional != "" {
+				catalog.noto.cjk = regional
+				break
+			}
+		}
+	}
+	for i, cid := range codes {
+		if catalog.lowMem && i%32 == 0 {
+			runtime.Gosched()
+		}
+		text := mapping[cid]
+		face := firstFace
+		if face == nil || !face.coversText(text) {
+			face = catalog.fontForCluster(text, "")
+		}
+		if face == nil {
+			font["FEDLiteFallbackIncomplete"] = reader.Integer(1)
+			catalog.unresolved = true
+			continue
+		}
+		gid := pdfFallbackGlyph(face, text)
+		if gid == 0 {
+			font["FEDLiteFallbackIncomplete"] = reader.Integer(1)
+			catalog.unresolved = true
+			continue
+		}
+		if firstFace == nil {
+			firstFace = face
+		} else if firstFace != face {
+			multipleFaces = true
+		}
+		glyphs[cid] = pdfSubstituteGlyph{face, gid}
+		last = cid
+	}
+	if firstFace == nil {
+		return
+	}
+	program := firstFace.raw
+	var remap map[pdfSubstituteGlyph]uint16
+	if multipleFaces || firstFace.IsCIDKeyed() {
+		program, remap = pdfSubstituteFont(glyphs, codes, catalog.lowMem)
 	}
 	cidMap := make([]byte, (last+1)*2)
 	widths := make(reader.Array, 0, len(glyphs)*2)
-	for cid := 0; cid <= last; cid++ {
-		if gid, ok := glyphs[cid]; ok {
-			binary.BigEndian.PutUint16(cidMap[cid*2:], uint16(gid))
-			if cidFont["W"] == nil {
-				width := 1000 * substitute.face.AdvanceIndex(gid) / substitute.UnitsPerEm()
-				widths = append(widths, reader.Integer(cid), reader.Array{reader.Integer(width)})
-			}
+	for _, cid := range codes {
+		ref, ok := glyphs[cid]
+		if !ok {
+			continue
+		}
+		gid := uint16(ref.gid)
+		if remap != nil {
+			gid = remap[ref]
+		}
+		binary.BigEndian.PutUint16(cidMap[cid*2:], gid)
+		if cidFont["W"] == nil {
+			width := 1000 * ref.face.face.AdvanceIndex(ref.gid) / ref.face.UnitsPerEm()
+			widths = append(widths, reader.Integer(cid), reader.Array{reader.Integer(width)})
 		}
 	}
 	baseFont, _ := reader.ToName(font.Get("BaseFont"))
@@ -173,10 +188,10 @@ func preparePDFCompositeFallback(doc *reader.Document, font reader.Dict, catalog
 	for key, value := range desc {
 		newDesc[key] = value
 	}
-	if string(substitute.raw[:4]) == "OTTO" {
-		newDesc["FontFile3"] = &reader.Stream{Dict: reader.Dict{"Subtype": reader.Name("OpenType")}, Raw: substitute.raw}
+	if string(program[:4]) == "OTTO" {
+		newDesc["FontFile3"] = &reader.Stream{Dict: reader.Dict{"Subtype": reader.Name("OpenType")}, Raw: program}
 	} else {
-		newDesc["FontFile2"] = &reader.Stream{Dict: reader.Dict{}, Raw: substitute.raw}
+		newDesc["FontFile2"] = &reader.Stream{Dict: reader.Dict{}, Raw: program}
 	}
 	cidFont["FontDescriptor"] = newDesc
 	cidFont["Subtype"] = reader.Name("CIDFontType2")
