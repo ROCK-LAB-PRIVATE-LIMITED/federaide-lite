@@ -251,6 +251,13 @@ func (o *Orchestrator) ClearAllContexts(noMemory bool) {
 }
 
 func (o *Orchestrator) SubmitPrompt(prompt string) error {
+	return o.SubmitPromptContext(context.Background(), prompt)
+}
+
+func (o *Orchestrator) SubmitPromptContext(parent context.Context, prompt string) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
 		return nil
@@ -271,7 +278,7 @@ func (o *Orchestrator) SubmitPrompt(prompt string) error {
 	o.turnLock.Lock()
 	o.currentBatchID++
 	batchID := o.currentBatchID
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	o.batchCancel = cancel
 	hostAgent := o.activeAgent
 	if strings.ToLower(trimmed) != "@resume" {
@@ -388,6 +395,9 @@ func (o *Orchestrator) SubmitPrompt(prompt string) error {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(actingAgents) > 0 && strings.Contains(cleanPrompt, "&") {
 		var toLaunch []config.AgentConfig
 		var skipped []string
@@ -402,7 +412,16 @@ func (o *Orchestrator) SubmitPrompt(prompt string) error {
 		}
 		o.turnLock.Unlock()
 		go func(rawPrompt string) {
-			defer debuglog.RecoverWorker("orchestrator.expandAndDispatch")
+			defer debuglog.RecoverWorker("orchestrator.expandAndDispatch", func(failure any) {
+				o.turnLock.Lock()
+				if batchID == o.currentBatchID {
+					for _, a := range toLaunch {
+						delete(o.runningAgents, a.Name)
+					}
+				}
+				o.turnLock.Unlock()
+				o.log("System", fmt.Sprintf("Execution Error (prepare prompt): %v", failure))
+			})
 			expanded := tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), rawPrompt, func(msg string) {
 				o.log("Files", msg)
 			})
@@ -501,7 +520,9 @@ func (o *Orchestrator) launchReservedAgents(ctx context.Context, toLaunch, agent
 }
 
 func (o *Orchestrator) runAgentTask(ctx context.Context, agent config.AgentConfig, prompt string, overrideThreadID string, batchID int64, preReserved bool) {
-	defer debuglog.RecoverWorker("agentTask:" + agent.Name)
+	defer debuglog.RecoverWorker("agentTask:"+agent.Name, func(failure any) {
+		o.log(agent.Name, fmt.Sprintf("Execution Error (%s): Agent task stopped unexpectedly: %v", agent.Name, failure))
+	})
 	o.turnLock.Lock()
 	isStale := batchID != 0 && (batchID != o.currentBatchID || o.Sessions.IsBatchAborted(batchID))
 	if isStale || ctx.Err() != nil {

@@ -88,17 +88,21 @@ func normalizeTerminalKey(msg tea.Msg) tea.Msg {
 		}
 	}
 	switch code {
-	case 8, 127:
+	case 8, 127, 57347:
 		km.Type = tea.KeyBackspace
-	case 9:
+	case 9, 57346:
 		km.Type = tea.KeyTab
 		if bits&shift != 0 {
 			km.Type = tea.KeyShiftTab
 		}
-	case 13:
+	case 13, 57345:
 		km.Type = tea.KeyEnter
-	case 27:
+	case 27, 57344:
 		km.Type = tea.KeyEscape
+	case 57352:
+		km.Type = tea.KeyUp
+	case 57353:
+		km.Type = tea.KeyDown
 	default:
 		if !unicode.IsPrint(rune(code)) || code >= 57344 && code <= 63743 {
 			return msg

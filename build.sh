@@ -73,12 +73,19 @@ build_macos() {
     done
 }
 
-build_android_arm64() {
+build_android_arm64() (
     echo "==> Building Android arm64 (fedlite-android-arm64)..."
-    GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build "${COMMON_FLAGS[@]}" \
+    # Android inherits Go's Linux build tags. Keep it outside the iSH libc fork.
+    local android_moddir
+    android_moddir=$(mktemp -d)
+    trap 'rm -f "$android_moddir/android.mod" "$android_moddir/android.sum"; rmdir "$android_moddir"' EXIT
+    cp go.mod "$android_moddir/android.mod"
+    cp go.sum "$android_moddir/android.sum"
+    go mod edit -modfile="$android_moddir/android.mod" -dropreplace=modernc.org/libc
+    GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -mod=mod -modfile="$android_moddir/android.mod" "${COMMON_FLAGS[@]}" \
         ${COMMON_LDFLAGS:+-ldflags="$COMMON_LDFLAGS"} \
         -o "$OUT_DIR/fedlite-android-arm64" ./cmd/fedlite
-}
+)
 
 build_iphone() {
     STAMP=$(date -u +%Y%m%d-%H%M%S)

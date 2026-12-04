@@ -202,10 +202,13 @@ func Recover(threadName string) {
 }
 
 // RecoverWorker records a background worker panic and stack without crashing the process.
-func RecoverWorker(threadName string) {
+func RecoverWorker(threadName string, handlers ...func(any)) {
 	r := recover()
 	if r == nil {
 		return
+	}
+	for _, report := range handlers {
+		report(r)
 	}
 	if enabled.Load() {
 		mu.Lock()

@@ -11,6 +11,7 @@ import (
 // The alternate-screen chat owns its transcript so each resize can reflow it.
 type chatViewport struct {
 	model      viewport.Model
+	header     string
 	followTail bool
 	dirty      bool
 	width      int
@@ -79,7 +80,10 @@ func (m *Model) renderChatViewport() string {
 	if len(bottom) >= h {
 		return strings.Join(bottom[len(bottom)-h:], "\n")
 	}
-	top := desktopLines(m.renderHeader(), w)
+	if m.pendingChatSubmit == nil || vp.header == "" {
+		vp.header = m.renderHeader()
+	}
+	top := desktopLines(vp.header, w)
 	headerRows := max(0, h-len(bottom)-3)
 	if len(top) > headerRows {
 		switch headerRows {

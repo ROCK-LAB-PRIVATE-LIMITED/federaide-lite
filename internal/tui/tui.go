@@ -230,6 +230,8 @@ type initialPromptMsg struct {
 	prompt string
 }
 
+type chatSubmittedMsg struct{ err error }
+
 type altScreenEnteredMsg struct{}
 type altScreenExitedMsg struct{}
 type clearScrollbackMsg struct{}
@@ -511,6 +513,7 @@ type Model struct {
 	activeTools map[string][]*ToolCallItem
 	agentTurns  map[string]*agentTurnState
 
+	pendingChatSubmit    context.CancelFunc
 	pendingResumeOffset  int
 	initialPrompt        string
 	pendingInitialPrompt string
@@ -795,7 +798,7 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) hasSpinning() bool {
-	if m.orch.IsBusy() || m.bgBusy {
+	if m.pendingChatSubmit != nil || m.orch.IsBusy() || m.bgBusy {
 		return true
 	}
 	for _, it := range m.items {
@@ -1066,7 +1069,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case noMemoryShortcutMsg:
-		if m.mode == modeChat && m.overlay == overlayNone {
+		if m.mode == modeChat && m.overlay == overlayNone && m.pendingChatSubmit == nil {
 			return m, m.startFreshChat(true)
 		}
 		return m, nil
@@ -1097,6 +1100,19 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pendingClearBeforeFlush = true
 		}
 		m.syncLayout()
+		return m, nil
+
+	case chatSubmittedMsg:
+		m.pendingChatSubmit = nil
+		if errors.Is(msg.err, context.Canceled) {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.appendLog("System", "Error: "+msg.err.Error())
+			return m, m.showToast(toastError, msg.err.Error())
+		}
+		m.wasBusy = true
+		m.idleTicks = 0
 		return m, nil
 
 	case toolPickerSavedMsg:
@@ -1135,10 +1151,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case animTickMsg:
 		m.animRunning = false
-		busy := m.orch.IsBusy()
+		busy := m.pendingChatSubmit == nil && m.orch.IsBusy()
 		if busy {
 			m.idleTicks = 0
-		} else if m.wasBusy {
+		} else if m.pendingChatSubmit == nil && m.wasBusy {
 			if m.hooks.Pending() == 0 {
 				m.idleTicks++
 				if m.idleTicks >= 3 {
@@ -1173,6 +1189,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.statusAnim.SetLabel(statusLabel)
+			changed = m.statusAnim.Advance()
+		} else if m.pendingChatSubmit != nil {
+			m.statusAnim.SetLabel("Starting")
 			changed = m.statusAnim.Advance()
 		} else if m.bgBusy {
 			lbl := m.bgLabel
@@ -1569,6 +1588,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay != overlayNone {
 			return m.handleOverlayKey(msg)
 		}
+		if m.mode == modeChat && m.pendingChatSubmit != nil && msg.String() == "enter" {
+			return m, m.showToast(toastInfo, "The previous prompt is still starting")
+		}
 		if m.chatViewport != nil && m.mode == modeChat && m.scrollChatViewport(msg) {
 			return m, nil
 		}
@@ -1606,6 +1628,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "ctrl+c":
+			if m.pendingChatSubmit != nil {
+				m.pendingChatSubmit()
+				return m, m.showToast(toastWarn, "Canceled prompt startup")
+			}
 			if m.orch.IsBusy() {
 				m.orch.Abort()
 				m.drainPendingReqsOnAbort()
@@ -1633,11 +1659,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 
 		case "ctrl+k":
-			if m.mode == modeChat {
+			if m.mode == modeChat && m.pendingChatSubmit == nil {
 				return m, m.startFreshChat(false)
 			}
 		case "ctrl+l":
-			if m.mode == modeChat {
+			if m.mode == modeChat && m.pendingChatSubmit == nil {
 				m.openLoadChat()
 				return m, nil
 			}
@@ -1657,7 +1683,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "ctrl+g":
-			if m.mode == modeChat {
+			if m.mode == modeChat && m.pendingChatSubmit == nil {
 				all := m.orch.Agents.AllAgents()
 				if len(all) > 1 {
 					curr := m.orch.ActiveAgent().Name
@@ -1833,7 +1859,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				li := m.input.LineInfo()
 				atTop := m.input.Line() == 0 && li.RowOffset == 0
 				isSingleVisualLine := m.input.LineCount() == 1 && li.Height <= 1
-				if atTop && (m.histIdx != -1 || m.input.Value() == "" || isSingleVisualLine) {
+				inDesktopHistory := m.chatViewport != nil && m.histIdx != -1
+				if inDesktopHistory || atTop && (m.histIdx != -1 || m.input.Value() == "" || isSingleVisualLine) {
 					if m.histIdx == -1 {
 						m.histIdx = len(m.history) - 1
 					} else if m.histIdx > 0 {
@@ -1842,7 +1869,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					hItem := m.history[m.histIdx]
 					m.pastedBlocks = append([]pasteBlock(nil), hItem.blocks...)
 					m.setActiveInputValue(hItem.display)
-					m.updateCompletions()
+					m.updateHistoryCompletions()
 					m.syncLayout()
 					return m, nil
 				}
@@ -1852,7 +1879,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.mode == modeChat && m.histIdx != -1 {
 				li := m.input.LineInfo()
 				atBottom := m.input.Line() >= m.input.LineCount()-1 && li.RowOffset >= li.Height-1
-				if atBottom {
+				if m.chatViewport != nil || atBottom {
 					if m.histIdx < len(m.history)-1 {
 						m.histIdx++
 						hItem := m.history[m.histIdx]
@@ -1863,7 +1890,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.pastedBlocks = nil
 						m.setActiveInputValue("")
 					}
-					m.updateCompletions()
+					m.updateHistoryCompletions()
 					m.syncLayout()
 					return m, nil
 				}
@@ -1919,8 +1946,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.isPasswordMode() {
 		m.passInput, inCmd = m.passInput.Update(msg)
 	} else {
+		recalling := m.chatViewport != nil && m.histIdx != -1
+		var old string
+		if recalling {
+			old = m.input.Value()
+		}
 		m.input.SetHeight(5)
 		m.input, inCmd = m.input.Update(msg)
+		if recalling && m.input.Value() != old {
+			m.histIdx = -1
+		}
 	}
 	if inCmd != nil {
 		cmds = append(cmds, inCmd)
@@ -2026,6 +2061,15 @@ func (m *Model) completionContext() CompletionContext {
 			return out
 		},
 	}
+}
+
+func (m *Model) updateHistoryCompletions() {
+	if m.chatViewport == nil {
+		m.updateCompletions()
+		return
+	}
+	m.compOpen = false
+	m.compNavigated = false
 }
 
 func (m *Model) updateCompletions() {
@@ -2492,6 +2536,23 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 		Timestamp: time.Now(),
 	})
 
+	if m.chatViewport != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.pendingChatSubmit = cancel
+		m.statusAnim.SetLabel("Starting")
+		orch := m.orch
+		return func() (msg tea.Msg) {
+			defer debuglog.RecoverWorker("tui.submitPrompt", func(failure any) {
+				cancel()
+				msg = chatSubmittedMsg{err: fmt.Errorf("could not start chat: %v", failure)}
+			})
+			err := orch.SubmitPromptContext(ctx, actualPrompt)
+			if err != nil {
+				cancel()
+			}
+			return chatSubmittedMsg{err: err}
+		}, false
+	}
 	if err := m.orch.SubmitPrompt(actualPrompt); err != nil {
 		m.appendLog("System", "Error: "+err.Error())
 		return m.showToast(toastError, err.Error()), false
@@ -3793,7 +3854,7 @@ func (m *Model) renderBottomArea() string {
 		parts = append(parts, t)
 	}
 
-	if (m.orch.IsBusy() || m.bgBusy) && m.mode == modeChat {
+	if (m.pendingChatSubmit != nil || m.orch.IsBusy() || m.bgBusy) && m.mode == modeChat {
 		parts = append(parts, TruncateANSI(m.statusAnim.Render()+"  "+m.sty.DialogHint.Render("ctrl+c to abort"), w, "…"))
 	}
 
