@@ -19,6 +19,7 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -172,12 +173,15 @@ func (am *AgentManager) LoadAgents() {
 }
 
 func (am *AgentManager) saveAgentLocked(agent config.AgentConfig) error {
-	p := filepath.Join(am.paths.AgentsDir(), agent.Name+".json")
+	return writeAgentConfig(filepath.Join(am.paths.AgentsDir(), agent.Name+".json"), agent)
+}
+
+func writeAgentConfig(path string, agent config.AgentConfig) error {
 	b, err := json.MarshalIndent(agent, "", "    ")
 	if err != nil {
 		return err
 	}
-	return config.AtomicWriteFile(p, b, 0o644)
+	return config.AtomicWriteFile(path, b, 0o644)
 }
 
 func (am *AgentManager) SaveAgent(agent config.AgentConfig) error {
@@ -190,6 +194,25 @@ func (am *AgentManager) SaveAgent(agent config.AgentConfig) error {
 		return err
 	}
 	am.agents[agent.Name] = agent
+	return nil
+}
+
+func (am *AgentManager) SetBackupProvider(ctx context.Context, name string, useBackup bool) error {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	agent, ok := am.agents[name]
+	if !ok {
+		return fmt.Errorf("agent %q is no longer configured", name)
+	}
+	path := filepath.Join(am.paths.AgentsDir(), agent.Name+".json")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	agent.UseBackup = useBackup
+	if err := writeAgentConfig(path, agent); err != nil {
+		return err
+	}
+	am.agents[name] = agent
 	return nil
 }
 

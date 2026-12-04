@@ -82,17 +82,12 @@ func PreferDeviceOAuth() bool {
 }
 
 func IsChatGPTOAuthAgent(agent config.AgentConfig) bool {
-	u := strings.ToLower(agent.BaseURL)
-	if strings.Contains(u, "chatgpt.com") || strings.Contains(u, "oauth") {
-		return true
+	baseURL := agent.BaseURL
+	if agent.UseBackup && strings.TrimSpace(agent.BackupModel) != "" && strings.TrimSpace(agent.BackupBaseURL) != "" {
+		baseURL = agent.BackupBaseURL
 	}
-	if agent.UseBackup {
-		bu := strings.ToLower(agent.BackupBaseURL)
-		if strings.Contains(bu, "chatgpt.com") || strings.Contains(bu, "oauth") {
-			return true
-		}
-	}
-	return false
+	u := strings.ToLower(baseURL)
+	return strings.Contains(u, "chatgpt.com") || strings.Contains(u, "oauth")
 }
 
 type OAuthTokenStore struct {

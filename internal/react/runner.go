@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -975,7 +976,12 @@ func NewRunner(
 }
 
 func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string) (RunResult, error) {
-	model, baseURL, apiKey := r.client.ResolveEndpoint(agent)
+	return r.run(ctx, agent, mode, overrideThreadID, incomingPrompt, "")
+}
+
+func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string, firstProviderFailure string) (RunResult, error) {
+	provider := agent
+	model, baseURL, apiKey := r.client.ResolveEndpoint(provider)
 	if apiKey == "" {
 		return RunResult{}, fmt.Errorf("agent %s not configured (API key missing)", agent.Name)
 	}
@@ -1102,8 +1108,10 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 
 	// 3. ReAct Loop with Stream Retries, Empty-Response Guardrail, and _rst_ Recovery
 	const maxConsecutiveFails = 5
+	const providerAttempts = 5
 	const recursionLimit = 5000
 	consecutiveFails := 0
+	providerFailures := 0
 
 	var fullAIResponse strings.Builder
 	var collectedCalls []session.ToolCallRecord
@@ -1186,7 +1194,6 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 						return
 					}
 					currentAIText.WriteString(visible)
-					fullAIResponse.WriteString(visible)
 					if r.hooks != nil {
 						if !mountedBox {
 							r.hooks.OnAIMessageStart(agent.Name, agent.Color)
@@ -1197,7 +1204,7 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 				var resp llm.ChatResponse
 				var streamErr error
-				if agent.StreamingEnabled() {
+				if provider.StreamingEnabled() {
 					resp, streamErr = r.client.Stream(ctx, chatReq, emitText, func(thought string) {
 						if r.hooks != nil && strings.TrimSpace(thought) != "" {
 							r.hooks.OnThought(agent.Name, thought)
@@ -1221,7 +1228,6 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 					}
 					if remVisible != "" {
 						currentAIText.WriteString(remVisible)
-						fullAIResponse.WriteString(remVisible)
 						if r.hooks != nil {
 							if !mountedBox {
 								r.hooks.OnAIMessageStart(agent.Name, agent.Color)
@@ -1235,10 +1241,19 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 					r.hooks.OnAIMessageEnd(agent.Name)
 				}
 				if streamErr != nil {
+					if ctx.Err() != nil {
+						fullAIResponse.WriteString(currentAIText.String())
+					}
+					if emotionsActive {
+						streamFilter = affect.NewAffectStreamFilter()
+					}
 					return streamErr
 				}
-
-				consecutiveFails = 0
+				fullAIResponse.WriteString(currentAIText.String())
+				providerFailures = 0
+				if strings.TrimSpace(resp.Content) != "" || len(resp.ToolCalls) > 0 {
+					consecutiveFails = 0
+				}
 				respContent := resp.Content
 				if emotionsActive {
 					respContent = affect.StripAffectTags(respContent)
@@ -1407,26 +1422,47 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 			}
 
 			errLower := strings.ToLower(turnErr.Error())
-			consecutiveFails++
-
-			if (strings.Contains(errLower, "connection") || strings.Contains(errLower, "reset") ||
-				strings.Contains(errLower, "timeout") || strings.Contains(errLower, "429") ||
-				strings.Contains(errLower, "resource_exhausted") || strings.Contains(errLower, "rate limit") ||
-				strings.Contains(errLower, "eof")) && consecutiveFails < maxConsecutiveFails {
-				retrySecs := config.LoadGlobalSettings().StreamRetryDelay
-				if retrySecs <= 0 {
-					retrySecs = 75.0
+			if failure, retryDelay := chatProviderRetry(turnErr, provider.StreamingEnabled()); failure != "" {
+				providerFailures++
+				debuglog.Log("react.Run provider failure agent=%s attempt=%d/%d err=%s", agent.Name, providerFailures, providerAttempts, debuglog.CompactErr(turnErr))
+				if providerFailures == providerAttempts {
+					label, nextLabel := "primary", "backup"
+					if provider.UseBackup {
+						label, nextLabel = nextLabel, label
+					}
+					exhausted := fmt.Sprintf("%s model %s failed after %d attempts (%s)", label, model, providerAttempts, failure)
+					if firstProviderFailure != "" {
+						return RunResult{}, fmt.Errorf("both providers failed. %s. %s", firstProviderFailure, exhausted)
+					}
+					if strings.TrimSpace(provider.BackupModel) == "" {
+						return RunResult{}, fmt.Errorf("%s. No backup model is configured", exhausted)
+					}
+					next := provider
+					next.UseBackup = !provider.UseBackup
+					nextModel, nextURL, nextKey := r.client.ResolveEndpoint(next)
+					if next.UseBackup && strings.TrimRight(nextURL, "/") != strings.TrimRight(baseURL, "/") &&
+						r.keystore.GetAgentAPIKey(agent.Name, true) == "" {
+						return RunResult{}, fmt.Errorf("%s. Set a backup API key for the backup endpoint", exhausted)
+					}
+					if nextKey == "" {
+						return RunResult{}, fmt.Errorf("%s. The %s model has no API key", exhausted, nextLabel)
+					}
+					if err := r.am.SetBackupProvider(ctx, agent.Name, next.UseBackup); err != nil {
+						return RunResult{}, fmt.Errorf("could not switch to the %s provider: %w", nextLabel, err)
+					}
+					firstProviderFailure = exhausted
+					provider = next
+					model, baseURL, apiKey = nextModel, nextURL, nextKey
+					providerFailures = 0
+					if r.hooks != nil {
+						r.hooks.OnLog(agent.Name, fmt.Sprintf("Provider switch: %s. Now using %s model %s.", exhausted, nextLabel, model))
+					}
+					continue
 				}
-				retryDur := time.Duration(retrySecs * float64(time.Second))
-				compactErr := strings.Join(strings.Fields(turnErr.Error()), " ")
-				if len(compactErr) > 140 {
-					compactErr = compactErr[:137] + "..."
-				}
-				debuglog.Log("react.Run stream interrupted agent=%s attempt=%d/%d err=%s", agent.Name, consecutiveFails, maxConsecutiveFails, debuglog.CompactErr(turnErr))
 				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, fmt.Sprintf("Stream interrupted (%s). Retrying %d/%d in %ds...", compactErr, consecutiveFails, maxConsecutiveFails, int(retrySecs)))
+					r.hooks.OnLog(agent.Name, fmt.Sprintf("%s. Retrying in %s (attempt %d/%d).", failure, retryDelay, providerFailures+1, providerAttempts))
 				}
-				t := time.NewTimer(retryDur)
+				t := time.NewTimer(retryDelay)
 				select {
 				case <-ctx.Done():
 					t.Stop()
@@ -1434,13 +1470,9 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 					return RunResult{Aborted: true}, ctx.Err()
 				case <-t.C:
 				}
-				// Reload latest checkpoint cleanly
-				if cp, cpErr := r.db.GetCheckpoint(threadID); cpErr == nil && cp != nil {
-					activeMessages = cp.Messages
-					stepCounter = cp.Step
-				}
 				continue
 			}
+			consecutiveFails++
 
 			// Self-heal if API rejected an image_url/base64 block
 			if (strings.Contains(errLower, "image_url") || strings.Contains(errLower, "base64")) && consecutiveFails < maxConsecutiveFails {
@@ -1474,7 +1506,7 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 					r.hooks.OnLog(agent.Name, "State Corruption or API Error Detected. Performing Automated Recovery...")
 				}
 				newThread := fmt.Sprintf("%s_rst_%d", threadID, time.Now().Unix())
-				return r.Run(ctx, agent, mode, newThread, incomingPrompt)
+				return r.run(ctx, provider, mode, newThread, incomingPrompt, firstProviderFailure)
 			}
 			debuglog.Log("react.Run failed agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
 			_ = r.db.DeleteThreadCheckpoints(threadID)
@@ -1529,6 +1561,36 @@ func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode Operati
 		ToolOutputs:    collectedOutputs,
 		AffectSnapshot: affectSnap,
 	}, nil
+}
+
+func chatProviderRetry(err error, streaming bool) (string, time.Duration) {
+	var status int
+	_, _ = fmt.Sscanf(err.Error(), "HTTP %d:", &status)
+	text := strings.ToLower(err.Error())
+	settings := config.LoadGlobalSettings()
+	delay := settings.APIRetryDelay
+	var message string
+	switch {
+	case status == http.StatusTooManyRequests || status == 0 && llm.IsRateLimitError(err):
+		message = "Provider rate limit (429)"
+		delay = settings.QuotaRetryDelay
+	case status >= 500 && status <= 599:
+		message = fmt.Sprintf("Provider unavailable (HTTP %d)", status)
+	case status == 0 && (strings.Contains(text, "503") || strings.Contains(text, "service unavailable")):
+		message = "Provider unavailable (503)"
+	case status == 0 && (strings.Contains(text, "connection") || strings.Contains(text, "reset") ||
+		strings.Contains(text, "timeout") || strings.Contains(text, "eof")):
+		message = "Provider connection interrupted"
+		if streaming {
+			delay = settings.StreamRetryDelay
+		}
+	default:
+		return "", 0
+	}
+	if delay <= 0 {
+		delay = 15
+	}
+	return message, time.Duration(delay * float64(time.Second))
 }
 
 func (r *Runner) healAndSaveAborted(agent config.AgentConfig, partialAI string, calls []session.ToolCallRecord, outputs *[]session.ToolOutputRecord, allAgents []config.AgentConfig) {

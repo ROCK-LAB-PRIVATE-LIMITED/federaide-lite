@@ -296,6 +296,19 @@ func (c *Client) doHTTP(ctx context.Context, req ChatRequest) (*http.Response, e
 	return c.httpClient.Do(httpReq)
 }
 
+type providerError struct {
+	Message string          `json:"message"`
+	Code    json.RawMessage `json:"code"`
+}
+
+func (e *providerError) Error() string {
+	var status int
+	if _, err := fmt.Sscanf(strings.Trim(string(e.Code), "\""), "%d", &status); err == nil && status >= 400 && status <= 599 {
+		return fmt.Sprintf("HTTP %d: %s", status, e.Message)
+	}
+	return "API error: " + e.Message
+}
+
 func (c *Client) Invoke(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	if IsGeminiOfficialURL(req.BaseURL) {
 		return c.invokeGemini(ctx, req)
@@ -322,15 +335,13 @@ func (c *Client) Invoke(ctx context.Context, req ChatRequest) (ChatResponse, err
 				ToolCalls        []ToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+		Error *providerError `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return ChatResponse{}, fmt.Errorf("failed to parse LLM JSON response: %w", err)
 	}
-	if parsed.Error != nil && parsed.Error.Message != "" {
-		return ChatResponse{}, fmt.Errorf("API error: %s", parsed.Error.Message)
+	if parsed.Error != nil {
+		return ChatResponse{}, parsed.Error
 	}
 	if len(parsed.Choices) == 0 {
 		return ChatResponse{}, fmt.Errorf("API returned zero choices")
@@ -397,15 +408,13 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onText func(delta 
 					ToolCalls        []ToolCall `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
+			Error *providerError `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
-		if chunk.Error != nil && chunk.Error.Message != "" {
-			return ChatResponse{}, fmt.Errorf("stream API error: %s", chunk.Error.Message)
+		if chunk.Error != nil {
+			return ChatResponse{}, chunk.Error
 		}
 		if len(chunk.Choices) == 0 {
 			continue

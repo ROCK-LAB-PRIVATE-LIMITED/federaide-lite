@@ -1155,6 +1155,15 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case logMsg:
+		if strings.HasPrefix(msg.text, "Provider ") || strings.HasPrefix(msg.text, "Execution Error (") {
+			m.appendLog(msg.agent, msg.text)
+			m.syncLayout()
+			level := toastWarn
+			if strings.HasPrefix(msg.text, "Execution Error (") {
+				level = toastError
+			}
+			return m, m.showToast(level, msg.text)
+		}
 		if m.handleToolLogHook(msg) {
 			m.syncLayout()
 			return m, nil

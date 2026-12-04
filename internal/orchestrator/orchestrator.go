@@ -168,8 +168,12 @@ func (o *Orchestrator) log(agentName, msg string) {
 
 func (o *Orchestrator) ActiveAgent() config.AgentConfig {
 	o.turnLock.Lock()
-	defer o.turnLock.Unlock()
-	return o.activeAgent
+	agent := o.activeAgent
+	o.turnLock.Unlock()
+	if current, ok := o.Agents.GetAgent(agent.Name); ok {
+		return current
+	}
+	return agent
 }
 
 func (o *Orchestrator) SelectAgent(name string) bool {
@@ -600,6 +604,9 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, agent config.AgentConfi
 		}
 	}()
 
+	if current, ok := o.Agents.GetAgent(agent.Name); ok {
+		agent = current
+	}
 	if llm.IsChatGPTOAuthAgent(agent) && !o.OAuth.HasValidToken(ctx) {
 		o.log(agent.Name, fmt.Sprintf("ChatGPT OAuth authentication required for %s. Run /oauth first. Task cancelled.", agent.Name))
 		return
@@ -685,6 +692,9 @@ func (o *Orchestrator) CompressActiveAgent(ctx context.Context) error {
 	o.isCompressing = true
 	agent := o.activeAgent
 	o.turnLock.Unlock()
+	if current, ok := o.Agents.GetAgent(agent.Name); ok {
+		agent = current
+	}
 
 	defer func() {
 		o.turnLock.Lock()
