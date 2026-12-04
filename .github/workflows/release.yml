@@ -76,7 +76,7 @@ jobs:
           mkdir -p release
           assets=()
           for binary in fedlite fedlite.exe fedlite-darwin-amd64 fedlite-darwin-arm64 \
-            fedlite-android-arm64 fedlite-iphone; do
+            fedlite-android-arm64 fedlite-android-arm fedlite-iphone; do
             case "$binary" in
               *.exe) asset="${binary%.exe}-$RELEASE_TAG.exe" ;;
               *) asset="$binary-$RELEASE_TAG" ;;
@@ -104,5 +104,6 @@ jobs:
             build/release/fedlite-darwin-amd64-${{ steps.version.outputs.tag }}
             build/release/fedlite-darwin-arm64-${{ steps.version.outputs.tag }}
             build/release/fedlite-android-arm64-${{ steps.version.outputs.tag }}
+            build/release/fedlite-android-arm-${{ steps.version.outputs.tag }}
             build/release/fedlite-iphone-${{ steps.version.outputs.tag }}
             build/release/checksums.txt
