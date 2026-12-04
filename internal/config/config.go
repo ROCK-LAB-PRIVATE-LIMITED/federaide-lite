@@ -338,7 +338,11 @@ func TeamDBPath(teamDir string) string {
 }
 
 func (p *Paths) TeamTag() string {
-	base := filepath.Base(p.TeamDir())
+	return TeamTagForDir(p.TeamDir())
+}
+
+func TeamTagForDir(teamDir string) string {
+	base := filepath.Base(teamDir)
 	tag := strings.ToLower(nonAlnumUnderscore.ReplaceAllString(base, "_"))
 	tag = strings.TrimLeft(tag, "_")
 	if tag == "" {

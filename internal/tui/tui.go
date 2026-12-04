@@ -518,6 +518,7 @@ type Model struct {
 	clarifyCursor        int
 	agentForm            *agentFormState
 	settingsForm         *settingsFormState
+	mcpPanel             *mcpPanel
 
 	compOpen      bool
 	compItems     []CompletionCandidate
@@ -1078,7 +1079,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncLayout()
 		return m, nil
 
+	case mcpPanelLoadedMsg:
+		m.finishMCPLoad(msg)
+		return m, nil
+
+	case mcpPanelDoneMsg:
+		m.finishMCPSave(msg)
+		return m, nil
+
 	case tea.WindowSizeMsg:
+		m.resizeMCPPanel(msg.Width, msg.Height)
 		m.width = msg.Width
 		m.height = msg.Height
 		m.sizeReady = true
@@ -1498,6 +1508,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.overlay == overlayMCP {
+			return m, m.handleMCPPanelKey(msg)
+		}
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			if msg.String() == "esc" || msg.String() == "ctrl+c" {
 				m.overlay = overlayNone
@@ -1934,15 +1947,7 @@ func (m *Model) completionContext() CompletionContext {
 		GetSessions: func() []SessionEntry {
 			return LoadSessionEntries(m.orch.Paths)
 		},
-		GetMCPServs: func() []string {
-			cfg := m.loadMCPFile()
-			var out []string
-			for s := range cfg.MCPServers {
-				out = append(out, s)
-			}
-			sort.Strings(out)
-			return out
-		},
+		GetMCPServs: m.orch.MCP.ServerNames,
 		GetSecrets: func() []string {
 			var out []string
 			for _, sp := range m.orch.Keystore.LoadTeamSecrets() {
@@ -3122,6 +3127,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /width [20-100]        Set chat block width percentage (default 80%)
   /align [mode]          Cycle or set alignment (user_right|agents_right|both_left|both_right)
   /secrets <list|add|del>Manage %mnemonic% secrets in keystore
+  /mcp                  Edit MCP server JSON and refresh tools
   /mcp <list|add|del|reload|enable|disable|safe_allow|safe_remove>
   /tools                 Show MCP tool permissions for active agent
   /mode <safe|semi|full> Set permission mode (or press Ctrl+T)
@@ -3258,7 +3264,10 @@ func (m *Model) handleSecretsCmd(args []string) string {
 }
 
 func (m *Model) handleMCPCmd(args []string) tea.Cmd {
-	if len(args) == 0 || args[0] == "list" {
+	if len(args) == 0 {
+		return m.openMCPPanel()
+	}
+	if args[0] == "list" {
 		tools := m.orch.MCP.AllTools()
 		if len(tools) == 0 {
 			m.appendLog("MCP", "No MCP tools loaded. Use: /mcp add <name> <command> [args...]")
@@ -3284,35 +3293,29 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf("Reloaded (%d tools).", len(m.orch.MCP.AllTools()))}
 		}
 
-	case "add":
-		if len(args) < 3 {
+	case "add", "del":
+		if args[0] == "add" && len(args) < 3 {
 			return m.showToast(toastWarn, "Usage: /mcp add <server_name> <command_or_url> [args...]")
 		}
-		srvName := args[1]
-		target := args[2]
-		cfg := m.loadMCPFile()
-		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-			cfg.MCPServers[srvName] = mcp.ServerConfig{URL: target}
-		} else {
-			cfg.MCPServers[srvName] = mcp.ServerConfig{Command: target, Args: args[3:]}
-		}
-		if err := m.saveMCPFile(cfg); err != nil {
-			return m.showToast(toastError, "Save failed: "+err.Error())
-		}
-
-		return m.handleMCPCmd([]string{"reload"})
-
-	case "del":
 		if len(args) < 2 {
 			return m.showToast(toastWarn, "Usage: /mcp del <server_name>")
 		}
-		cfg := m.loadMCPFile()
-		delete(cfg.MCPServers, args[1])
-		if err := m.saveMCPFile(cfg); err != nil {
-			return m.showToast(toastError, "Save failed: "+err.Error())
+		orch := m.orch
+		team := orch.Paths.TeamDir()
+		return func() tea.Msg {
+			if team != orch.Paths.TeamDir() {
+				return cmdOutputMsg{title: "MCP", text: "Active team changed. Run the command again."}
+			}
+			if err := editMCPServer(orch.MCP, args); err != nil {
+				return cmdOutputMsg{title: "MCP", text: "Save failed: " + err.Error()}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if err := orch.InitMCP(ctx, true); err != nil {
+				return cmdOutputMsg{title: "MCP", text: "Saved. Refresh issues: " + err.Error()}
+			}
+			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf("Saved and refreshed (%d tools).", len(orch.MCP.AllTools()))}
 		}
-
-		return m.handleMCPCmd([]string{"reload"})
 
 	case "enable", "disable", "safe_allow", "safe_remove":
 		if len(args) < 2 {
@@ -3346,26 +3349,51 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 	}
 }
 
-func (m *Model) loadMCPFile() mcp.ServersFile {
-	cfg := mcp.ServersFile{MCPServers: map[string]mcp.ServerConfig{}}
-	diskPath := filepath.Join(m.orch.Paths.TeamDir(), "mcp_servers.json")
-	if b, err := os.ReadFile(diskPath); err == nil {
-		_ = json.Unmarshal(b, &cfg)
-	}
-	if cfg.MCPServers == nil {
-		cfg.MCPServers = map[string]mcp.ServerConfig{}
-	}
-	return cfg
-}
-
-func (m *Model) saveMCPFile(cfg mcp.ServersFile) error {
-	b, err := json.MarshalIndent(cfg, "", "  ")
+// Keep the remaining JSON intact when a legacy subcommand edits one server.
+func editMCPServer(manager *mcp.Manager, args []string) error {
+	raw, err := manager.LoadConfigRaw()
 	if err != nil {
 		return err
 	}
-	_ = m.orch.MCP.SaveConfigRaw(string(b))
-	diskPath := filepath.Join(m.orch.Paths.TeamDir(), "mcp_servers.json")
-	return config.AtomicWriteFile(diskPath, b, 0o644)
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return err
+	}
+	if doc == nil {
+		return fmt.Errorf("MCP config must be a JSON object")
+	}
+	servers := make(map[string]json.RawMessage)
+	if data := doc["mcpServers"]; len(data) > 0 {
+		if err := json.Unmarshal(data, &servers); err != nil {
+			return err
+		}
+	}
+	if args[0] == "del" {
+		delete(servers, args[1])
+	} else {
+		if servers == nil {
+			servers = make(map[string]json.RawMessage)
+		}
+		var server mcp.ServerConfig
+		if target := args[2]; strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+			server.URL = target
+		} else {
+			server.Command, server.Args = args[2], args[3:]
+		}
+		servers[args[1]], err = json.Marshal(server)
+		if err != nil {
+			return err
+		}
+	}
+	doc["mcpServers"], err = json.Marshal(servers)
+	if err != nil {
+		return err
+	}
+	updated, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return manager.SaveConfigRaw(string(updated))
 }
 
 func (m *Model) handleTeamCmd(args []string) tea.Cmd {
@@ -3857,6 +3885,8 @@ func (m *Model) renderBottomArea() string {
 
 func (m *Model) renderActiveOverlay(w, h int) string {
 	switch m.overlay {
+	case overlayMCP:
+		return m.renderMCPPanel(w)
 	case overlayTheme:
 		var rows []string
 		for _, t := range m.themeList {

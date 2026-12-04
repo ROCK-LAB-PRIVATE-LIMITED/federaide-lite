@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -70,6 +71,7 @@ type encryptedFileEnvelope struct {
 }
 
 type Keystore struct {
+	osMu           sync.Mutex
 	mu             sync.RWMutex
 	paths          *Paths
 	useOS          bool
@@ -291,7 +293,7 @@ func (k *Keystore) Get(userKey string) (string, error) {
 	k.mu.RUnlock()
 
 	if useOS {
-		val, err := keyring.Get(AppServiceName, userKey)
+		val, err := k.getOSSecret(userKey)
 		if err == nil {
 			return val, nil
 		}
@@ -326,7 +328,7 @@ func (k *Keystore) Set(userKey, value string) error {
 	k.mu.RUnlock()
 
 	if useOS {
-		err := keyring.Set(AppServiceName, userKey, value)
+		err := k.setOSSecret(userKey, value)
 		if err == nil {
 			return nil
 		}
@@ -355,7 +357,7 @@ func (k *Keystore) Delete(userKey string) error {
 	k.mu.RUnlock()
 
 	if useOS {
-		err := keyring.Delete(AppServiceName, userKey)
+		err := k.deleteOSSecret(userKey)
 		if err == nil || errors.Is(err, keyring.ErrNotFound) {
 			return nil
 		}
@@ -428,18 +430,51 @@ func (k *Keystore) GetChunked(countKey, prefixKey, legacyKey string) (string, er
 }
 
 func (k *Keystore) SetChunked(countKey, prefixKey, legacyKey, payload string) error {
-	_ = k.DeleteChunked(countKey, prefixKey, legacyKey)
-	const chunkSize = 256
-	var chunks []string
-	for i := 0; i < len(payload); i += chunkSize {
-		end := i + chunkSize
-		if end > len(payload) {
-			end = len(payload)
+	chunks := splitKeyringValue(payload)
+
+	k.mu.RLock()
+	useOS := !forceDisableOSKeychain.Load() && k.useOS
+	k.mu.RUnlock()
+	if !useOS {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if !k.unlocked {
+			return ErrKeystoreLocked
 		}
-		chunks = append(chunks, payload[i:end])
+		current := k.fallbackCache
+		if !k.fallbackLoaded {
+			var err error
+			current, err = k.readFallbackMapLocked(k.masterPass)
+			if err != nil {
+				return err
+			}
+		}
+		updated := maps.Clone(current)
+		if updated == nil {
+			updated = make(map[string]string)
+		}
+		for key := range updated {
+			if index, ok := strings.CutPrefix(key, prefixKey); ok {
+				if _, err := strconv.Atoi(index); err == nil {
+					delete(updated, key)
+				}
+			}
+		}
+		delete(updated, legacyKey)
+		for idx, chunk := range chunks {
+			updated[fmt.Sprintf("%s%d", prefixKey, idx)] = chunk
+		}
+		updated[countKey] = strconv.Itoa(len(chunks))
+		if err := k.writeFallbackMapLocked(updated, k.masterPass); err != nil {
+			return err
+		}
+		k.fallbackCache, k.fallbackLoaded = updated, true
+		return nil
 	}
-	for idx, c := range chunks {
-		if err := k.Set(fmt.Sprintf("%s%d", prefixKey, idx), c); err != nil {
+
+	_ = k.DeleteChunked(countKey, prefixKey, legacyKey)
+	for idx, chunk := range chunks {
+		if err := k.Set(fmt.Sprintf("%s%d", prefixKey, idx), chunk); err != nil {
 			return err
 		}
 	}

@@ -22,12 +22,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,12 +61,16 @@ type BoundTool struct {
 }
 
 type Manager struct {
+	reloadMu sync.Mutex
+	configMu sync.Mutex
 	mu       sync.RWMutex
 	paths    *config.Paths
 	keystore *config.Keystore
 	sessions map[string]*sdkmcp.ClientSession
 	tools    map[string]BoundTool
 	order    []string
+	teamDir  string
+	servers  []string
 }
 
 func NewManager(paths *config.Paths, ks *config.Keystore) *Manager {
@@ -76,135 +82,202 @@ func NewManager(paths *config.Paths, ks *config.Keystore) *Manager {
 	}
 }
 
-func (m *Manager) loadConfigRaw() string {
-	tag := m.paths.TeamTag()
-	if raw, err := m.keystore.GetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag); err == nil && strings.TrimSpace(raw) != "" {
-		return raw
-	}
-	diskPath := filepath.Join(m.paths.TeamDir(), "mcp_servers.json")
-	if b, err := os.ReadFile(diskPath); err == nil && strings.TrimSpace(string(b)) != "" {
-		return string(b)
-	}
-	return `{"mcpServers":{}}`
+const emptyConfig = "{\n  \"mcpServers\": {}\n}"
+
+func (m *Manager) LoadConfigRaw() (string, error) {
+	return m.loadConfigRaw(m.paths.TeamDir())
 }
 
-func (m *Manager) SaveConfigRaw(rawJSON string) error {
-	var check ServersFile
-	if err := json.Unmarshal([]byte(rawJSON), &check); err != nil {
-		return err
+func (m *Manager) loadConfigRaw(teamDir string) (string, error) {
+	m.configMu.Lock()
+	defer m.configMu.Unlock()
+	tag := config.TeamTagForDir(teamDir)
+	raw, err := m.keystore.GetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag)
+	if err == nil && strings.TrimSpace(raw) != "" {
+		return raw, nil
 	}
-	tag := m.paths.TeamTag()
-	return m.keystore.SetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag, rawJSON)
+	if err != nil && !errors.Is(err, config.ErrSecretNotFound) {
+		return "", err
+	}
+	diskPath := filepath.Join(teamDir, "mcp_servers.json")
+	b, err := os.ReadFile(diskPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return emptyConfig, nil
+	}
+	return string(b), err
 }
 
-func (m *Manager) CloseAll() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for name, sess := range m.sessions {
-		_ = sess.Close()
-		delete(m.sessions, name)
-	}
-	m.tools = map[string]BoundTool{}
-	m.order = nil
-}
-
-func (m *Manager) LoadTools(ctx context.Context, forceReload bool, onAgentReload func()) ([]BoundTool, error) {
-	m.mu.RLock()
-	if !forceReload && len(m.order) > 0 {
-		out := make([]BoundTool, 0, len(m.order))
-		for _, n := range m.order {
-			out = append(out, m.tools[n])
-		}
-		m.mu.RUnlock()
-		return out, nil
-	}
-	m.mu.RUnlock()
-
-	if forceReload {
-		m.CloseAll()
-	}
-
-	raw := m.loadConfigRaw()
-	var cfg ServersFile
+func parseConfig(raw string) (*ServersFile, error) {
+	var cfg *ServersFile
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return nil, fmt.Errorf("invalid MCP config JSON: %w", err)
 	}
+	if cfg == nil {
+		return nil, errors.New("MCP config must be a JSON object")
+	}
+	for name, server := range cfg.MCPServers {
+		if strings.TrimSpace(name) == "" {
+			return nil, errors.New("MCP server names must be nonempty")
+		}
+		if strings.TrimSpace(server.URL) == "" && strings.TrimSpace(server.Command) == "" {
+			return nil, fmt.Errorf("MCP server %q needs a command or URL", name)
+		}
+	}
+	return cfg, nil
+}
 
-	client := sdkmcp.NewClient(&sdkmcp.Implementation{
-		Name:    "fed-lite",
-		Version: "1.0.0",
-	}, nil)
+func (m *Manager) SaveConfigRaw(rawJSON string) error {
+	if _, err := parseConfig(rawJSON); err != nil {
+		return err
+	}
+	tag := m.paths.TeamTag()
+	m.configMu.Lock()
+	defer m.configMu.Unlock()
+	return m.keystore.SetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag, rawJSON)
+}
 
+func closeSessions(sessions map[string]*sdkmcp.ClientSession) {
+	for _, session := range sessions {
+		_ = session.Close()
+	}
+}
+
+func (m *Manager) clearTools() {
+	m.mu.Lock()
+	sessions := m.sessions
+	m.sessions = nil
+	m.tools = nil
+	m.order = nil
+	m.servers = nil
+	m.teamDir = ""
+	m.mu.Unlock()
+	closeSessions(sessions)
+}
+
+func (m *Manager) CloseAll() {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	m.clearTools()
+}
+
+func (m *Manager) LoadTools(ctx context.Context, forceReload bool, onAgentReload func()) ([]BoundTool, error) {
+	teamDir := m.paths.TeamDir()
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if teamDir != m.paths.TeamDir() {
+		return nil, errors.New("active team changed before MCP refresh")
+	}
+	if !forceReload {
+		if out := m.AllTools(); len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	raw, err := m.loadConfigRaw(teamDir)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.RLock()
+	needsReset := forceReload || m.teamDir != teamDir
+	sessions := m.sessions
+	m.mu.RUnlock()
+	if needsReset {
+		m.clearTools()
+		sessions = make(map[string]*sdkmcp.ClientSession)
+	}
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "fed-lite", Version: "1.0.0"}, nil)
 	newTools := map[string]BoundTool{}
 	var newOrder []string
-
-	m.mu.Lock()
-	for serverName, srv := range cfg.MCPServers {
-		sess, exists := m.sessions[serverName]
-		if !exists {
-			transport, err := m.buildTransport(srv)
-			if err != nil {
-				continue
-			}
-			connCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-			s, err := client.Connect(connCtx, transport, nil)
-			cancel()
-			if err != nil {
-				continue
-			}
-			sess = s
-			m.sessions[serverName] = sess
+	var failures []error
+	servers := make([]string, 0, len(cfg.MCPServers))
+	for name := range cfg.MCPServers {
+		servers = append(servers, name)
+	}
+	slices.Sort(servers)
+	for _, serverName := range servers {
+		if ctx.Err() != nil {
+			break
 		}
-
-		var cursor string
-		for {
-			res, err := sess.ListTools(ctx, &sdkmcp.ListToolsParams{Cursor: cursor})
-			if err != nil {
-				break
+		bound, err := m.discoverServer(ctx, client, serverName, cfg.MCPServers[serverName], sessions)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %s", serverName, m.keystore.MaskSecrets(err.Error())))
+		}
+		for _, tool := range bound {
+			if _, dup := newTools[tool.Name]; !dup {
+				newOrder = append(newOrder, tool.Name)
 			}
-			for _, t := range res.Tools {
-				schemaMap := map[string]any{"type": "object", "properties": map[string]any{}}
-				if t.InputSchema != nil {
-					if rawSchema, err := json.Marshal(t.InputSchema); err == nil {
-						_ = json.Unmarshal(rawSchema, &schemaMap)
-					}
-				}
-				desc := t.Description
-				if desc == "" {
-					desc = t.Name
-				}
-				enhanced := formatToolDescription(serverName, desc, schemaMap)
-				bt := BoundTool{
-					ServerName:  serverName,
-					Name:        t.Name,
-					Description: enhanced,
-					Parameters:  schemaMap,
-					Session:     sess,
-				}
-				if _, dup := newTools[t.Name]; !dup {
-					newOrder = append(newOrder, t.Name)
-				}
-				newTools[t.Name] = bt
-			}
-			if res.NextCursor == "" {
-				break
-			}
-			cursor = res.NextCursor
+			newTools[tool.Name] = tool
 		}
 	}
-	m.tools = newTools
-	m.order = newOrder
+	if teamDir != m.paths.TeamDir() {
+		closeSessions(sessions)
+		return nil, errors.New("active team changed during MCP refresh")
+	}
+	m.mu.Lock()
+	m.sessions, m.tools, m.order, m.servers, m.teamDir = sessions, newTools, newOrder, servers, teamDir
 	m.mu.Unlock()
-
-	if m.disableNewMCPTools(newOrder) && onAgentReload != nil {
+	if m.disableNewMCPTools(teamDir, newOrder) && onAgentReload != nil && teamDir == m.paths.TeamDir() {
 		onAgentReload()
 	}
+	failures = append(failures, ctx.Err())
+	return m.AllTools(), errors.Join(failures...)
+}
 
-	out := make([]BoundTool, 0, len(newOrder))
-	for _, n := range newOrder {
-		out = append(out, newTools[n])
+func (m *Manager) discoverServer(ctx context.Context, client *sdkmcp.Client, name string, cfg ServerConfig, sessions map[string]*sdkmcp.ClientSession) ([]BoundTool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	sess := sessions[name]
+	if sess == nil {
+		transport, err := m.buildTransport(cfg)
+		if err != nil {
+			return nil, err
+		}
+		sess, err = client.Connect(ctx, transport, nil)
+		if err != nil {
+			return nil, err
+		}
+		sessions[name] = sess
 	}
-	return out, nil
+	var tools []BoundTool
+	var cursor string
+	seen := make(map[string]bool)
+	for {
+		res, err := sess.ListTools(ctx, &sdkmcp.ListToolsParams{Cursor: cursor})
+		if err != nil {
+			return tools, err
+		}
+		for _, tool := range res.Tools {
+			schema := map[string]any{"type": "object", "properties": map[string]any{}}
+			if rawSchema, err := json.Marshal(tool.InputSchema); err == nil && tool.InputSchema != nil {
+				_ = json.Unmarshal(rawSchema, &schema)
+			}
+			desc := tool.Description
+			if desc == "" {
+				desc = tool.Name
+			}
+			tools = append(tools, BoundTool{
+				ServerName: name, Name: tool.Name, Description: formatToolDescription(name, desc, schema),
+				Parameters: schema, Session: sess,
+			})
+		}
+		cursor = res.NextCursor
+		if cursor == "" {
+			return tools, nil
+		}
+		if seen[cursor] {
+			return tools, errors.New("server repeated a tool list cursor")
+		}
+		seen[cursor] = true
+	}
 }
 
 func (m *Manager) buildTransport(srv ServerConfig) (sdkmcp.Transport, error) {
@@ -295,11 +368,11 @@ func formatToolDescription(serverName, toolDesc string, schema map[string]any) s
 }
 
 // disableNewMCPTools mirrors mcp_handler._disable_new_mcp_tools verbatim.
-func (m *Manager) disableNewMCPTools(discovered []string) bool {
+func (m *Manager) disableNewMCPTools(teamDir string, discovered []string) bool {
 	if len(discovered) == 0 {
 		return false
 	}
-	knownPath := filepath.Join(m.paths.TeamDir(), "known_mcp_tools.json")
+	knownPath := filepath.Join(teamDir, "known_mcp_tools.json")
 	knownSet := map[string]bool{}
 	var knownList []string
 	if b, err := os.ReadFile(knownPath); err == nil {
@@ -326,7 +399,7 @@ func (m *Manager) disableNewMCPTools(discovered []string) bool {
 		_ = config.AtomicWriteFile(knownPath, b, 0o644)
 	}
 
-	agentsDir := m.paths.AgentsDir()
+	agentsDir := filepath.Join(teamDir, "agents")
 	entries, err := os.ReadDir(agentsDir)
 	if err != nil {
 		return false
@@ -388,6 +461,9 @@ func (m *Manager) disableNewMCPTools(discovered []string) bool {
 func (m *Manager) GetTool(name string) (BoundTool, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.teamDir != m.paths.TeamDir() {
+		return BoundTool{}, false
+	}
 	t, ok := m.tools[name]
 	return t, ok
 }
@@ -395,11 +471,23 @@ func (m *Manager) GetTool(name string) (BoundTool, bool) {
 func (m *Manager) AllTools() []BoundTool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.teamDir != m.paths.TeamDir() {
+		return nil
+	}
 	out := make([]BoundTool, 0, len(m.order))
 	for _, n := range m.order {
 		out = append(out, m.tools[n])
 	}
 	return out
+}
+
+func (m *Manager) ServerNames() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.teamDir != m.paths.TeamDir() {
+		return nil
+	}
+	return slices.Clone(m.servers)
 }
 
 func (bt BoundTool) ToLLMDefinition() llm.ToolDefinition {

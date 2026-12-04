@@ -333,7 +333,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 				return out
 			}},
 		}},
-		{Name: "/mcp", Desc: "Manage MCP servers & tool permissions", NeedsArg: true, Children: []cmdNode{
+		{Name: "/mcp", Desc: "Edit MCP config and refresh tools", AutoGo: true, Children: []cmdNode{
 			{Name: "list", Desc: "List loaded MCP tools", AutoGo: true},
 			{Name: "reload", Desc: "Reload all MCP servers", AutoGo: true},
 			{Name: "add", Desc: "Add an MCP server", NeedsArg: true, Children: []cmdNode{

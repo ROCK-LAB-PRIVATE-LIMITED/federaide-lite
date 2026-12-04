@@ -42,6 +42,7 @@ const (
 	overlayInnerLife
 	overlayAgentForm
 	overlaySettingsForm
+	overlayMCP
 )
 
 type SessionEntry struct {
