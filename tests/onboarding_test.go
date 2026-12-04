@@ -1,12 +1,17 @@
 package tests
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
@@ -26,12 +31,12 @@ func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 	press(tea.KeyEnter)
 	check("SETUP 1/6", "OpenRouter")
 	replaceInput("gemini")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	check("SETUP 2/6", "gemini-3.5-flash-lite")
 	replaceInput("gemini-custom")
-	press(tea.KeyLeft)
+	press(tea.KeyCtrlP)
 	check("SETUP 1/6", "Google Gemini")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	check("SETUP 2/6", "gemini-custom")
 	press(tea.KeyEnter)
 	check("API Key", "")
@@ -40,15 +45,18 @@ func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 	if strings.Contains(m.View(), "test-secret") {
 		t.Fatal("API key appeared in the view")
 	}
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	check("SETUP 4/6", "Nova")
 	replaceInput("Luna")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	check("SETUP 5/6", "You are Luna, a general purpose junior developer.")
 	replaceInput("Help users debug issues.")
+	press(tea.KeyLeft)
+	typeText(" efficiently")
+	press(tea.KeyRight)
 	press(tea.KeyCtrlJ)
 	typeText("Keep it concise.")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkColor := func(marker string) {
 		t.Helper()
 		frame := ansi.Strip(m.View())
@@ -66,14 +74,14 @@ func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 	checkColor("#F600FF")
 	press(tea.KeyBackspace)
 	check("SETUP 5/6", "Keep it concise.")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkColor("#F600FF")
-	press(tea.KeyEnter)
+	completeOnboardingSave(t, &m)
 
 	got, ok := orch.Agents.GetAgent("Luna")
 	if !ok || orch.ActiveAgent().Name != "Luna" || got.Model != "gemini-custom" ||
 		got.BaseURL != "https://generativelanguage.googleapis.com/v1beta" || got.Color != "#F600FF" ||
-		got.Backstory != "Help users debug issues.\nKeep it concise." {
+		got.Backstory != "Help users debug issues efficiently.\nKeep it concise." {
 		t.Fatalf("unexpected saved agent: %+v", got)
 	}
 	if key := orch.Keystore.GetAgentAPIKey("Luna", false); key != "test-secret" {
@@ -98,28 +106,28 @@ func TestGuidedOnboardingAuthenticatesOAuthBeforeProfile(t *testing.T) {
 	typeText("oauth")
 	press(tea.KeyEnter)
 	checkOnboarding(t, &m, "SETUP 2/6", "gpt-6-luna")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkOnboarding(t, &m, "ChatGPT OAuth", "")
-	_, command := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	_, command := m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
 	if command == nil {
 		t.Fatal("OAuth step did not schedule authentication")
 	}
 	m.Update(command())
 	checkOnboarding(t, &m, "SETUP 4/6", "Nova")
-	press(tea.KeyLeft)
+	press(tea.KeyCtrlP)
 	checkOnboarding(t, &m, "ChatGPT OAuth", "")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkOnboarding(t, &m, "SETUP 4/6", "Nova")
-	press(tea.KeyRight)
-	press(tea.KeyRight)
-	press(tea.KeyEnter)
+	press(tea.KeyCtrlN)
+	press(tea.KeyCtrlN)
+	completeOnboardingSave(t, &m)
 	if key := orch.Keystore.GetAgentAPIKey("Nova", false); key != llm.ChatGPTOAuthMarkerKey {
 		t.Fatal("OAuth configuration was not saved")
 	}
 }
 
 func TestGuidedOnboardingDoesNotReuseKeysAcrossCustomEndpoints(t *testing.T) {
-	m, orch, _ := newChatTestModel(t)
+	_, orch, hooks := newChatTestModel(t)
 	agent := orch.ActiveAgent()
 	agent.Model = "custom-model"
 	agent.BaseURL = "https://old.example/v1"
@@ -131,22 +139,25 @@ func TestGuidedOnboardingDoesNotReuseKeysAcrossCustomEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	tui.SetIPhoneMode(true)
+	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	m := tui.NewModel(orch, hooks)
 	m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
 	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
 	typeText := func(value string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)}) }
-	typeText("/onboarding")
+	typeText("/setup " + agent.Name)
 	press(tea.KeyEnter)
 	checkOnboarding(t, &m, "SETUP 1/6", "Custom / Local")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkOnboarding(t, &m, "SETUP 2/6", "custom-model")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkOnboarding(t, &m, "Custom API Endpoint", "https://old.example/v1")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkOnboarding(t, &m, "API Key", "***************")
-	press(tea.KeyLeft)
+	press(tea.KeyCtrlP)
 	press(tea.KeyCtrlU)
 	typeText("https://new.example/v1")
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
 	checkOnboarding(t, &m, "API Key", "API key (hidden)")
 	press(tea.KeyEsc)
 	if key := orch.Keystore.GetAgentAPIKey(agent.Name, false); key != "existing-secret" {
@@ -168,21 +179,128 @@ func TestGuidedOnboardingColorPickerPreservesExistingANSIColor(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
 	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
 	write := func(text string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
-	press(tea.KeyRight)
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
+	press(tea.KeyCtrlN)
 	write("skip")
-	press(tea.KeyRight)
-	press(tea.KeyRight)
-	press(tea.KeyRight)
+	press(tea.KeyCtrlN)
+	press(tea.KeyCtrlN)
+	press(tea.KeyCtrlN)
 	press(tea.KeyTab)
 	preview := ansi.Strip(m.View())
 	if !strings.Contains(preview, "Agent Color") || !strings.Contains(preview, "› R") {
 		t.Fatalf("RGB picker was not visible on a compact terminal:\n%s", preview)
 	}
-	press(tea.KeyEnter)
+	completeOnboardingSave(t, &m)
 	saved, ok := orch.Agents.GetAgent(agent.Name)
 	if !ok || saved.Color != "33" {
 		t.Fatalf("untouched ANSI color changed to %q", saved.Color)
+	}
+}
+
+func TestGuidedOnboardingAddsAnAgentWithoutChangingProfilesOrKeys(t *testing.T) {
+	m, orch, _ := newChatTestModel(t)
+	primary := orch.ActiveAgent()
+	peer := config.DefaultAgentConfig("Peer Agent")
+	if err := orch.Agents.SaveAgent(peer); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []config.AgentConfig{primary, peer} {
+		if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, agent.Name+" primary"); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.Keystore.SetAgentAPIKey(agent.Name, true, agent.Name+" backup"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := orch.Agents.SetDefaultAgentName(peer.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
+	write := func(value string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)}) }
+	write("/onboarding peer_agent")
+	press(tea.KeyEnter)
+	if !strings.Contains(ansi.Strip(m.View()), "conflicts with existing agent") {
+		t.Fatal("agent name sharing an existing credential namespace was accepted")
+	}
+	write("/onboarding")
+	press(tea.KeyEnter)
+	press(tea.KeyEnter) // Provider.
+	press(tea.KeyEnter) // Model.
+	write("skip")
+	press(tea.KeyEnter)
+	checkOnboarding(t, &m, "Agent Name", "Agent1")
+	press(tea.KeyEnter) // Name.
+	press(tea.KeyEnter) // Backstory.
+	completeOnboardingSave(t, &m)
+
+	if got := orch.ActiveAgent().Name; got != "Agent1" {
+		t.Fatalf("new agent was not selected: %q", got)
+	}
+	if got := orch.Agents.GetDefaultAgentName(); got != peer.Name {
+		t.Fatalf("onboarding changed the default from %q to %q", peer.Name, got)
+	}
+	for _, original := range []config.AgentConfig{primary, peer} {
+		got, ok := orch.Agents.GetAgent(original.Name)
+		if !ok || !reflect.DeepEqual(got, original) {
+			t.Fatalf("onboarding changed existing agent %q", original.Name)
+		}
+		if orch.Keystore.GetAgentAPIKey(original.Name, false) != original.Name+" primary" ||
+			orch.Keystore.GetAgentAPIKey(original.Name, true) != original.Name+" backup" {
+			t.Fatalf("onboarding changed credentials for %q", original.Name)
+		}
+	}
+}
+
+func TestAddAgentProtectsExistingFilesAndRollsBackFailedCredentials(t *testing.T) {
+	_, orch, _ := newChatTestModel(t)
+	dir := orch.Paths.AgentsDir()
+	existing := filepath.Join(dir, "unloaded.json")
+	data := []byte("preserve this existing file")
+	if err := os.WriteFile(existing, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := orch.Agents.AddAgent(config.DefaultAgentConfig("unloaded"), func() error {
+		t.Error("credential setup ran for an existing profile file")
+		return nil
+	})
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected collision error, got %v", err)
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != string(data) {
+		t.Fatalf("existing profile file changed: %q, %v", got, err)
+	}
+
+	failure := errors.New("credential write failed")
+	newAgent := config.DefaultAgentConfig("new-agent")
+	if err := orch.Agents.AddAgent(newAgent, func() error { return failure }); !errors.Is(err, failure) {
+		t.Fatalf("expected credential error, got %v", err)
+	}
+	if _, ok := orch.Agents.GetAgent(newAgent.Name); ok {
+		t.Fatal("failed creation left an agent in memory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new-agent.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed creation left a profile file: %v", err)
+	}
+	if err := orch.Agents.AddAgent(newAgent, nil); err != nil {
+		t.Fatalf("could not retry agent creation: %v", err)
+	}
+}
+
+func completeOnboardingSave(t *testing.T, m *tui.Model) {
+	t.Helper()
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("onboarding did not schedule a save")
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, item := range batch {
+			m.Update(item())
+		}
+	} else {
+		m.Update(msg)
 	}
 }
 

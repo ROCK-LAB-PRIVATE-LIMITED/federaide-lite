@@ -347,8 +347,17 @@ func (k *Keystore) Set(userKey, value string) error {
 		k.fallbackCache = m
 		k.fallbackLoaded = true
 	}
+	old, existed := k.fallbackCache[userKey]
 	k.fallbackCache[userKey] = value
-	return k.writeFallbackMapLocked(k.fallbackCache, k.masterPass)
+	if err := k.writeFallbackMapLocked(k.fallbackCache, k.masterPass); err != nil {
+		if existed {
+			k.fallbackCache[userKey] = old
+		} else {
+			delete(k.fallbackCache, userKey)
+		}
+		return err
+	}
+	return nil
 }
 
 func (k *Keystore) Delete(userKey string) error {
@@ -376,8 +385,15 @@ func (k *Keystore) Delete(userKey string) error {
 		k.fallbackCache = m
 		k.fallbackLoaded = true
 	}
+	old, existed := k.fallbackCache[userKey]
 	delete(k.fallbackCache, userKey)
-	return k.writeFallbackMapLocked(k.fallbackCache, k.masterPass)
+	if err := k.writeFallbackMapLocked(k.fallbackCache, k.masterPass); err != nil {
+		if existed {
+			k.fallbackCache[userKey] = old
+		}
+		return err
+	}
+	return nil
 }
 
 func (k *Keystore) AgentKeyringUser(agentName string, isBackup bool) string {
@@ -385,8 +401,11 @@ func (k *Keystore) AgentKeyringUser(agentName string, isBackup bool) string {
 	if isBackup {
 		prefix = "agent_backup_key"
 	}
-	safeAgent := strings.ReplaceAll(strings.ToLower(agentName), " ", "_")
-	return fmt.Sprintf("%s_%s_%s", prefix, k.paths.TeamTag(), safeAgent)
+	return fmt.Sprintf("%s_%s_%s", prefix, k.paths.TeamTag(), AgentCredentialName(agentName))
+}
+
+func AgentCredentialName(name string) string {
+	return strings.ReplaceAll(strings.ToLower(name), " ", "_")
 }
 
 func (k *Keystore) GetAgentAPIKey(agentName string, isBackup bool) string {

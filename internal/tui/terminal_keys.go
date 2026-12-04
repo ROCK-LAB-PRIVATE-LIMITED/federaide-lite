@@ -92,8 +92,7 @@ func normalizeTerminalKey(msg tea.Msg, extendedNavigation bool) tea.Msg {
 	if bits == shift|ctrl && (code == 'k' || code == 'K') {
 		return noMemoryShortcutMsg{}
 	}
-	// A legacy Ctrl+I is indistinguishable from Tab. Only extended input
-	// identifies the chord unambiguously.
+	// Extended input identifies Ctrl+I even with a draft in the composer.
 	if bits == ctrl && (code == 'i' || code == 'I') {
 		return openIDEShortcutMsg{}
 	}

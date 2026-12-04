@@ -496,7 +496,7 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	typeText := func(text string) { p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
 
 	p.Send(tea.WindowSizeMsg{Width: 90, Height: 25})
-	p.Send(csiKey("105;5u"))
+	press(tea.KeyTab) // Legacy Ctrl+I arrives as a Tab byte.
 	capture.waitFor(t, "bundle/")
 	typeText("m")
 	press(tea.KeySpace)

@@ -254,7 +254,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 		}},
 		{Name: "/agents", Desc: "Interactive agent switcher & editor", AutoGo: true},
 		{Name: "/sessions", Desc: "Browse and load saved sessions", AutoGo: true},
-		{Name: "/onboarding", Desc: "Run inline onboarding wizard (agent, persona, embeddings, team)", AutoGo: true},
+		{Name: "/onboarding", Desc: "Add an agent with guided setup", AutoGo: true},
 		{Name: "/ide", Desc: "Browse files or open the editor", NeedsArg: true, Children: []cmdNode{
 			{Name: "/runsettings", Desc: "Configure IDE executables and flags"},
 			{Name: "<path>", Desc: "File or directory to open", HintOnly: true, NeedsArg: true},

@@ -100,9 +100,9 @@ func (m *Model) handleOnboardingColorKey(key tea.KeyMsg) tea.Cmd {
 	switch action {
 	case "esc":
 		return m.cancelGuidedOnboarding()
-	case "enter":
+	case "ctrl+n", "enter":
 		return m.advanceOnboarding(p.value)
-	case "backspace", "alt+left":
+	case "ctrl+p", "backspace", "alt+left":
 		m.showOnboardingStep(onbStepBackstory)
 		return nil
 	case "tab", "shift+tab":
@@ -114,10 +114,7 @@ func (m *Model) handleOnboardingColorKey(key tea.KeyMsg) tea.Cmd {
 	default:
 		if p.channel < 0 {
 			switch action {
-			case "left":
-				m.showOnboardingStep(onbStepBackstory)
-				return nil
-			case "up":
+			case "up", "left":
 				p.stepPreset(-1)
 			case "down", "right":
 				p.stepPreset(1)

@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -192,6 +193,63 @@ func (am *AgentManager) SaveAgent(agent config.AgentConfig) error {
 	defer am.mu.Unlock()
 	if err := am.saveAgentLocked(agent); err != nil {
 		return err
+	}
+	am.agents[agent.Name] = agent
+	return nil
+}
+
+func (am *AgentManager) CheckNewAgentName(name string) error {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+	return am.checkNewAgentNameLocked(name)
+}
+
+func (am *AgentManager) checkNewAgentNameLocked(name string) error {
+	if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\:\r\n\x00") {
+		return fmt.Errorf("enter a name without path separators")
+	}
+	switch strings.ToLower(name) {
+	case "settings", "translated_backstories", "schedules":
+		return fmt.Errorf("the name %q is reserved", name)
+	}
+	keyName := config.AgentCredentialName(name)
+	for existing := range am.agents {
+		if config.AgentCredentialName(existing) == keyName {
+			return fmt.Errorf("the name %q conflicts with existing agent %q", name, existing)
+		}
+	}
+	return nil
+}
+
+// AddAgent creates a profile without replacing an existing file or credential
+// namespace. The agent becomes visible after its credentials have been saved.
+func (am *AgentManager) AddAgent(agent config.AgentConfig, saveCredentials func() error) error {
+	if strings.EqualFold(agent.Pronouns, "neither") || !agent.EnableEmotions {
+		agent.EnableNSFWAffect = false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if err := am.checkNewAgentNameLocked(agent.Name); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(agent, "", "    ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(am.paths.AgentsDir(), agent.Name+".json")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	if saveCredentials != nil {
+		if err := saveCredentials(); err != nil {
+			return errors.Join(err, os.Remove(path))
+		}
 	}
 	am.agents[agent.Name] = agent
 	return nil

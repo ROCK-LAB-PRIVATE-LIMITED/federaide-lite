@@ -43,18 +43,49 @@ On your first run, complete the interactive guided onboarding:
 ```text
 /onboarding
 ```
-or configure your first specialist agent directly:
+
+`/onboarding` adds an agent to the current team. Use `/onboarding <name>` to
+prefill a name. **Ctrl+P** goes back and **Ctrl+N** or **Enter** advances.
+On the **Agent Color** step, use the arrow keys to browse swatches and Tab
+to fine-tune RGB. Enter saves the agent. You can also configure an agent directly:
 ```text
 /setup Rita
 ```
 
 Type `/help` anytime inside the terminal to explore all commands, shortcuts, and capabilities.
 
+Choose **Input Border** in `/settings`, or run
+`/settings input_border double`, `/settings input_border bold`, or
+`/settings input_border rounded`.
+
+### Themes
+
+Run `/theme` and type to filter the list. Use the arrow keys to preview, Enter
+to apply, and Esc to cancel. You can also apply a theme by name, for example
+`/theme nord`. The built-in themes include the MIT-licensed
+[Tinted Theming Base16 collection](https://github.com/tinted-theming/schemes/tree/6f92e2d42f1ecff784a7a7b2e1dc9da00a97b8b6/base16)
+and work offline.
+
+To add a custom theme, create `~/.fedlite/themes/my-theme.json` with these colors.
+Use lowercase letters, numbers, hyphens, or underscores in the filename.
+
+```json
+{
+  "background": "#191724",
+  "foreground": "#e0def4",
+  "accent": "#9ccfd8"
+}
+```
+
+You can optionally set separate `primary` and `secondary` colors. Reopen
+`/theme` or run `/theme my-theme` to load your file.
+
 ### Edit and run a file
 
-Press **Ctrl+I** or use `/ide` to browse the workspace. Use `/ide path/to/directory`
-to start in a directory or `/ide path/to/file.py` to open or create a UTF-8 text
-file. In terminals that send **Ctrl+I** as **Tab**, use `/ide`.
+Press **Ctrl+I** or use `/ide` to browse the workspace. On terminals that send
+**Ctrl+I** as **Tab**, it opens the workspace from chat whenever autocomplete
+is closed. Use `/ide path/to/directory` to start in a directory or
+`/ide path/to/file.py` to open or create a UTF-8 text file.
 To open the IDE directly from your shell, run `fedlite --ide [path]` or
 pass an existing file as `fedlite path/to/file.py`.
 

@@ -44,15 +44,16 @@ const (
 )
 
 type onboardingState struct {
-	step        onboardingStep
-	provider    int
-	origName    string
-	draft       config.AgentConfig
-	inputs      map[onboardingStep]string
-	apiKey      string
-	authorized  bool
-	auth        *onboardingAuth
-	colorPicker *onboardingColorPicker
+	step         onboardingStep
+	provider     int
+	existingName string
+	draft        config.AgentConfig
+	inputs       map[onboardingStep]string
+	apiKey       string
+	authorized   bool
+	auth         *onboardingAuth
+	colorPicker  *onboardingColorPicker
+	saving       bool
 }
 
 type onboardingAuth struct {
@@ -72,6 +73,11 @@ type onboardingAuthDoneMsg struct {
 	err  error
 }
 
+type onboardingSavedMsg struct {
+	state *onboardingState
+	err   error
+}
+
 func (o *onboardingState) usesOAuth() bool {
 	return providerPresets[o.provider].id == "oauth" ||
 		llm.IsChatGPTOAuthAgent(config.AgentConfig{BaseURL: o.draft.BaseURL})
@@ -89,12 +95,28 @@ func (o *onboardingState) cancelAuth() {
 }
 
 func (m *Model) startGuidedOnboarding(agentName string, isNew bool) tea.Cmd {
-	cfg, exists := m.orch.Agents.GetAgent(agentName)
-	origName, apiKey := "", ""
-	if isNew || !exists {
+	var cfg config.AgentConfig
+	existingName, apiKey := "", ""
+	if isNew {
+		if agentName == "" {
+			for i := 1; ; i++ {
+				agentName = fmt.Sprintf("Agent%d", i)
+				if m.orch.Agents.CheckNewAgentName(agentName) == nil {
+					break
+				}
+			}
+		}
+		if err := m.orch.Agents.CheckNewAgentName(agentName); err != nil {
+			return m.showToast(toastWarn, err.Error())
+		}
 		cfg = config.DefaultAgentConfig(agentName)
 	} else {
-		origName = cfg.Name
+		var exists bool
+		cfg, exists = m.orch.Agents.GetAgent(agentName)
+		if !exists {
+			return m.showToast(toastWarn, "Agent not found: "+agentName)
+		}
+		existingName = cfg.Name
 		apiKey = m.orch.Keystore.GetAgentAPIKey(cfg.Name, false)
 	}
 	cfg.Color = normalizeAgentColor(cfg.Color, "#00FFFF")
@@ -120,11 +142,11 @@ func (m *Model) startGuidedOnboarding(agentName string, isNew bool) tea.Cmd {
 		cfg.EnableStreaming = &streaming
 	}
 	m.onb = &onboardingState{
-		provider: provider,
-		origName: origName,
-		draft:    cfg,
-		inputs:   make(map[onboardingStep]string),
-		apiKey:   apiKey,
+		provider:     provider,
+		existingName: existingName,
+		draft:        cfg,
+		inputs:       make(map[onboardingStep]string),
+		apiKey:       apiKey,
 	}
 	m.mode = modeOnboarding
 	m.compOpen = false
@@ -203,7 +225,7 @@ func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	switch msg.String() {
 	case "esc":
 		return m, m.cancelGuidedOnboarding(), true
-	case "left":
+	case "ctrl+p":
 		if o.step != onbStepProvider {
 			o.inputs[o.step] = value
 			o.cancelAuth()
@@ -214,7 +236,7 @@ func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.showOnboardingStep(prev)
 		}
 		return m, nil, true
-	case "right", "enter":
+	case "ctrl+n", "enter":
 		return m, m.advanceOnboarding(value), true
 	case "up", "down":
 		if o.step == onbStepProvider {
@@ -305,11 +327,13 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 		if value == "" || strings.ContainsAny(value, "/\\:\r\n") {
 			return m.showToast(toastWarn, "Enter a name without path separators")
 		}
-		if existing, exists := m.orch.Agents.GetAgent(value); exists {
-			if existing.Name != o.origName {
-				return m.showToast(toastWarn, "That agent name is already in use")
+		if o.existingName != "" {
+			if !strings.EqualFold(value, o.existingName) {
+				return m.showToast(toastWarn, "This setup is for "+o.existingName+". Use /onboarding to add a different agent.")
 			}
-			value = existing.Name
+			value = o.existingName
+		} else if err := m.orch.Agents.CheckNewAgentName(value); err != nil {
+			return m.showToast(toastWarn, err.Error())
 		}
 		oldDefault := config.DefaultAgentConfig(o.draft.Name).Backstory
 		newDefault := config.DefaultAgentConfig(value).Backstory
@@ -419,6 +443,9 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 		}
 	case onbStepName:
 		title = "Agent Name"
+		if o.existingName != "" {
+			hint = "Configuring this agent in place."
+		}
 	case onbStepBackstory:
 		title = "Agent Backstory"
 		hint = "Shift+Enter adds a new line."
@@ -432,21 +459,23 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 	if hint != "" {
 		body = append(body, sty.DialogHint.Width(innerW).Render(hint))
 	}
-	footer := "← Back  → Next  Esc Cancel"
+	footer := "Ctrl+P Back  Enter Next  Esc Cancel"
 	if o.step == onbStepProvider {
-		footer = "→ Next  Esc Cancel"
+		footer = "Enter Next  Esc Cancel"
 	} else if o.step == onbStepColor {
-		if o.colorPicker.channel < 0 {
-			footer = "↑/↓ Swatches  Tab RGB\n← Back  Enter Save  Esc Cancel"
+		if o.saving {
+			footer = "Saving agent…"
+		} else if o.colorPicker.channel < 0 {
+			footer = "↑/↓ Swatches  Tab RGB\nCtrl+P Back  Enter Save  Esc Cancel"
 		} else {
-			footer = "↑/↓ Channel  ←/→ Adjust  +/- Fine  Tab Swatches\nBackspace Back  Enter Save  Esc Cancel"
+			footer = "↑/↓ Channel  ←/→ Adjust  +/- Fine  Tab Swatches\nCtrl+P Back  Enter Save  Esc Cancel"
 			if innerW < 44 {
-				footer = "↑/↓ RGB  ←/→ Adjust  Tab Colors\n⌫ Back  Enter Save  Esc Cancel"
+				footer = "↑/↓ RGB  ←/→ Adjust  Tab Colors\nCtrl+P Back  Enter Save"
 			}
 		}
 	}
 	if o.step != onbStepProvider && o.step != onbStepColor && (!o.usesOAuth() || o.step != onbStepAPIKey) {
-		footer += "\nCtrl+B/F moves the cursor"
+		footer += "\n←/→ Move cursor"
 	}
 	body = append(body, sty.DialogHint.Width(innerW).Render(footer))
 	card := sty.DialogBox.Width(w)
@@ -458,39 +487,65 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 
 func (m *Model) finishGuidedOnboarding() tea.Cmd {
 	o := m.onb
-	draft := o.draft
-	if err := m.orch.Agents.SaveAgent(draft); err != nil {
-		return m.showToast(toastError, "Failed to save agent: "+err.Error())
+	if o.saving {
+		return nil
 	}
+	o.saving = true
+	draft, apiKey, existingName := o.draft, o.apiKey, o.existingName
+	agents := m.orch.Agents
 	ks := m.orch.Keystore
-	if ks.GetAgentAPIKey(draft.Name, false) != o.apiKey {
-		if err := ks.SetAgentAPIKey(draft.Name, false, o.apiKey); err != nil {
-			return m.showToast(toastError, "Failed to save credentials: "+err.Error())
-		}
-	}
-	if o.origName != "" && o.origName != draft.Name {
-		if ks.AgentKeyringUser(o.origName, true) != ks.AgentKeyringUser(draft.Name, true) {
-			if backupKey := ks.GetAgentAPIKey(o.origName, true); backupKey != "" {
-				if err := ks.SetAgentAPIKey(draft.Name, true, backupKey); err != nil {
-					return m.showToast(toastError, "Failed to move backup credentials: "+err.Error())
-				}
+	return func() tea.Msg {
+		msg := onboardingSavedMsg{state: o}
+		saveCredentials := func() error {
+			if ks.GetAgentAPIKey(draft.Name, false) == apiKey {
+				return nil
 			}
-			_ = ks.SetAgentAPIKey(o.origName, true, "")
-			_ = ks.SetAgentAPIKey(o.origName, false, "")
+			return ks.SetAgentAPIKey(draft.Name, false, apiKey)
 		}
-		m.orch.Agents.DeleteAgent(o.origName)
+		if existingName == "" {
+			msg.err = agents.AddAgent(draft, saveCredentials)
+		} else if _, ok := agents.GetAgent(existingName); !ok {
+			msg.err = fmt.Errorf("agent no longer exists: %s", existingName)
+		} else if err := agents.SaveAgent(draft); err != nil {
+			msg.err = err
+		} else {
+			msg.err = saveCredentials()
+		}
+		if msg.err == nil {
+			if _, ok := agents.GetAgent(agents.GetDefaultAgentName()); !ok {
+				_ = agents.SetDefaultAgentName(draft.Name)
+			}
+		}
+		return msg
 	}
-	_ = m.orch.Agents.SetDefaultAgentName(draft.Name)
+}
+
+func (m *Model) completeGuidedOnboarding(msg onboardingSavedMsg) tea.Cmd {
+	o := m.onb
+	if o != msg.state {
+		return nil
+	}
+	o.saving = false
+	if msg.err != nil {
+		return m.showToast(toastError, "Failed to save agent: "+msg.err.Error())
+	}
+	draft := o.draft
+	verb := "Added"
+	if o.existingName != "" {
+		verb = "Configured"
+	}
 	m.orch.SelectAgent(draft.Name)
 
 	m.onb = nil
-	m.mode = modeChat
-	m.resetActiveInput()
-	m.appendLog("Setup", fmt.Sprintf("Configured %s with %s.", draft.Name, draft.Model))
+	if m.mode == modeOnboarding {
+		m.mode = modeChat
+		m.resetActiveInput()
+	}
+	m.appendLog("Setup", fmt.Sprintf("%s %s with %s.", verb, draft.Name, draft.Model))
 	m.refreshPromptAndSuggestions()
 	m.syncLayout()
 
-	cmds := []tea.Cmd{m.showToast(toastSuccess, "Configured "+draft.Name)}
+	cmds := []tea.Cmd{m.showToast(toastSuccess, verb+" "+draft.Name)}
 	if o.apiKey != "" && !o.usesOAuth() {
 		cmds = append(cmds, m.verifyAgentCmd(draft))
 	}

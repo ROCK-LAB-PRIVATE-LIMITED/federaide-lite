@@ -1044,12 +1044,17 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	colorPicker := m.mode == modeOnboarding && m.onb != nil && m.onb.step == onbStepColor
+	canOpenIDE := m.mode == modeChat && m.overlay == overlayNone && m.ideRunSetup == nil
+	if key, ok := msg.(tea.KeyMsg); ok && canOpenIDE && key.Type == tea.KeyTab &&
+		!key.Alt && !key.Paste && !m.compOpen {
+		// Android and iSH terminals can encode Ctrl+I as a literal Tab.
+		msg = openIDEShortcutMsg{}
+	}
 	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE || colorPicker)
 	if msg == nil {
 		return m, nil
 	}
-	if _, ok := msg.(openIDEShortcutMsg); ok &&
-		(m.mode != modeChat || m.overlay != overlayNone || m.ideRunSetup != nil) {
+	if _, ok := msg.(openIDEShortcutMsg); ok && !canOpenIDE {
 		msg = tea.KeyMsg{Type: tea.KeyTab}
 	}
 	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
@@ -1647,6 +1652,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case onboardingSavedMsg:
+		return m, m.completeGuidedOnboarding(msg)
+
 	case onboardingAuthDoneMsg:
 		if m.onb == nil || m.onb.auth != msg.auth {
 			return m, nil
@@ -1726,6 +1734,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.mode == modeOnboarding && m.onb != nil && m.onb.saving {
+			return m, nil
+		}
 		if m.ideRunSetup != nil {
 			return m, m.handleIDERunSetupKey(msg)
 		}
@@ -3045,12 +3056,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, "Mouse capture disabled (native scrollback & selection)")), false
 
 	case "/onboarding":
-		target := m.orch.ActiveAgent().Name
-		if len(args) > 0 {
-			target = strings.Join(args, " ")
-		}
-		_, exists := m.orch.Agents.GetAgent(target)
-		return m.startGuidedOnboarding(target, !exists), false
+		return m.startGuidedOnboarding(strings.Join(args, " "), true), false
 
 	case "/runsettings":
 		return m.startIDERunSetup(args), false
@@ -3383,7 +3389,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /theme [name]          Search themes with live preview
   /agents                Interactive agent switcher & editor
   /sessions              Browse & restore saved chat sessions
-  /onboarding [name]     Guided provider, sign-in, and agent setup
+  /onboarding [name]     Add an agent with guided provider, sign-in, and profile setup
   /ide [path]            Open a file or browse a directory (Ctrl+I opens the workspace)
   /runsettings [lang]    Configure IDE executables and flags
   /setup [name]          Create or configure an agent inline
