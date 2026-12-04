@@ -21,12 +21,9 @@ package react
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -1038,7 +1035,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	// 2. Sync with SQLite checkpointer & heal any dangling tool_calls
 	cpState, err := r.db.GetCheckpoint(threadID)
 	if err != nil {
-		return RunResult{}, err
+		return RunResult{}, fmt.Errorf("read chat checkpoint: %w", err)
 	}
 
 	var activeMessages []llm.Message
@@ -1047,7 +1044,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 		activeMessages = langchainMessages
 		stepCounter = 0
 		if err := r.db.PutCheckpoint(threadID, stepCounter, activeMessages); err != nil {
-			return RunResult{}, err
+			return RunResult{}, fmt.Errorf("initialize chat checkpoint: %w", err)
 		}
 	} else {
 		existing := cpState.Messages
@@ -1091,32 +1088,45 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			}
 			stepCounter++
 			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
-				return RunResult{}, err
+				return RunResult{}, fmt.Errorf("save recovered tool calls to chat checkpoint: %w", err)
 			}
 		}
 
-		// Diff sync missing messages from session JSON into checkpointer
-		existingSet := make(map[string]bool, len(existing))
+		// Match each occurrence once so repeated prompts reach the model.
+		remaining := make(map[string]int, len(existing))
 		for _, m := range existing {
-			existingSet[messageKey(m)] = true
+			remaining[messageKey(m)]++
 		}
 		var missing []llm.Message
 		for _, m := range langchainMessages {
 			if m.Role == llm.RoleSystem {
 				continue
 			}
-			if !existingSet[messageKey(m)] {
-				missing = append(missing, m)
+			key := messageKey(m)
+			if remaining[key] > 0 {
+				remaining[key]--
+				continue
 			}
+			missing = append(missing, m)
 		}
 		if len(missing) > 0 {
 			existing = append(existing, missing...)
 			stepCounter++
 			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
-				return RunResult{}, err
+				return RunResult{}, fmt.Errorf("sync session history to chat checkpoint: %w", err)
 			}
 		}
 		activeMessages = existing
+	}
+
+	saveCheckpoint := func() {
+		if err := r.db.PutCheckpoint(threadID, stepCounter, activeMessages); err != nil {
+			debuglog.Log("react.Run write checkpoint agent=%s thread=%s step=%d err=%s",
+				agent.Name, threadID, stepCounter, debuglog.CompactErr(err))
+			if r.hooks != nil {
+				r.hooks.OnLog(agent.Name, "Chat checkpoint write failed: "+debuglog.CompactErr(err))
+			}
+		}
 	}
 
 	// 3. ReAct Loop with Stream Retries, Empty-Response Guardrail, and _rst_ Recovery
@@ -1278,7 +1288,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 				activeMessages = append(activeMessages, aiMsg)
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				saveCheckpoint()
 
 				if len(resp.ToolCalls) == 0 {
 					return nil // Agent node produced final text response without tool calls.
@@ -1416,7 +1426,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				saveCheckpoint()
 			}
 			return fmt.Errorf("recursion limit (%d) exceeded", recursionLimit)
 		}()
@@ -1498,7 +1508,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					activeMessages[i].Content = strings.ReplaceAll(activeMessages[i].Content, "[Attached Image:", "[ImagePath:")
 				}
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				saveCheckpoint()
 				if emotionsActive {
 					streamFilter = affect.NewAffectStreamFilter()
 				}
@@ -1544,7 +1554,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					Content: "System Guardrail: You have not provided a text response to the user. Please continue your turn and provide a response.",
 				})
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				saveCheckpoint()
 				continue
 			}
 			return RunResult{}, fmt.Errorf("empty response received from API after %d retries", maxConsecutiveFails)
@@ -1583,8 +1593,6 @@ func chatProviderRetry(err error, streaming bool) (string, time.Duration) {
 	settings := config.LoadGlobalSettings()
 	delay := settings.APIRetryDelay
 	var message string
-	var dns *net.DNSError
-	var networkErr net.Error
 	switch {
 	case status == http.StatusTooManyRequests || status == 0 && llm.IsRateLimitError(err):
 		message = "Provider rate limit (429)"
@@ -1593,13 +1601,6 @@ func chatProviderRetry(err error, streaming bool) (string, time.Duration) {
 		message = fmt.Sprintf("Provider unavailable (HTTP %d)", status)
 	case status == 0 && (strings.Contains(text, "503") || strings.Contains(text, "service unavailable")):
 		message = "Provider unavailable (503)"
-	case status == 0 && runtime.GOOS == "android" && errors.As(err, &dns):
-		message = "Provider DNS lookup failed for " + dns.Name
-	case status == 0 && runtime.GOOS == "android" && errors.As(err, &networkErr) && networkErr.Timeout():
-		message = "Provider request timed out"
-		if streaming {
-			delay = settings.StreamRetryDelay
-		}
 	case status == 0 && (strings.Contains(text, "connection") || strings.Contains(text, "reset") ||
 		strings.Contains(text, "timeout") || strings.Contains(text, "eof")):
 		message = "Provider connection interrupted"

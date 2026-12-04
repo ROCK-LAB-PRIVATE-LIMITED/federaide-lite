@@ -45,7 +45,7 @@ type Client struct {
 
 func NewClient(ks *config.Keystore, oauth *OAuthTokenStore) *Client {
 	return &Client{
-		httpClient: newProviderHTTPClient(150 * time.Second),
+		httpClient: &http.Client{Timeout: 150 * time.Second},
 		keystore:   ks,
 		oauthStore: oauth,
 	}
