@@ -98,7 +98,7 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 		return nil, fmt.Errorf("failed to open episodic memory db: %w", err)
 	}
 	agentMgr := session.NewAgentManager(paths)
-	sessMgr := session.NewSessionManager(paths, db, ks, agentMgr, memEngine)
+	sessMgr := session.NewSessionManager(paths, db, agentMgr, memEngine)
 	runner := react.NewRunner(paths, db, ks, client, pacer, mcpMgr, memEngine, sessMgr, agentMgr, hooks)
 
 	o := &Orchestrator{
@@ -1185,7 +1185,6 @@ func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 		return err
 	}
 	o.Paths.SetTeamDir(absDir)
-	o.Keystore.InvalidateSecretsCache()
 	teamgit.InitTeamGitRepo(o.Paths, o.Keystore, o.DB, o.alertFn())
 
 	gs := config.LoadGlobalSettings()

@@ -47,7 +47,6 @@ type CompletionContext struct {
 	Global       config.GlobalSettings
 	GetSessions  func() []SessionEntry
 	GetMCPServs  func() []string
-	GetSecrets   func() []string
 	GetTeams     func() []string
 	GetPeerTeams func() []string
 }
@@ -320,24 +319,6 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 			{Name: "agents_right", Desc: "User left, agents right", AutoGo: true},
 			{Name: "both_left", Desc: "Both user and agents left", AutoGo: true},
 			{Name: "both_right", Desc: "Both user and agents right", AutoGo: true},
-		}},
-		{Name: "/secrets", Desc: "Manage %mnemonic% secrets", NeedsArg: true, Children: []cmdNode{
-			{Name: "list", Desc: "List stored team secret mnemonics", AutoGo: true},
-			{Name: "add", Desc: "Add or update a secret", NeedsArg: true, Children: []cmdNode{
-				{Name: "<MNEMONIC>", Desc: "Placeholder name (without %)", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "<VALUE...>", Desc: "Secret value (>=3 chars)", HintOnly: true, Variadic: true},
-				}},
-			}},
-			{Name: "del", Desc: "Remove a stored secret", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
-				if c.GetSecrets == nil {
-					return nil
-				}
-				var out []cmdNode
-				for _, m := range c.GetSecrets() {
-					out = append(out, cmdNode{Name: m, Desc: "Delete secret %" + m + "%", AutoGo: true})
-				}
-				return out
-			}},
 		}},
 		{Name: "/mcp", Desc: "Edit MCP config and refresh tools", AutoGo: true, Children: []cmdNode{
 			{Name: "list", Desc: "List loaded MCP tools", AutoGo: true},

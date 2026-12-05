@@ -92,10 +92,6 @@ func normalizeTerminalKey(msg tea.Msg, extendedNavigation bool) tea.Msg {
 	if bits == shift|ctrl && (code == 'k' || code == 'K') {
 		return noMemoryShortcutMsg{}
 	}
-	// Extended input identifies Ctrl+I even with a draft in the composer.
-	if bits == ctrl && (code == 'i' || code == 'I') {
-		return openIDEShortcutMsg{}
-	}
 
 	km := tea.KeyMsg{Alt: bits&alt != 0}
 	if bits&ctrl != 0 {

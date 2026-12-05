@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -96,18 +95,10 @@ func (m *Manager) loadConfigRaw(teamDir string) (string, error) {
 	defer m.configMu.Unlock()
 	tag := config.TeamTagForDir(teamDir)
 	raw, err := m.keystore.GetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag)
-	if err == nil && strings.TrimSpace(raw) != "" {
-		return raw, nil
-	}
-	if err != nil && !errors.Is(err, config.ErrSecretNotFound) {
-		return "", err
-	}
-	diskPath := filepath.Join(teamDir, "mcp_servers.json")
-	b, err := os.ReadFile(diskPath)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, config.ErrSecretNotFound) || (err == nil && strings.TrimSpace(raw) == "") {
 		return emptyConfig, nil
 	}
-	return string(b), err
+	return raw, err
 }
 
 func parseConfig(raw string) (*ServersFile, error) {
@@ -212,7 +203,7 @@ func (m *Manager) LoadTools(ctx context.Context, forceReload bool) ([]BoundTool,
 		}
 		bound, err := m.discoverServer(ctx, client, serverName, cfg.MCPServers[serverName], sessions)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %s", serverName, m.keystore.MaskSecrets(err.Error())))
+			failures = append(failures, fmt.Errorf("%s: %w", serverName, err))
 		}
 		for _, tool := range bound {
 			if _, dup := newTools[tool.Name]; !dup {
@@ -316,7 +307,7 @@ func (m *Manager) buildTransport(srv ServerConfig) (sdkmcp.Transport, error) {
 	cmd := exec.Command(cmdName, srv.Args...)
 	env := os.Environ()
 	for k, v := range srv.Env {
-		env = append(env, fmt.Sprintf("%s=%s", k, m.keystore.SubstituteSecrets(v)))
+		env = append(env, k+"="+v)
 	}
 	cmd.Env = env
 	return &sdkmcp.CommandTransport{Command: cmd}, nil

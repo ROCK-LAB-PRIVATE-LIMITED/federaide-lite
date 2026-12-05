@@ -46,6 +46,26 @@ type mcpPanelDoneMsg struct {
 	err     error
 }
 
+func (m *Model) loadMCPAfterUnlock() tea.Cmd {
+	orch := m.orch
+	load := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := orch.InitMCP(ctx, true); err != nil {
+			return cmdOutputMsg{title: "MCP", text: "Load failed: " + err.Error()}
+		}
+		return nil
+	}
+	if m.pendingInitialPrompt == "" || m.overlay == overlayAgentForm {
+		return load
+	}
+	prompt := m.pendingInitialPrompt
+	m.pendingInitialPrompt = ""
+	return tea.Sequence(load, func() tea.Msg {
+		return initialPromptMsg{prompt: prompt}
+	})
+}
+
 func (m *Model) openMCPPanel() tea.Cmd {
 	editor := textarea.New()
 	editor.ShowLineNumbers = true

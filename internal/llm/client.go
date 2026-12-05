@@ -82,12 +82,6 @@ func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisio
 	groups := make([][]Message, len(msgs))
 	for i := len(msgs) - 1; i >= 0; i-- {
 		copied := msgs[i]
-		if c.keystore != nil {
-			copied.Content = c.keystore.MaskSecrets(copied.Content)
-			for i := range copied.ToolCalls {
-				copied.ToolCalls[i].Function.Arguments = c.keystore.MaskSecrets(copied.ToolCalls[i].Function.Arguments)
-			}
-		}
 		attachmentText, literalFileText := copied.Content, ""
 		if copied.Role == RoleUser {
 			if i := strings.Index(copied.Content, ForwardedFileTextStart); i >= 0 {
@@ -201,13 +195,9 @@ func buildVisionParts(images *imageParts, text, workspaceDir string, preserveTex
 }
 
 func (c *Client) buildRequestPayload(req ChatRequest) ([]byte, string, bool, error) {
-	var maskFn func(string) string
-	if c.keystore != nil {
-		maskFn = c.keystore.MaskSecrets
-	}
 	wireMsgs := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		wireMsgs = append(wireMsgs, m.MarshalWire(maskFn))
+		wireMsgs = append(wireMsgs, m.MarshalWire())
 	}
 	body := map[string]any{
 		"model":       req.Model,
@@ -311,12 +301,8 @@ func (c *Client) Invoke(ctx context.Context, req ChatRequest) (ChatResponse, err
 		return ChatResponse{}, fmt.Errorf("API returned zero choices")
 	}
 	msg := parsed.Choices[0].Message
-	content := msg.Content
-	if c.keystore != nil {
-		content = c.keystore.MaskSecrets(content)
-	}
 	return ChatResponse{
-		Content:   content,
+		Content:   msg.Content,
 		Thought:   msg.ReasoningContent,
 		ToolCalls: msg.ToolCalls,
 	}, nil
@@ -397,13 +383,9 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onText func(delta 
 			}
 		}
 		if delta.Content != "" {
-			txt := delta.Content
-			if c.keystore != nil {
-				txt = c.keystore.MaskSecrets(txt)
-			}
-			contentBuf.WriteString(txt)
+			contentBuf.WriteString(delta.Content)
 			if onText != nil {
-				onText(txt)
+				onText(delta.Content)
 			}
 		}
 		for _, dtc := range delta.ToolCalls {

@@ -229,21 +229,41 @@ func (m *Model) appendActivity(lines []string, width, rows int) []string {
 	return lines
 }
 
-// Keep activity visible even when a small terminal crops the composer or menu.
-func (m *Model) bottomWithActivity(parts []string, width int) string {
-	if m.activityRows() == 0 {
+func (m *Model) renderAgentStatus(width int) string {
+	const hint = "ctrl+a to abort"
+	status := oneLine(m.statusAnim.Render()) + "  " + m.sty.DialogHint.Render(hint)
+	if ansi.StringWidth(status) <= width {
+		return status
+	}
+	spinner := ansi.Cut(status, 0, 1)
+	if width <= 2 {
+		return spinner
+	}
+	label := m.sty.HeaderMeta.Render(oneLine(m.statusAnim.settings.Label))
+	line := label + "  " + m.sty.DialogHint.Render(hint)
+	return spinner + " " + m.rollLine("active-status", line, width-2, false)
+}
+
+// Reserve the status and notification rows before fitting the composer.
+func (m *Model) bottomWithActivity(parts []string, width int, status string) string {
+	if status == "" && m.activityRows() == 0 {
 		return strings.Join(parts, "\n")
 	}
 	height := m.height
 	if m.chatViewport == nil {
 		height--
 	}
-	count := min(m.activityRows(), max(0, height))
+	height = max(0, height)
+	var leading []string
+	if status != "" && height > 0 {
+		leading = append(leading, status)
+	}
+	leading = m.appendActivity(leading, min(width, max(1, m.width)), height-len(leading))
 	body := strings.Split(strings.Join(parts, "\n"), "\n")
-	if limit := max(0, height-count); len(body) > limit {
+	if limit := height - len(leading); len(body) > limit {
 		body = body[len(body)-limit:]
 	}
-	return strings.Join(append(m.appendActivity(nil, min(width, max(1, m.width)), count), body...), "\n")
+	return strings.Join(append(leading, body...), "\n")
 }
 
 func (m *Model) renderOverlayWithActivity(width, height int) string {

@@ -550,7 +550,6 @@ type SessionManager struct {
 	mu               sync.Mutex
 	paths            *config.Paths
 	db               *store.DB
-	keystore         *config.Keystore
 	agentMgr         *AgentManager
 	mem              *memory.Engine
 	activeSessions   map[string][]HistoryMessage
@@ -558,11 +557,10 @@ type SessionManager struct {
 	abortedBatchIDs  map[int64]bool
 }
 
-func NewSessionManager(paths *config.Paths, db *store.DB, ks *config.Keystore, am *AgentManager, mem *memory.Engine) *SessionManager {
+func NewSessionManager(paths *config.Paths, db *store.DB, am *AgentManager, mem *memory.Engine) *SessionManager {
 	sm := &SessionManager{
 		paths:            paths,
 		db:               db,
-		keystore:         ks,
 		agentMgr:         am,
 		mem:              mem,
 		activeSessions:   map[string][]HistoryMessage{},
@@ -848,20 +846,11 @@ func (sm *SessionManager) BroadcastMessage(senderName, content string, isAI bool
 		}
 	}()
 
-	content = sm.keystore.MaskSecrets(content)
-
 	// Filter private internal tools from peer intercom propagation (mirrors SessionManager.broadcast_message patch)
 	var publicOutputs []ToolOutputRecord
 	for _, out := range toolOutputs {
 		if PrivateInternalTools[out.Name] {
 			continue
-		}
-		out.Content = sm.keystore.MaskSecrets(out.Content)
-		if out.CompressedContent != "" {
-			out.CompressedContent = sm.keystore.MaskSecrets(out.CompressedContent)
-		}
-		if out.Args != "" {
-			out.Args = sm.keystore.MaskSecrets(out.Args)
 		}
 		publicOutputs = append(publicOutputs, out)
 	}
@@ -877,7 +866,7 @@ func (sm *SessionManager) BroadcastMessage(senderName, content string, isAI bool
 				nameMatch := out.ToolCallID == "" && tc.Name == out.Name
 				if idMatch || nameMatch {
 					if b, err := json.Marshal(tc.Args); err == nil {
-						tArgs = sm.keystore.MaskSecrets(string(b))
+						tArgs = string(b)
 					}
 					break
 				}

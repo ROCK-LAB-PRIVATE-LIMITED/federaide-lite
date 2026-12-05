@@ -302,7 +302,7 @@ func renderUnlockCard(sty Styles, width int) string {
 	w := minInt(maxInt(24, width-4), 84)
 	innerW := maxInt(16, w-6)
 	hdr := TruncateANSI(sty.ToastWarn.Render("KEYSTORE LOCKED")+" "+sty.DialogTitle.Render("Master Password Required"), innerW, "…")
-	msg := "Enter your master password to unlock API keys & team secrets.\nOr type 'reset:<new_password>' to initialize a fresh encrypted keystore."
+	msg := "Enter your master password to unlock saved credentials.\nOr type 'reset:<new_password>' to initialize a fresh encrypted keystore."
 	return sty.DialogBox.
 		BorderForeground(lipgloss.Color(sty.Palette.Warning)).
 		Width(w).

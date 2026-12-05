@@ -29,8 +29,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,11 +52,6 @@ func SetDisableOSKeychain(disable bool) {
 
 func SetLightKDF(light bool) {
 	useLightKDF.Store(light)
-}
-
-type SecretPair struct {
-	Mnemonic string `json:"mnemonic"`
-	Secret   string `json:"secret"`
 }
 
 type encryptedFileEnvelope struct {
@@ -85,8 +78,6 @@ type Keystore struct {
 	cachedMem      uint32
 	cachedTime     uint32
 	cachedThreads  uint8
-	secretsCache   []SecretPair
-	cacheLoaded    bool
 }
 
 func NewKeystore(paths *Paths, useOSKeychain bool) *Keystore {
@@ -106,8 +97,6 @@ func (k *Keystore) SetUseOSKeychain(useOS bool) {
 	}
 	k.mu.Lock()
 	k.useOS = useOS
-	k.secretsCache = nil
-	k.cacheLoaded = false
 	k.mu.Unlock()
 }
 
@@ -158,8 +147,6 @@ func (k *Keystore) Unlock(password string) error {
 	k.unlocked = true
 	k.fallbackCache = m
 	k.fallbackLoaded = true
-	k.secretsCache = nil
-	k.cacheLoaded = false
 	return nil
 }
 
@@ -176,8 +163,6 @@ func (k *Keystore) ResetFallbackKeystore(newPassword string) error {
 	k.fallbackLoaded = true
 	k.cachedSalt = nil
 	k.cachedKey = nil
-	k.secretsCache = nil
-	k.cacheLoaded = false
 	return k.writeFallbackMapLocked(k.fallbackCache, newPassword)
 }
 
@@ -515,115 +500,6 @@ func (k *Keystore) DeleteChunked(countKey, prefixKey, legacyKey string) error {
 		_ = k.Delete(legacyKey)
 	}
 	return nil
-}
-
-func (k *Keystore) InvalidateSecretsCache() {
-	k.mu.Lock()
-	k.secretsCache = nil
-	k.cacheLoaded = false
-	k.mu.Unlock()
-}
-
-func (k *Keystore) LoadTeamSecrets() []SecretPair {
-	k.mu.RLock()
-	if k.cacheLoaded {
-		out := make([]SecretPair, len(k.secretsCache))
-		copy(out, k.secretsCache)
-		k.mu.RUnlock()
-		return out
-	}
-	k.mu.RUnlock()
-
-	tag := k.paths.TeamTag()
-	raw, err := k.GetChunked(
-		"secrets_chunk_count_"+tag,
-		"secrets_chunk_"+tag+"_",
-		"secrets_token_"+tag,
-	)
-	var pairs []SecretPair
-	if err == nil && raw != "" {
-		_ = json.Unmarshal([]byte(raw), &pairs)
-	}
-
-	k.mu.Lock()
-	k.secretsCache = pairs
-	k.cacheLoaded = true
-	k.mu.Unlock()
-	return pairs
-}
-
-func (k *Keystore) SaveTeamSecrets(pairs []SecretPair) error {
-	tag := k.paths.TeamTag()
-	b, err := json.Marshal(pairs)
-	if err != nil {
-		return err
-	}
-	if err := k.SetChunked(
-		"secrets_chunk_count_"+tag,
-		"secrets_chunk_"+tag+"_",
-		"secrets_token_"+tag,
-		string(b),
-	); err != nil {
-		return err
-	}
-	k.mu.Lock()
-	k.secretsCache = append([]SecretPair(nil), pairs...)
-	k.cacheLoaded = true
-	k.mu.Unlock()
-	return nil
-}
-
-func (k *Keystore) MaskSecrets(text string) string {
-	if text == "" {
-		return text
-	}
-	pairs := k.LoadTeamSecrets()
-	if len(pairs) == 0 {
-		return text
-	}
-	var valid []SecretPair
-	for _, p := range pairs {
-		m := strings.Trim(strings.TrimSpace(p.Mnemonic), "%")
-		s := strings.TrimSpace(p.Secret)
-		if m != "" && len(s) >= 3 {
-			valid = append(valid, SecretPair{Mnemonic: m, Secret: s})
-		}
-	}
-	if len(valid) == 0 {
-		return text
-	}
-	sort.Slice(valid, func(i, j int) bool {
-		return len(valid[i].Secret) > len(valid[j].Secret)
-	})
-	out := text
-	for _, p := range valid {
-		if strings.Contains(out, p.Secret) {
-			out = strings.ReplaceAll(out, p.Secret, "%"+p.Mnemonic+"%")
-		}
-	}
-	return out
-}
-
-func (k *Keystore) SubstituteSecrets(text string) string {
-	if text == "" {
-		return text
-	}
-	pairs := k.LoadTeamSecrets()
-	if len(pairs) == 0 {
-		return text
-	}
-	out := text
-	for _, p := range pairs {
-		m := strings.Trim(strings.TrimSpace(p.Mnemonic), "%")
-		if m == "" || p.Secret == "" {
-			continue
-		}
-		re := regexp.MustCompile(`(?i)%` + regexp.QuoteMeta(m) + `%`)
-		out = re.ReplaceAllStringFunc(out, func(_ string) string {
-			return p.Secret
-		})
-	}
-	return out
 }
 
 func (k *Keystore) GetEmbeddingAPIKey() string {

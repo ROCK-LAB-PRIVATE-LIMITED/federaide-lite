@@ -551,6 +551,7 @@ type Model struct {
 	customThemes  map[string]ThemePalette
 	themeRefresh  uint64
 	agentList     []config.AgentConfig
+	agentDefault  string
 	sessionList   []SessionEntry
 	ilAgentIdx    int
 	ilAxisIdx     int
@@ -1106,20 +1107,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	colorPicker := m.mode == modeOnboarding && m.onb != nil && m.onb.step == onbStepColor
 	inIDE := m.overlay == overlayIDE && m.ide != nil
 	canOpenIDE := m.mode == modeChat && m.overlay == overlayNone && m.ideRunSetup == nil
-	if key, ok := msg.(tea.KeyMsg); ok && !key.Paste {
-		legacyToggle := inIDE && !m.ide.inExecution() && m.ide.search == nil && m.ide.jump == nil &&
-			(m.ide.buffer == nil || !m.ide.buffer.marked)
-		// Legacy terminals send the same byte for Ctrl+I and Tab.
-		if key.String() == "alt+i" && (inIDE || canOpenIDE) ||
-			key.Type == tea.KeyTab && !key.Alt && (legacyToggle || canOpenIDE && !m.compOpen) {
-			msg = openIDEShortcutMsg{}
-		}
-	}
 	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE || m.overlay == overlayHighlight || colorPicker)
 	if msg == nil {
 		return m, nil
 	}
-	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlBackslash && !key.Alt && !key.Paste && (inIDE || canOpenIDE) {
+	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlB && !key.Alt && !key.Paste && (inIDE || canOpenIDE) {
 		msg = openIDEShortcutMsg{}
 	}
 	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlQ && !key.Alt && !key.Paste {
@@ -1131,9 +1123,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.quitting = true
 		return m, tea.Quit
-	}
-	if _, ok := msg.(openIDEShortcutMsg); ok && !canOpenIDE && !inIDE {
-		msg = tea.KeyMsg{Type: tea.KeyTab}
 	}
 	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
 	previousActivityRows := m.activityRows()
@@ -2372,13 +2361,6 @@ func (m *Model) completionContext() CompletionContext {
 			return LoadSessionEntries(m.orch.Paths)
 		},
 		GetMCPServs: m.orch.MCP.ServerNames,
-		GetSecrets: func() []string {
-			var out []string
-			for _, sp := range m.orch.Keystore.LoadTeamSecrets() {
-				out = append(out, sp.Mnemonic)
-			}
-			return out
-		},
 		GetTeams: func() []string {
 			var out []string
 			for _, t := range config.LoadGlobalSettings().RegisteredTeams {
@@ -2543,6 +2525,16 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.showToast(toastSuccess, "Active agent: "+chosen.Name)
 			}
 			m.overlay = overlayNone
+			return m, nil
+		case "d":
+			if m.overlayCursor >= 0 && m.overlayCursor < len(m.agentList) {
+				chosen := m.agentList[m.overlayCursor]
+				if err := m.orch.Agents.SetDefaultAgentName(chosen.Name); err != nil {
+					return m, m.showToast(toastError, "Could not save the default agent: "+err.Error())
+				}
+				m.agentDefault = chosen.Name
+				return m, m.showToast(toastSuccess, "Default agent: "+chosen.Name)
+			}
 			return m, nil
 		case "e":
 			if m.overlayCursor >= 0 && m.overlayCursor < len(m.agentList) {
@@ -2763,14 +2755,8 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 				m.pendingResumeOffset = 0
 				m.ApplyResumeFlag(off)
 			}
-			var pCmd tea.Cmd
-			if m.pendingInitialPrompt != "" && m.overlay != overlayAgentForm {
-				p := m.pendingInitialPrompt
-				m.pendingInitialPrompt = ""
-				pCmd = m.submitInitialPrompt(p)
-			}
 			m.refreshPromptAndSuggestions()
-			return tea.Batch(m.showToast(toastSuccess, "Keystore reset & unlocked"), oCmd, pCmd), false
+			return tea.Batch(m.showToast(toastSuccess, "Keystore reset & unlocked"), oCmd, m.loadMCPAfterUnlock()), false
 		}
 		if err := m.orch.Keystore.Unlock(trimmed); err != nil {
 			m.appendLog("Keystore", "Unlock failed: "+err.Error())
@@ -2786,14 +2772,8 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 			m.pendingResumeOffset = 0
 			m.ApplyResumeFlag(off)
 		}
-		var pCmd tea.Cmd
-		if m.pendingInitialPrompt != "" && m.overlay != overlayAgentForm {
-			p := m.pendingInitialPrompt
-			m.pendingInitialPrompt = ""
-			pCmd = m.submitInitialPrompt(p)
-		}
 		m.refreshPromptAndSuggestions()
-		return tea.Batch(m.showToast(toastSuccess, "Keystore unlocked"), oCmd, pCmd), false
+		return tea.Batch(m.showToast(toastSuccess, "Keystore unlocked"), oCmd, m.loadMCPAfterUnlock()), false
 
 	case modeConfirm:
 		req := m.activeReq.(confirmReqMsg)
@@ -3220,6 +3200,12 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/agents":
 		m.agentList = m.orch.Agents.AllAgents()
+		m.agentDefault = ""
+		if preferred, ok := m.orch.Agents.GetAgent(m.orch.Agents.GetDefaultAgentName()); ok {
+			m.agentDefault = preferred.Name
+		} else if len(m.agentList) > 0 {
+			m.agentDefault = m.agentList[0].Name
+		}
 		m.overlayCursor = 0
 		curr := m.orch.ActiveAgent().Name
 		for i, a := range m.agentList {
@@ -3381,10 +3367,6 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		m.syncLayout()
 		return m.showToast(toastSuccess, fmt.Sprintf("Chat width set to %s%%", raw)), false
-
-	case "/secrets":
-		m.appendLog("Secrets", m.handleSecretsCmd(args))
-		return nil, false
 
 	case "/mcp":
 		return m.handleMCPCmd(args), false
@@ -3560,7 +3542,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /agents                Interactive agent switcher & editor
   /sessions              Browse & restore saved chat sessions
   /onboarding [name]     Add an agent with guided provider, sign-in, and profile setup
-  /ide [path]            Open a file or browse a directory (Ctrl+I opens the workspace)
+  /ide [path]            Open a file or browse a directory (Ctrl+B opens the workspace)
   /runsettings [lang]    Configure IDE executables and flags
   /edit_agent [name]     Configure an existing agent (or /edit_agent [agent] <key> <val>)
   /delete_agent <name>   Delete an agent
@@ -3569,7 +3551,6 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /settings animation parameters [key ms]  Inspect or set text animation timings
   /width [20-100]        Set chat block width percentage (default 80%)
   /align [mode]          Cycle or set alignment (user_right|agents_right|both_left|both_right)
-  /secrets <list|add|del>Manage %mnemonic% secrets in keystore
   /mcp                  Edit MCP server JSON and refresh tools
   /mcp <list|add|del|reload|enable|disable|safe_allow|safe_remove>
   /tools                 Manage active agent tools (Ctrl+O)
@@ -3635,66 +3616,6 @@ func (m *Model) copyLastAIResponse() tea.Cmd {
 	}(text)
 
 	return m.showToast(toastSuccess, "Copied last response")
-}
-
-func (m *Model) handleSecretsCmd(args []string) string {
-	if len(args) == 0 || args[0] == "list" {
-		pairs := m.orch.Keystore.LoadTeamSecrets()
-		if len(pairs) == 0 {
-			return "No team secrets stored. Use: /secrets add <MNEMONIC> <VALUE>"
-		}
-		var sb strings.Builder
-		sb.WriteString("Team Secrets:")
-		for _, p := range pairs {
-			sb.WriteString(fmt.Sprintf("\n  %%%s%%: length %d", p.Mnemonic, len(p.Secret)))
-		}
-		return sb.String()
-	}
-	switch args[0] {
-	case "add":
-		if len(args) < 3 {
-			return "Usage: /secrets add <MNEMONIC> <VALUE>"
-		}
-		mnemonic := strings.Trim(args[1], "%")
-		val := strings.Join(args[2:], " ")
-		if len(val) < 3 {
-			return "Secret must be at least 3 characters."
-		}
-		pairs := m.orch.Keystore.LoadTeamSecrets()
-		replaced := false
-		for i := range pairs {
-			if strings.EqualFold(pairs[i].Mnemonic, mnemonic) {
-				pairs[i].Secret = val
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			pairs = append(pairs, config.SecretPair{Mnemonic: mnemonic, Secret: val})
-		}
-		if err := m.orch.Keystore.SaveTeamSecrets(pairs); err != nil {
-			return fmt.Sprintf("Failed to save secret: %v", err)
-		}
-		return fmt.Sprintf("Saved secret %%%s%%.", mnemonic)
-	case "del":
-		if len(args) < 2 {
-			return "Usage: /secrets del <MNEMONIC>"
-		}
-		target := strings.Trim(args[1], "%")
-		pairs := m.orch.Keystore.LoadTeamSecrets()
-		var filtered []config.SecretPair
-		for _, p := range pairs {
-			if !strings.EqualFold(p.Mnemonic, target) {
-				filtered = append(filtered, p)
-			}
-		}
-		if err := m.orch.Keystore.SaveTeamSecrets(filtered); err != nil {
-			return fmt.Sprintf("Failed to delete secret: %v", err)
-		}
-		return fmt.Sprintf("Removed %%%s%%.", target)
-	default:
-		return "Usage: /secrets <list|add|del>"
-	}
 }
 
 func (m *Model) handleMCPCmd(args []string) tea.Cmd {
@@ -4192,15 +4113,9 @@ func (m *Model) renderBottomArea() string {
 	}
 	var parts []string
 
-	if m.orch.IsBusy() && m.mode == modeChat {
-		const hint = "ctrl+a to abort"
-		status := m.statusAnim.Render() + "  " + m.sty.DialogHint.Render(hint)
-		if ansi.StringWidth(status) > w {
-			prefix := ansi.Cut(status, 0, 1) + " "
-			line := m.sty.HeaderMeta.Render(m.statusAnim.settings.Label) + "  " + m.sty.DialogHint.Render(hint)
-			status = prefix + m.rollLine("active-status", line, w-2, false)
-		}
-		parts = append(parts, status)
+	status := ""
+	if m.mode == modeChat && m.orch.IsBusy() {
+		status = m.renderAgentStatus(max(1, m.width))
 	}
 
 	if m.reindex != nil && m.mode == modeChat {
@@ -4232,7 +4147,7 @@ func (m *Model) renderBottomArea() string {
 		if m.onb != nil {
 			parts = append(parts, m.renderOnboardingCard(m.onb, m.activeInputValue(), w, m.height))
 			if m.onb.step == onbStepColor {
-				return m.bottomWithActivity(parts, w)
+				return m.bottomWithActivity(parts, w, status)
 			}
 		}
 	}
@@ -4293,7 +4208,7 @@ func (m *Model) renderBottomArea() string {
 		{"ctrl+t", "mode"},
 		{"ctrl+g", "agent"},
 		{"ctrl+o", "tools"},
-		{"ctrl+i", "IDE"},
+		{"ctrl+b", "IDE"},
 		{"ctrl+e", "expand"},
 		{"ctrl+c", "copy"},
 		{"ctrl+k", "new"},
@@ -4313,22 +4228,25 @@ func (m *Model) renderBottomArea() string {
 	}
 
 	if m.mode == modeChat && m.compOpen && len(m.compItems) > 0 {
-		popup := m.renderChatCompletions(min(w, m.width), parts)
+		popup := m.renderChatCompletions(min(w, m.width), parts, status != "")
 		if popup != "" {
 			parts = slices.Insert(parts, popupAt, popup)
 		}
 	}
 
-	return m.bottomWithActivity(parts, w)
+	return m.bottomWithActivity(parts, w, status)
 }
 
-func (m *Model) renderChatCompletions(width int, bottom []string) string {
+func (m *Model) renderChatCompletions(width int, bottom []string, hasStatus bool) string {
 	if !strings.HasPrefix(strings.TrimLeft(m.activeInputValue(), " \t"), "/") {
 		return renderCompletionsPopup(m.sty, m.compItems, m.compCursor, width, func(text string, width int) string {
 			return m.rollLine("completion", text, width, false)
 		})
 	}
 	height := m.height - m.activityRows()
+	if hasStatus {
+		height--
+	}
 	for _, part := range bottom {
 		height -= 1 + strings.Count(part, "\n")
 	}
@@ -4374,14 +4292,18 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 				mark = "*"
 			}
 			swatch := lipgloss.NewStyle().Foreground(lipgloss.Color(safeColor(a.Color))).Render("■")
-			rows = append(rows, fmt.Sprintf("%s %s %-14s  %s", mark, swatch, a.Name, a.Model))
+			name := a.Name
+			if a.Name == m.agentDefault {
+				name += " [default]"
+			}
+			rows = append(rows, fmt.Sprintf("%s %s %-14s  %s", mark, swatch, name, a.Model))
 		}
 		modal := m.renderOverlayModal(
 			"Agents",
 			"Select active agent, edit config, or create a new specialist",
 			rows,
 			m.overlayCursor,
-			"↑/↓ move  •  enter select  •  e edit  •  n new  •  esc close",
+			"↑/↓ move  •  d set default  •  enter select  •  e edit  •  n new  •  esc close",
 			w, h,
 		)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)

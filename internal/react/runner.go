@@ -116,9 +116,6 @@ func BuildToolRegistry(
 			return nil
 		}
 		return func(changes string) {
-			if ks != nil {
-				changes = ks.MaskSecrets(changes)
-			}
 			sink.OnTerminalFileChanges(agent.Name, toolName, changes)
 		}
 	}

@@ -77,7 +77,7 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	press(tea.KeyEnd)
 	sendIDEWorkspaceText(p, " retained")
 	output := capture.waitFor(t, "draft note retained")
-	p.Send(csiKey("105;5u"))
+	p.Send(csiKey("98;5u"))
 	output = capture.waitForAfter(t, "Message, &file", len(output))
 
 	sendIDEWorkspaceText(p, "/ide table.csv")
@@ -95,11 +95,12 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	press(tea.KeyShiftDown)
 	press(tea.KeyShiftRight)
 	copyIs("2,alpha\n3,\n")
+	beforeBorders := len(capture.contents())
+	sendIDEWorkspaceText(p, "b")
+	output = capture.waitForAfter(t, "│", beforeBorders)
 	press(tea.KeyCtrlB)
-	output = capture.waitFor(t, "│")
-	press(tea.KeyTab) // The legacy Ctrl+I byte toggles from the table.
 	output = capture.waitForAfter(t, "Message, &file", len(output))
-	p.Send(csiKey("105;5u"))
+	p.Send(csiKey("98;5u"))
 	start := len(output)
 	output = capture.waitForAfter(t, "▸ table.csv", start)
 	strip := ansi.Strip(output[start:])
@@ -184,14 +185,14 @@ func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
 	sendIDEWorkspaceText(p, "/ide external.txt")
 	press(tea.KeyEnter)
 	output := capture.waitFor(t, "old text")
-	p.Send(csiKey("105;5u"))
+	p.Send(csiKey("98;5u"))
 	capture.waitForAfter(t, "Message, &file", len(output))
 	agent := orch.ActiveAgent()
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{"command": "change external.txt"})
 	write("new text\n" + middle + "last edit\n")
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
 	output = capture.waitFor(t, `Modified "external.txt" (+2 / −2)`)
-	p.Send(csiKey("105;5u"))
+	p.Send(csiKey("98;5u"))
 	output = capture.waitForAfter(t, "Changes since open", len(output))
 	press(tea.KeyCtrlD)
 	output = capture.waitForAfter(t, "IDE · external.txt", len(output))
@@ -216,14 +217,14 @@ func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
 	press(tea.KeyEnd)
 	sendIDEWorkspaceText(p, " local")
 	output = capture.waitFor(t, "old text local")
-	p.Send(csiKey("105;5u"))
+	p.Send(csiKey("98;5u"))
 	output = capture.waitForAfter(t, "Message, &file", len(output))
 	hooks.OnToolCall(agent.Name, agent.Color, "edit_file", map[string]any{"filepath": path, "search": "old text", "replace": "remote text"})
 	external := "remote text\n" + middle + "second line\n"
 	write(external)
 	hooks.OnToolResult(agent.Name, agent.Color, "edit_file", "Successfully edited external.txt")
 	output = capture.waitForAfter(t, "+ remote text", len(output))
-	p.Send(csiKey("105;5u"))
+	p.Send(csiKey("98;5u"))
 	output = capture.waitForAfter(t, "Changes since open", len(output))
 	press(tea.KeyCtrlD)
 	output = capture.waitForAfter(t, "old text local", len(output))
@@ -256,7 +257,7 @@ func TestIDEWorkspaceKeepsSeparateLiveExecutions(t *testing.T) {
 		press(tea.KeyCtrlR)
 		output = capture.waitForAfter(t, name+"-ready", len(output))
 		if name == "first" {
-			p.Send(csiKey("105;5u"))
+			p.Send(csiKey("98;5u"))
 			output = capture.waitForAfter(t, "Message, &file", len(output))
 		}
 	}
@@ -306,10 +307,10 @@ func TestIPhoneIDEKeepsOpenFileAndChatSummary(t *testing.T) {
 	}
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
 	output := capture.waitFor(t, "Disk changed")
-	press(tea.KeyCtrlBackslash)
+	press(tea.KeyCtrlB)
 	output = capture.waitForAfter(t, `Modified "phone.txt" (+1 / −1)`, len(output))
 	start := len(output)
-	press(tea.KeyTab) // Ctrl+I in the iSH terminal.
+	press(tea.KeyCtrlB)
 	output = capture.waitForAfter(t, "new content", start)
 	transition := output[start:]
 	clear := strings.Index(transition, ansi.EraseEntireScreen)
@@ -317,6 +318,33 @@ func TestIPhoneIDEKeepsOpenFileAndChatSummary(t *testing.T) {
 	if clear < 0 || enter < 0 || clear > enter {
 		t.Fatalf("iPhone IDE did not clear the chat screen before entering the alternate screen: %q", transition)
 	}
-	press(tea.KeyTab)
+	press(tea.KeyCtrlB)
 	capture.waitForAfter(t, `Modified "phone.txt" (+1 / −1)`, len(output))
+}
+
+func TestTabStaysInChatAndIndentsInIDE(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	path := filepath.Join(orch.Paths.WorkspaceDir(), "tab.txt")
+	if err := os.WriteFile(path, []byte("line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, capture := startIDEWorkspaceTest(t, &m, hooks)
+	press := func(key tea.KeyType) { p.Send(tea.KeyMsg{Type: key}) }
+
+	capture.waitFor(t, "Message, &file")
+	press(tea.KeyTab)
+	sendIDEWorkspaceText(p, "/ide tab.txt")
+	press(tea.KeyEnter)
+	output := capture.waitFor(t, "IDE · tab.txt")
+
+	press(tea.KeyHome)
+	press(tea.KeyTab)
+	press(tea.KeyCtrlS)
+	output = capture.waitForAfter(t, "Saved tab.txt", len(output))
+	if got, err := os.ReadFile(path); err != nil || string(got) != "\tline\n" {
+		t.Fatalf("Tab did not indent the file, got %q, %v", got, err)
+	}
+
+	press(tea.KeyCtrlB)
+	capture.waitForAfter(t, "Message, &file", len(output))
 }

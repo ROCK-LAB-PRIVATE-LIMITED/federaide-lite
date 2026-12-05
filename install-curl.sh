@@ -169,9 +169,15 @@ if [ -n "$ASSET_BYTES" ]; then
 fi
 
 # 2. Pick the best directory already present in $PATH
-INSTALL_DIR=""
+INSTALL_DIR="${FEDLITE_INSTALL_DIR:-}"
 
-if [ -n "$PREFIX" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
+if [ -n "$INSTALL_DIR" ]; then
+    case "$INSTALL_DIR" in
+        /*) ;;
+        *) die "FEDLITE_INSTALL_DIR must be an absolute path." ;;
+    esac
+    mkdir -p "$INSTALL_DIR" || die "Could not create $INSTALL_DIR."
+elif [ -n "$PREFIX" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
     INSTALL_DIR="$PREFIX/bin"
 elif [ -w "/usr/local/bin" ]; then
     INSTALL_DIR="/usr/local/bin"

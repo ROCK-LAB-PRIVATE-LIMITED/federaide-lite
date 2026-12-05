@@ -339,7 +339,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		case "esc":
 			s.showDiff, s.diffHidden = false, true
 			return nil
-		case "ctrl+b":
+		case "b", "B":
 			if s.change.csv != nil {
 				m.idePreferences.CSVBorders = !m.idePreferences.CSVBorders
 				return m.saveIDEPreferences()
@@ -648,7 +648,7 @@ func (m *Model) renderIDE(width, height int) string {
 		switch {
 		case s.change.csv != nil:
 			title += " · " + s.change.csv.summary()
-			footer = "Ctrl+D Hide diff   Ctrl+Z Undo   Ctrl+Y Redo   Arrows Scroll   Ctrl+B Borders"
+			footer = "Ctrl+D Hide diff   Ctrl+Z Undo   Ctrl+Y Redo   Arrows Scroll   B Borders"
 			body = s.renderCSVChanges(m.sty, width, rows, m.idePreferences.CSVBorders)
 		case s.change.csvError != "":
 			body = []string{m.sty.DialogHint.Render(cleanMCPText(s.change.csvError))}
@@ -663,7 +663,7 @@ func (m *Model) renderIDE(width, height int) string {
 		if s.tableDraft != nil {
 			title += " ●"
 		}
-		footer = "Shift+Arrows Select   Space Mark   R Row   C Column   Ctrl+B Borders   Ctrl+C Copy"
+		footer = "Shift+Arrows Select   Space Mark   R Row   C Column   B Borders   Ctrl+C Copy"
 		body = s.table.render(m.sty, width, rows, m.idePreferences.CSVBorders)
 	case s.buffer != nil:
 		b := s.buffer

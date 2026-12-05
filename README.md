@@ -100,10 +100,9 @@ You can optionally set separate `primary` and `secondary` colors. Reopen
 
 ### Edit and run a file
 
-Press **Ctrl+I** or use `/ide` to browse the workspace. On terminals that send
-**Ctrl+I** as **Tab**, it opens the workspace from chat whenever autocomplete
-is closed. Use `/ide path/to/directory` to start in a directory or
-`/ide path/to/file.py` to open or create a UTF-8 text file.
+Press **Ctrl+B** or use `/ide` to browse the workspace. Use
+`/ide path/to/directory` to start in a directory or `/ide path/to/file.py` to
+open or create a UTF-8 text file.
 To open the IDE directly from your shell, run `fedlite --ide [path]` or
 pass an existing file as `fedlite path/to/file.py`.
 
@@ -125,9 +124,8 @@ The editor shows line numbers and syntax highlighting. **Ctrl+O** opens a new
 browser tab inside the IDE. Click a filename in the tab strip or use
 **Ctrl+P/N** to switch tabs. You can also
 use `/ide path` from chat to open another file. Each text tab keeps its own
-buffer and interactive shell. **Ctrl+I** switches between the IDE and chat.
-On terminals that send Ctrl+I as Tab, **Ctrl+\\** also works, including in Find
-and in the execution view.
+buffer and interactive shell. **Ctrl+B** switches between the IDE and chat,
+including in Find and in the execution view.
 
 - **Ctrl+S** saves. **Ctrl+R** saves and runs the file in an interactive shell
   in the file's directory. The shell stays open after the program exits.
@@ -156,7 +154,7 @@ and in the execution view.
 CSV files open in a read-only table. Use the arrow keys or mouse to move between
 cells. **Shift+Arrows** or **Space** followed by arrows extends a rectangle.
 **R** selects a row, **C** selects a column, **Ctrl+A** selects the table, and
-**Ctrl+C** copies the current cell or selection. **Ctrl+B** toggles persistent
+**Ctrl+C** copies the current cell or selection. **B** toggles persistent
 borders. **Esc** clears the selection before it closes the file.
 
 When an agent shell command or file tool changes an open file, chat shows a

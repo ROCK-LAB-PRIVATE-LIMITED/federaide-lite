@@ -1,7 +1,9 @@
 package tui
 
 import (
+	cryptorand "crypto/rand"
 	"fmt"
+	"math/big"
 	"math/rand/v2"
 
 	"github.com/rock-lab/fedlite/internal/config"
@@ -54,7 +56,15 @@ func (m *Model) suggestOnboardingAgent() config.AgentConfig {
 		}
 	}
 	if len(available) > 0 {
-		persona := onboardingPersonas[available[rand.IntN(len(available))]]
+		// Use OS entropy even for the first suggestion on emulated terminals.
+		sample, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(len(available))))
+		index := 0
+		if err != nil {
+			index = rand.IntN(len(available))
+		} else {
+			index = int(sample.Int64())
+		}
+		persona := onboardingPersonas[available[index]]
 		shown[persona.name] = true
 		draft := config.DefaultAgentConfig(persona.name)
 		draft.OnboardingPersona = persona.name

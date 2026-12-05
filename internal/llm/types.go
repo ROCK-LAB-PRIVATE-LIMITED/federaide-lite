@@ -106,7 +106,7 @@ type Message struct {
 
 // MarshalWire converts Message to OpenAI Chat Completions wire JSON, applying
 // Gemini thought_signature preservation and empty-name sanitization verbatim.
-func (m Message) MarshalWire(maskFn func(string) string) map[string]any {
+func (m Message) MarshalWire() map[string]any {
 	out := map[string]any{
 		"role": string(m.Role),
 	}
@@ -123,21 +123,9 @@ func (m Message) MarshalWire(maskFn func(string) string) map[string]any {
 	}
 
 	if len(m.Parts) > 0 {
-		parts := make([]ContentPart, len(m.Parts))
-		for i, p := range m.Parts {
-			cp := p
-			if cp.Type == "text" && maskFn != nil {
-				cp.Text = maskFn(cp.Text)
-			}
-			parts[i] = cp
-		}
-		out["content"] = parts
+		out["content"] = m.Parts
 	} else {
-		content := m.Content
-		if maskFn != nil {
-			content = maskFn(content)
-		}
-		out["content"] = content
+		out["content"] = m.Content
 	}
 
 	if len(m.ToolCalls) > 0 {
@@ -151,10 +139,6 @@ func (m Message) MarshalWire(maskFn func(string) string) map[string]any {
 			if strings.TrimSpace(fnArgs) == "" {
 				fnArgs = "{}"
 			}
-			if maskFn != nil {
-				fnArgs = maskFn(fnArgs)
-			}
-
 			// Gemini thought_signature preservation (mirrors _patched_convert_message_to_dict)
 			sig := "skip_thought_signature_validator"
 			if tc.ExtraContent != nil {

@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -395,5 +396,49 @@ func TestIPhoneToolRowsScrollBeforeEnteringScrollback(t *testing.T) {
 	}
 	if strings.Contains(output, ansi.EraseEntireScreen) {
 		t.Fatal("archiving a tool result cleared the terminal")
+	}
+}
+
+func TestAgentSpinnerRendersAboveNotification(t *testing.T) {
+	for name, phone := range map[string]bool{"viewport": false, "inline": true} {
+		t.Run(name, func(t *testing.T) {
+			tui.SetIPhoneMode(phone)
+			t.Cleanup(func() { tui.SetIPhoneMode(false) })
+			transport := http.DefaultTransport
+			requested := make(chan struct{}, 1)
+			http.DefaultTransport = embeddingTransport(func(r *http.Request) (*http.Response, error) {
+				select {
+				case requested <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})
+			t.Cleanup(func() { http.DefaultTransport = transport })
+
+			_, orch, hooks := newChatTestModel(t)
+			agent := orch.ActiveAgent()
+			agent.BaseURL = "http://127.0.0.1:9234/v1"
+			if err := orch.Agents.SaveAgent(agent); err != nil {
+				t.Fatal(err)
+			}
+			if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+				t.Fatal(err)
+			}
+			orch.SelectAgent(agent.Name)
+			m := tui.NewModel(orch, hooks)
+			p, capture := startChatRenderer(t, &m, hooks, phone, 80)
+			defer orch.Abort()
+			sendChatCommand(p, "Keep the spinner active")
+			select {
+			case <-requested:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the mock agent did not receive a request")
+			}
+
+			hooks.OnLog(agent.Name, "Provider test notification")
+			ordered := regexp.MustCompile(`ctrl\+a to abort *\r?\n *WARN +Provider test notification`)
+			capture.waitForOutput(t, ordered.MatchString, 0)
+		})
 	}
 }

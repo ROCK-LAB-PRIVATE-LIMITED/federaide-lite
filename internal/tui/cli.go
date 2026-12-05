@@ -232,14 +232,16 @@ func RunCLI(opts CLIOptions) {
 	_ = os.Chdir(orch.Paths.WorkspaceDir())
 
 	debuglog.SetPhase("init_mcp")
-	mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	if err := orch.InitMCP(mcpCtx, false); err != nil {
-		debuglog.Log("InitMCP failed: %s", debuglog.CompactErr(err))
-		if opts.PrintMCPWarn {
-			fmt.Fprintf(os.Stderr, "Warning: MCP init encountered error: %v\n", err)
+	if !orch.Keystore.NeedsUnlock() {
+		mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := orch.InitMCP(mcpCtx, false); err != nil {
+			debuglog.Log("InitMCP failed")
+			if opts.PrintMCPWarn {
+				fmt.Fprintf(os.Stderr, "Warning: MCP init encountered error: %v\n", err)
+			}
 		}
+		mcpCancel()
 	}
-	mcpCancel()
 
 	debuglog.SetPhase("init_tui")
 	model := NewModel(orch, hooks)

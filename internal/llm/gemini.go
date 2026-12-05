@@ -52,33 +52,20 @@ func normalizeGeminiBase(baseURL string) string {
 	return clean + "/v1beta"
 }
 
-func extractMsgText(m Message, maskFn func(string) string) string {
+func extractMsgText(m Message) string {
 	if len(m.Parts) > 0 {
 		var out []string
 		for _, p := range m.Parts {
 			if p.Type == "text" && p.Text != "" {
-				t := p.Text
-				if maskFn != nil {
-					t = maskFn(t)
-				}
-				out = append(out, t)
+				out = append(out, p.Text)
 			}
 		}
 		return strings.Join(out, "\n")
 	}
-	t := m.Content
-	if maskFn != nil {
-		t = maskFn(t)
-	}
-	return t
+	return m.Content
 }
 
 func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream bool) (*http.Request, error) {
-	var maskFn func(string) string
-	if c.keystore != nil {
-		maskFn = c.keystore.MaskSecrets
-	}
-
 	model := strings.TrimSpace(req.Model)
 	model = strings.TrimPrefix(model, "models/")
 	if model == "" {
@@ -123,7 +110,7 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 	for _, m := range req.Messages {
 		switch m.Role {
 		case RoleSystem:
-			if txt := strings.TrimSpace(extractMsgText(m, maskFn)); txt != "" {
+			if txt := strings.TrimSpace(extractMsgText(m)); txt != "" {
 				sysTexts = append(sysTexts, txt)
 			}
 		case RoleUser:
@@ -132,12 +119,8 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 				for _, p := range m.Parts {
 					switch p.Type {
 					case "text":
-						t := p.Text
-						if maskFn != nil {
-							t = maskFn(t)
-						}
-						if t != "" {
-							parts = append(parts, map[string]any{"text": t})
+						if p.Text != "" {
+							parts = append(parts, map[string]any{"text": p.Text})
 						}
 					case "image_url":
 						if p.ImageURL == nil {
@@ -162,11 +145,7 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 					}
 				}
 			} else if m.Content != "" {
-				t := m.Content
-				if maskFn != nil {
-					t = maskFn(t)
-				}
-				parts = append(parts, map[string]any{"text": t})
+				parts = append(parts, map[string]any{"text": m.Content})
 			}
 			if len(parts) == 0 {
 				parts = append(parts, map[string]any{"text": " "})
@@ -175,7 +154,7 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 
 		case RoleAssistant:
 			var parts []map[string]any
-			if txt := extractMsgText(m, maskFn); txt != "" {
+			if txt := extractMsgText(m); txt != "" {
 				parts = append(parts, map[string]any{"text": txt})
 			}
 			turnHasRealSig := false
@@ -188,9 +167,6 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 					toolCallIDToName[tc.ID] = fnName
 				}
 				fnArgs := strings.TrimSpace(tc.Function.Arguments)
-				if maskFn != nil && fnArgs != "" {
-					fnArgs = maskFn(fnArgs)
-				}
 				argsObj := map[string]any{}
 				if fnArgs != "" {
 					var anyVal any
@@ -235,14 +211,10 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 			if fnName == "" {
 				fnName = "unknown_tool"
 			}
-			txt := m.Content
-			if maskFn != nil {
-				txt = maskFn(txt)
-			}
 			parts := []map[string]any{{
 				"functionResponse": map[string]any{
 					"name":     fnName,
-					"response": map[string]any{"result": txt},
+					"response": map[string]any{"result": m.Content},
 				},
 			}}
 			appendContent("user", parts)
@@ -393,11 +365,7 @@ func (c *Client) invokeGemini(ctx context.Context, req ChatRequest) (ChatRespons
 			continue
 		}
 		if part.Text != "" {
-			txt := part.Text
-			if c.keystore != nil {
-				txt = c.keystore.MaskSecrets(txt)
-			}
-			contentBuf.WriteString(txt)
+			contentBuf.WriteString(part.Text)
 		}
 		if part.FunctionCall != nil {
 			fnName := part.FunctionCall.Name
@@ -490,13 +458,9 @@ func (c *Client) streamGemini(ctx context.Context, req ChatRequest, onText func(
 				continue
 			}
 			if part.Text != "" {
-				txt := part.Text
-				if c.keystore != nil {
-					txt = c.keystore.MaskSecrets(txt)
-				}
-				contentBuf.WriteString(txt)
+				contentBuf.WriteString(part.Text)
 				if onText != nil {
-					onText(txt)
+					onText(part.Text)
 				}
 			}
 			if part.FunctionCall != nil {

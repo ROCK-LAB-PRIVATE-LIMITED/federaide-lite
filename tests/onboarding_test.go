@@ -1,6 +1,8 @@
 package tests
 
 import (
+	"bytes"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -58,6 +60,29 @@ func TestEmptyTeamStartsOnboarding(t *testing.T) {
 	}
 }
 
+func TestFreshOnboardingSamplesThePresetPool(t *testing.T) {
+	orch, hooks := newChatTestOrchestrator(t)
+	if err := orch.Keystore.Unlock("test passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	reader := cryptorand.Reader
+	t.Cleanup(func() { cryptorand.Reader = reader })
+	for _, sample := range []struct {
+		value byte
+		name  string
+	}{{0, "Rita"}, {3, "Leila"}, {7, "Theo"}, {9, "Mateo"}} {
+		cryptorand.Reader = bytes.NewReader(bytes.Repeat([]byte{sample.value}, 128))
+		m := tui.NewModel(orch, hooks)
+		cryptorand.Reader = reader
+		m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Provider.
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Model.
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("skip")})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		checkOnboarding(t, &m, "Agent Name", sample.name)
+	}
+}
+
 func TestOnboardingRotatesTenPersonasEvenAfterRenaming(t *testing.T) {
 	orch, hooks := newChatTestOrchestrator(t)
 	if err := orch.Keystore.Unlock("test passphrase"); err != nil {
@@ -66,7 +91,8 @@ func TestOnboardingRotatesTenPersonasEvenAfterRenaming(t *testing.T) {
 	seen := make(map[string]bool)
 	colors := make(map[string]bool)
 	pronouns := make(map[string]int)
-	for i := 0; i <= 10; i++ {
+	const personaCount = 10
+	for i := 0; i <= personaCount; i++ {
 		// Reload the saved profiles and create a fresh UI so uniqueness
 		// depends on the saved persona, even when its agent was renamed.
 		orch.Agents.LoadAgents()
@@ -82,7 +108,7 @@ func TestOnboardingRotatesTenPersonasEvenAfterRenaming(t *testing.T) {
 		press(tea.KeyEnter) // Model.
 		typeText("skip")
 		press(tea.KeyEnter)
-		if i == 10 {
+		if i == personaCount {
 			checkOnboarding(t, &m, "Agent Name", "Agent1")
 			break
 		}
@@ -99,6 +125,9 @@ func TestOnboardingRotatesTenPersonasEvenAfterRenaming(t *testing.T) {
 		}
 		seen[agent.OnboardingPersona], colors[agent.Color] = true, true
 		pronouns[agent.Pronouns]++
+	}
+	if !seen["Rita"] {
+		t.Fatal("Rita is missing from the preset pool")
 	}
 	if pronouns["he/him"] != 5 || pronouns["she/her"] != 5 {
 		t.Fatalf("expected five of each persona, got %v", pronouns)

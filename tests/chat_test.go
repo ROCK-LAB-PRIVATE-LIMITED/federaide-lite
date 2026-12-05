@@ -168,3 +168,30 @@ func TestChatShortcutsAndTeamSwitch(t *testing.T) {
 	}
 	checkOnboarding(t, &m, "SETUP 1/6", "Google Gemini")
 }
+
+func TestAgentsMenuSavesDefaultWithoutSwitchingActiveAgent(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	if err := orch.Agents.SaveAgent(config.DefaultAgentConfig("Nova")); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 104, Height: 28})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/agents")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyMsg{Type: tea.KeyUp}) // Move from the active Rita to Nova.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	if got := orch.ActiveAgent().Name; got != "Rita" {
+		t.Fatalf("setting the default switched the current chat to %q", got)
+	}
+	if frame := ansi.Strip(m.View()); !strings.Contains(frame, "Nova [default]") {
+		t.Fatalf("the agent picker did not mark the saved default:\n%s", frame)
+	}
+
+	reopened, err := orchestrator.New(orch.Paths.WorkspaceDir(), hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got := reopened.ActiveAgent().Name; got != "Nova" {
+		t.Fatalf("reopening did not select the saved default, got %q", got)
+	}
+}

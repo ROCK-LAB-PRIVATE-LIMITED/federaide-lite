@@ -107,7 +107,7 @@ func (t *ideTable) move(point idePoint, extend bool) {
 func (m *Model) handleIDETableKey(key tea.KeyMsg) tea.Cmd {
 	s := m.ide
 	t := s.table
-	if len(t.rows) == 0 && key.String() != "ctrl+b" {
+	if len(t.rows) == 0 && !strings.EqualFold(key.String(), "b") {
 		return nil
 	}
 	point := t.cursor
@@ -157,7 +157,7 @@ func (m *Model) handleIDETableKey(key tea.KeyMsg) tea.Cmd {
 		t.selected, t.extending = true, false
 		t.selection = ideTableCells
 		return nil
-	case "ctrl+b":
+	case "b", "B":
 		m.idePreferences.CSVBorders = !m.idePreferences.CSVBorders
 		return m.saveIDEPreferences()
 	case "ctrl+c":

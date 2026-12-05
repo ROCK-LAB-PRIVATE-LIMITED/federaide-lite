@@ -501,7 +501,7 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	typeText := func(text string) { p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}) }
 
 	p.Send(tea.WindowSizeMsg{Width: 90, Height: 25})
-	press(tea.KeyTab) // Legacy Ctrl+I arrives as a Tab byte.
+	press(tea.KeyCtrlB)
 	capture.waitFor(t, "bundle/")
 	press(tea.KeyCtrlC)
 	capture.waitFor(t, "Mark files or folders with M before copying")
@@ -577,7 +577,7 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	}
 	press(tea.KeyEsc)
 	output = capture.waitForAfter(t, "FED-LITE", len(output))
-	p.Send(csiKey("27;5;105~"))
+	p.Send(csiKey("27;5;98~"))
 	capture.waitForAfter(t, "bundle/", len(output))
 }
 
