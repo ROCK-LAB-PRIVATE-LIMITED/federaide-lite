@@ -30,7 +30,9 @@ import (
 )
 
 const (
-	AppServiceName = "Fedlite"
+	AppServiceName      = "Fedlite"
+	DefaultAgentBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+	DefaultAgentModel   = "gemini-3.5-flash-lite"
 )
 
 var nonAlnumUnderscore = regexp.MustCompile(`[^a-zA-Z0-9_]`)
@@ -152,9 +154,9 @@ func (a AgentConfig) StreamingEnabled() bool {
 func DefaultAgentConfig(name string) AgentConfig {
 	return AgentConfig{
 		Name:                      name,
-		Model:                     "stepfun/step-3.5-flash:free",
+		Model:                     DefaultAgentModel,
 		Backstory:                 "You are " + name + ", a general purpose junior developer.",
-		BaseURL:                   "https://openrouter.ai/api/v1",
+		BaseURL:                   DefaultAgentBaseURL,
 		IsCapableVision:           true,
 		Color:                     "#00FFFF",
 		BackupBaseURL:             "https://openrouter.ai/api/v1",

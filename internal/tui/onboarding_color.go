@@ -27,7 +27,7 @@ type onboardingColorPicker struct {
 	value   string
 	preset  int
 	rgb     [3]int
-	channel int // -1 when choosing from the swatches
+	channel int // -1 when choosing a named color
 }
 
 func newOnboardingColorPicker(color string) *onboardingColorPicker {
@@ -140,30 +140,27 @@ func (m *Model) handleOnboardingColorKey(key tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func renderOnboardingColor(sty Styles, picker *onboardingColorPicker, name string, width int) []string {
+func renderOnboardingColor(sty Styles, picker *onboardingColorPicker, name string, width, height int) []string {
 	ink := lipgloss.NewStyle().Foreground(lipgloss.Color(picker.value))
 	label := strings.ReplaceAll(cleanMCPText(picker.value), "\n", "")
 	if picker.preset >= 0 {
 		label += "  " + agentColorPresets[picker.preset].Name
 	}
-	preview := ink.Bold(true).Render("■ " + strings.ReplaceAll(cleanMCPText(name), "\n", " "))
+	preview := ink.Bold(true).Render(strings.ReplaceAll(cleanMCPText(name), "\n", " "))
 	rows := []string{TruncateANSI(preview+"  "+sty.DialogHint.Render(label), width, "…")}
 
 	if picker.channel < 0 {
-		columns := max(1, (width+1)/5)
-		var swatches []string
-		for i, preset := range agentColorPresets {
-			block := lipgloss.NewStyle().Foreground(lipgloss.Color(preset.Hex)).Render("██")
-			if i == picker.preset {
-				block = "[" + block + "]"
-			} else {
-				block = " " + block + " "
+		count := min(len(agentColorPresets), max(1, height-11))
+		start := min(max(0, picker.preset-count/2), len(agentColorPresets)-count)
+		for i := start; i < start+count; i++ {
+			preset := agentColorPresets[i]
+			selected := i == picker.preset
+			marker := "  "
+			if selected {
+				marker = "› "
 			}
-			swatches = append(swatches, block)
-			if len(swatches) == columns || i+1 == len(agentColorPresets) {
-				rows = append(rows, strings.Join(swatches, " "))
-				swatches = swatches[:0]
-			}
+			color := lipgloss.NewStyle().Foreground(lipgloss.Color(preset.Hex)).Bold(selected)
+			rows = append(rows, marker+color.Render(preset.Name))
 		}
 		return rows
 	}

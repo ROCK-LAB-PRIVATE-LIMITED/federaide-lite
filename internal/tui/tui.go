@@ -1054,6 +1054,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if msg == nil {
 		return m, nil
 	}
+	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlQ && !key.Alt && !key.Paste {
+		if m.onb != nil {
+			m.onb.cancelAuth()
+		}
+		if m.bgCancel != nil {
+			m.bgCancel()
+		}
+		m.quitting = true
+		return m, tea.Quit
+	}
 	if _, ok := msg.(openIDEShortcutMsg); ok && !canOpenIDE {
 		msg = tea.KeyMsg{Type: tea.KeyTab}
 	}
@@ -1724,12 +1734,22 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
-		if m.chatViewport != nil && m.overlay == overlayNone && m.mouseOn && tea.MouseEvent(msg).IsWheel() {
+		if m.chatViewport != nil && m.overlay == overlayNone && m.mouseOn {
 			vp := m.chatViewport
-			var cmd tea.Cmd
-			vp.model, cmd = vp.model.Update(msg)
-			vp.followTail = vp.model.AtBottom()
-			return m, cmd
+			if tea.MouseEvent(msg).IsWheel() {
+				var cmd tea.Cmd
+				vp.model, cmd = vp.model.Update(msg)
+				vp.followTail = vp.model.AtBottom()
+				return m, cmd
+			}
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				if target := detectClickedURL(vp.visible, msg.X, msg.Y-vp.screenTop); target != "" {
+					return m, func() tea.Msg {
+						openBrowserURL(target)
+						return nil
+					}
+				}
+			}
 		}
 		return m, nil
 
@@ -1750,7 +1770,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.handleToolPickerKey(msg)
 		}
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
-			if msg.String() == "esc" || msg.String() == "ctrl+c" {
+			if msg.String() == "ctrl+c" {
+				return m, nil
+			}
+			if msg.String() == "esc" {
 				m.overlay = overlayNone
 				m.agentForm = nil
 				m.settingsForm = nil
@@ -1799,7 +1822,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		switch msg.String() {
-		case "ctrl+c":
+		case "ctrl+a":
 			if m.mode == modeOnboarding && m.onb != nil && m.onb.auth != nil {
 				return m, m.cancelGuidedOnboarding()
 			}
@@ -1826,8 +1849,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.syncLayout()
 				return m, m.showToast(toastWarn, "Aborted re-index (progress saved)")
 			}
-			m.quitting = true
-			return m, tea.Quit
+			if m.mode == modeChat {
+				m.resetActiveInput()
+				m.pastedBlocks = nil
+				m.histIdx = -1
+				m.updateCompletions()
+				m.syncLayout()
+				return m, nil
+			}
 
 		case "ctrl+k":
 			if m.mode == modeChat {
@@ -1893,7 +1922,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.showToast(toastInfo, label)
 
-		case "ctrl+y":
+		case "ctrl+c", "ctrl+y":
+			if msg.Type == tea.KeyCtrlC && m.mode != modeChat {
+				return m, nil
+			}
 			return m, m.copyLastAIResponse()
 
 		case "shift+enter", "alt+enter", "ctrl+j":
@@ -2290,7 +2322,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.overlay {
 	case overlayTheme:
 		switch msg.Type {
-		case tea.KeyEsc, tea.KeyCtrlC:
+		case tea.KeyEsc:
 			m.applyThemePalette(m.origTheme)
 			m.overlay = overlayNone
 			m.syncLayout()
@@ -2339,7 +2371,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case overlayAgents:
 		switch msg.String() {
-		case "esc", "ctrl+c":
+		case "esc":
 			m.overlay = overlayNone
 			return m, nil
 		case "up", "k":
@@ -2394,7 +2426,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case overlaySessions:
 		switch msg.String() {
-		case "esc", "ctrl+c":
+		case "esc":
 			m.overlay = overlayNone
 			return m, nil
 		case "up", "k":
@@ -3413,7 +3445,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /new_nomem             Start a no-memory chat (Ctrl+Shift+K)
   /load [path]           Open the saved-chat picker (Ctrl+L) or load a path
   /expand                Toggle expanded tool & thinking outputs (Ctrl+E)
-  /copy                  Copy last AI response to clipboard (Ctrl+Y)
+	  /copy                  Copy last AI response to clipboard (Ctrl+C)
   /mouse                 Toggle mouse wheel scrolling vs terminal select
   /backstory             Translate all agent backstories to 3rd person
   /load <file.json>      Restore a saved session
@@ -3421,7 +3453,9 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /send_team <t> <msg>   Send encrypted dispatch to a peer team
   /rollback [N]          Roll back active team Git history by N commits
   /oauth [device|local]  Authenticate ChatGPT OAuth (device flow default on iPhone)
-  /quit                  Purge checkpoints and exit (FED-LITE)`
+	  /quit                  Purge checkpoints and exit (Ctrl+Q)
+	  Ctrl+A                 Cancel the active chat prompt
+	  Esc                    Jump to the latest message in the chat viewport`
 		m.appendLog("Help", help)
 		return nil, false
 
@@ -4040,7 +4074,7 @@ func (m *Model) renderBottomArea() string {
 	}
 
 	if (m.orch.IsBusy() || m.bgBusy) && m.mode == modeChat {
-		parts = append(parts, TruncateANSI(m.statusAnim.Render()+"  "+m.sty.DialogHint.Render("ctrl+c to abort"), w, "…"))
+		parts = append(parts, TruncateANSI(m.statusAnim.Render()+"  "+m.sty.DialogHint.Render("ctrl+a to abort"), w, "…"))
 	}
 
 	switch m.mode {
@@ -4131,7 +4165,7 @@ func (m *Model) renderBottomArea() string {
 		{"ctrl+o", "tools"},
 		{"ctrl+i", "IDE"},
 		{"ctrl+e", "expand"},
-		{"ctrl+y", "copy"},
+		{"ctrl+c", "copy"},
 		{"ctrl+k", "new"},
 		{"ctrl+l", "load"},
 		{"/theme", "themes"},

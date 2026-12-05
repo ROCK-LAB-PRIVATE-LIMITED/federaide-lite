@@ -279,6 +279,10 @@ func TestIDEMousePlacesCaretAndSelectsText(t *testing.T) {
 	typeText("X")
 	press(tea.KeyCtrlS)
 	expectFile(path, "ab\t界!cd\n"+long[:30]+"X line")
+	press(tea.KeyCtrlA)
+	typeText("replacement")
+	press(tea.KeyCtrlS)
+	expectFile(path, "replacement")
 
 	press(tea.KeyEsc)
 	horizontal := filepath.Join(orch.Paths.WorkspaceDir(), "horizontal.txt")

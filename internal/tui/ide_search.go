@@ -53,7 +53,7 @@ func (m *Model) handleIDESearchKey(key tea.KeyMsg) tea.Cmd {
 	screen := m.ide
 	search := screen.search
 	switch key.Type {
-	case tea.KeyEsc, tea.KeyCtrlQ:
+	case tea.KeyEsc:
 		if search.match != nil {
 			screen.buffer.anchor, screen.buffer.marked = search.match.end, true
 		}

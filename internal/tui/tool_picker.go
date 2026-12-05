@@ -69,7 +69,7 @@ func (m *Model) handleToolPickerKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	rows := max(1, m.height-7)
 	switch msg.String() {
-	case "esc", "ctrl+c":
+	case "esc":
 		m.toolPicker, m.overlay = nil, overlayNone
 		m.syncLayout()
 		return nil

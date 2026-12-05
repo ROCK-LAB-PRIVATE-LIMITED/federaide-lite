@@ -45,8 +45,8 @@ var providerPresets = []presetDef{
 	{id: "openrouter", label: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-flash"},
 	{id: "openai", label: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-6-luna"},
 	{id: "anthropic", label: "Anthropic", baseURL: "https://api.anthropic.com/v1", model: "claude-sonnet-4-20250514"},
-	{id: "gemini", label: "Google Gemini", baseURL: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.5-flash-lite"},
-	{id: "gemini_openai", label: "Google Gemini (OpenAI Compat)", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-3.5-flash-lite"},
+	{id: "gemini", label: "Google Gemini", baseURL: config.DefaultAgentBaseURL, model: config.DefaultAgentModel},
+	{id: "gemini_openai", label: "Google Gemini (OpenAI Compat)", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", model: config.DefaultAgentModel},
 	{id: "oauth", label: "ChatGPT Subscription (OAuth)", baseURL: "https://chatgpt.com/backend-api/codex", model: "gpt-6-luna"},
 	{id: "custom", label: "Custom / Local (Ollama/vLLM)", baseURL: "http://localhost:11434/v1", model: "qwen2.5:7b"},
 }
@@ -182,7 +182,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 		editExisting = false
 	}
 
-	presetChoice := "openrouter"
+	presetChoice := "gemini"
 	if editExisting {
 		presetChoice = "keep"
 		for _, p := range providerPresets {

@@ -163,7 +163,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	}
 	s.dragging = false
 	if s.pending {
-		if s.browser != nil && (key.Type == tea.KeyEsc || key.Type == tea.KeyCtrlQ) {
+		if s.browser != nil && key.Type == tea.KeyEsc {
 			m.closeIDE()
 		}
 		return nil
@@ -171,13 +171,17 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	if t := s.terminal; t != nil {
 		finished, _ := t.status()
 		switch key.String() {
+		case "ctrl+c":
+			return nil
+		case "ctrl+a":
+			key.Type = tea.KeyCtrlC // Send the foreground program's interrupt byte.
 		case "ctrl+e":
 			if !finished {
 				s.message = "Stopping…"
 				return func() tea.Msg { t.process.Stop(); return nil }
 			}
 			return nil
-		case "esc", "ctrl+q":
+		case "esc":
 			if finished {
 				s.terminal = nil
 				s.message = ""
@@ -225,7 +229,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		return m.handleIDEJumpKey(key)
 	}
 
-	if key.String() == "esc" || key.String() == "ctrl+q" {
+	if key.String() == "esc" {
 		if s.buffer != nil && s.buffer.dirty && !s.confirmExit {
 			s.confirmExit = true
 			s.message = "Unsaved changes. Ctrl+S saves. Esc again closes."
@@ -328,7 +332,7 @@ func (m *Model) handleIDEJumpKey(key tea.KeyMsg) tea.Cmd {
 	s := m.ide
 	s.message = ""
 	switch key.Type {
-	case tea.KeyEsc, tea.KeyCtrlL, tea.KeyCtrlQ:
+	case tea.KeyEsc, tea.KeyCtrlL:
 		s.jump = nil
 	case tea.KeyEnter:
 		line, err := strconv.Atoi(strings.TrimSpace(s.jump.Value()))
@@ -400,7 +404,7 @@ func (m *Model) renderIDE(width, height int) string {
 	switch {
 	case s.terminal != nil:
 		title = "Execution · " + filepath.Base(s.buffer.path)
-		footer = "Ctrl+C Interrupt   Ctrl+E Stop   exit or Ctrl+D closes the shell"
+		footer = "Ctrl+A Interrupt   Ctrl+E Stop   exit or Ctrl+D closes the shell"
 		if finished, err := s.terminal.status(); finished {
 			footer = "Exit 0   Ctrl+R Run again   Esc Editor"
 			if err != nil {

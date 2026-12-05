@@ -360,7 +360,7 @@ func (m *Model) handleInnerLifeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc", "q", "enter", "ctrl+c":
+	case "esc", "q", "enter":
 		m.overlay = overlayNone
 		m.syncLayout()
 		return m, nil

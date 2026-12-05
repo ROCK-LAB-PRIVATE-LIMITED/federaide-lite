@@ -2,6 +2,9 @@ package tests
 
 import (
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -10,8 +13,66 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/session"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
+
+func TestDesktopChatClickOpensVisibleMarkdownLink(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("uses a POSIX browser launcher fixture")
+	}
+	m, orch, _ := newChatTestModel(t)
+	const label = "Open docs"
+	const target = "https://example.com/docs;section=2"
+	agent := orch.ActiveAgent()
+	orch.Sessions.SetHistory(agent.Name, []session.HistoryMessage{
+		{Role: "ai", Content: "前置 [" + label + "](" + target + ")"},
+	})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	m.ApplyResumeFlag(1)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.View()
+	m.Update(tea.WindowSizeMsg{Width: 44, Height: 20})
+	frame := m.View()
+	x, y := -1, -1
+	for row, line := range strings.Split(ansi.Strip(frame), "\n") {
+		if index := strings.Index(line, label); index >= 0 {
+			x, y = ansi.StringWidth(line[:index]), row
+			break
+		}
+	}
+	if y < 0 {
+		t.Fatalf("link label was missing after resizing:\n%s", ansi.Strip(frame))
+	}
+
+	bin := t.TempDir()
+	opened := filepath.Join(bin, "opened")
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("FEDLITE_TEST_OPENED", opened)
+	if err := os.WriteFile(filepath.Join(bin, opener),
+		[]byte("#!/bin/sh\nprintf '%s' \"$1\" > \"$FEDLITE_TEST_OPENED\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	click := tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	_, cmd := m.Update(click)
+	if cmd == nil {
+		t.Fatal("click did not schedule a browser launch")
+	}
+	if msg := cmd(); msg != nil {
+		t.Fatalf("launch returned UI feedback: %v", msg)
+	}
+	if !waitForIDECondition(t.Context(), func() bool {
+		got, err := os.ReadFile(opened)
+		return err == nil && string(got) == target
+	}) {
+		got, err := os.ReadFile(opened)
+		t.Fatalf("launcher received %q, want %q (read error: %v)", got, target, err)
+	}
+}
 
 func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 	profile := lipgloss.ColorProfile()
@@ -216,16 +277,15 @@ func TestDesktopChatViewportResizesAndScrolls(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 38, Height: 15})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/agen")})
 	resized := checkFrame(38, 15)
-	if !strings.Contains(resized, "Jump to latest") || !strings.Contains(resized, "/agen") {
+	if !strings.Contains(resized, "Jump to latest (Esc)") || !strings.Contains(resized, "/agen") {
 		t.Fatalf("resize lost the scrolling state or the draft:\n%s", resized)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if got := checkFrame(38, 15); strings.Contains(got, "Jump to latest") || !strings.Contains(got, "/agen") {
+		t.Fatalf("Esc did not go back to the tail with the draft intact:\n%s", got)
+	}
 	for range len("/agen") {
 		m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnd})
-	if got := checkFrame(38, 15); strings.Contains(got, "Jump to latest") {
-		t.Fatal("End did not go back to the tail")
 	}
 	m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
 	if got := checkFrame(38, 15); !strings.Contains(got, "Jump to latest") {

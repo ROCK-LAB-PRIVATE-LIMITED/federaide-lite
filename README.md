@@ -39,6 +39,10 @@ Once installed, simply start the harness:
 fedlite
 ```
 
+**Ctrl+Q** quits from any screen. In chat, **Ctrl+A** cancels the active prompt
+or clears an unsent draft, and **Ctrl+C** copies the last agent reply.
+**Esc** jumps to the latest message in the desktop and Termux chat viewport.
+
 On your first run, complete the interactive guided onboarding:
 ```text
 /onboarding
@@ -46,7 +50,7 @@ On your first run, complete the interactive guided onboarding:
 
 `/onboarding` adds an agent to the current team. Use `/onboarding <name>` to
 prefill a name. **Ctrl+P** goes back and **Ctrl+N** or **Enter** advances.
-On the **Agent Color** step, use the arrow keys to browse swatches and Tab
+On the **Agent Color** step, use the arrow keys to browse named colors and Tab
 to fine-tune RGB. Enter saves the agent. You can also configure an agent directly:
 ```text
 /setup Rita
@@ -123,7 +127,7 @@ The editor shows line numbers and syntax highlighting, with one file open at a t
   you type past the wrap column. Pasting preserves the original line breaks.
 - The mouse wheel scrolls vertically in the editor, browser, and execution
   view. **Ctrl+wheel** pans the editor horizontally in hard wrap mode.
-- In the execution view, **Ctrl+C** interrupts the foreground program.
+- In the execution view, **Ctrl+A** interrupts the foreground program.
   Type `exit` to close the shell normally, or press **Ctrl+E** to stop the
   session. Once the shell closes, **Esc** returns to the editor.
 

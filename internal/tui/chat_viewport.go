@@ -16,6 +16,8 @@ type chatViewport struct {
 	width      int
 	chatWidth  int
 	alignment  string
+	screenTop  int
+	visible    []string
 }
 
 func newChatViewport() *chatViewport {
@@ -53,6 +55,12 @@ func (m *Model) scrollChatViewport(msg tea.KeyMsg) bool {
 		vp.model.HalfPageUp()
 	case "pgdown", "ctrl+d":
 		vp.model.HalfPageDown()
+	case "esc":
+		vp.followTail = true
+		m.compOpen = false
+		m.compNavigated = false
+		m.syncLayout()
+		return true
 	case "end":
 		if m.activeInputValue() != "" {
 			return false
@@ -68,6 +76,7 @@ func (m *Model) scrollChatViewport(msg tea.KeyMsg) bool {
 
 func (m *Model) renderChatViewport() string {
 	vp := m.chatViewport
+	vp.visible = nil
 	w, h := max(1, m.width), max(1, m.height)
 	if m.overlay != overlayNone {
 		if m.toastText != "" && h > 1 {
@@ -128,12 +137,14 @@ func (m *Model) renderChatViewport() string {
 				Background(lipgloss.Color(palette.Primary)).
 				Padding(0, 1).
 				Bold(true).
-				Render("↓ Jump to latest (End / PgDn)")
+				Render("↓ Jump to latest (Esc)")
 			bottom = append([]string{TruncateANSI(jump, w, "…")}, bottom...)
 		}
 	}
 
-	lines := append(top, desktopLines(vp.model.View(), w)...)
+	vp.screenTop = len(top)
+	vp.visible = desktopLines(vp.model.View(), w)
+	lines := append(top, vp.visible...)
 	return strings.Join(append(lines, bottom...), "\n")
 }
 

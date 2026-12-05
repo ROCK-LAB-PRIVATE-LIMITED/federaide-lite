@@ -451,7 +451,7 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 		hint = "Shift+Enter adds a new line."
 	case onbStepColor:
 		title = "Agent Color"
-		options = renderOnboardingColor(sty, o.colorPicker, o.draft.Name, innerW)
+		options = renderOnboardingColor(sty, o.colorPicker, o.draft.Name, innerW, height)
 	}
 
 	body := []string{header, sty.DialogTitle.Render(title)}
@@ -466,9 +466,9 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 		if o.saving {
 			footer = "Saving agent…"
 		} else if o.colorPicker.channel < 0 {
-			footer = "↑/↓ Swatches  Tab RGB\nCtrl+P Back  Enter Save  Esc Cancel"
+			footer = "↑/↓ Colors  Tab RGB\nCtrl+P Back  Enter Save  Esc Cancel"
 		} else {
-			footer = "↑/↓ Channel  ←/→ Adjust  +/- Fine  Tab Swatches\nCtrl+P Back  Enter Save  Esc Cancel"
+			footer = "↑/↓ Channel  ←/→ Adjust  +/- Fine  Tab Colors\nCtrl+P Back  Enter Save  Esc Cancel"
 			if innerW < 44 {
 				footer = "↑/↓ RGB  ←/→ Adjust  Tab Colors\nCtrl+P Back  Enter Save"
 			}

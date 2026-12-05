@@ -184,8 +184,7 @@ func stripAllANSIAndOSC(s string) string {
 	return out.String()
 }
 
-func detectClickedURL(vpView string, targetX, targetY int) string {
-	lines := strings.Split(vpView, "\n")
+func detectClickedURL(lines []string, targetX, targetY int) string {
 	if targetY < 0 || targetY >= len(lines) || targetX < 0 {
 		return ""
 	}
@@ -226,13 +225,9 @@ func detectClickedURL(vpView string, targetX, targetY int) string {
 						j++
 					}
 					seq := line[i:j]
-					if strings.HasPrefix(seq, "\x1b]8;;") && len(seq) >= 5+termLen {
-						payload := seq[5 : len(seq)-termLen]
-						if idx := strings.IndexByte(payload, ';'); idx != -1 {
-							activeURL = payload[idx+1:]
-						} else {
-							activeURL = payload
-						}
+					const osc8Prefix = "\x1b]8;"
+					if termLen > 0 && len(seq) >= len(osc8Prefix)+termLen && strings.HasPrefix(seq, osc8Prefix) {
+						_, activeURL, _ = strings.Cut(seq[len(osc8Prefix):len(seq)-termLen], ";")
 					}
 					i = j
 					continue

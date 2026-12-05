@@ -47,7 +47,7 @@ func (m *Model) handleIDERunSetupKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	switch key.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
+	case tea.KeyEsc:
 		m.ideRunSetup = nil
 		m.resetActiveInput()
 		m.appendLog("Run settings", "Cancelled.")

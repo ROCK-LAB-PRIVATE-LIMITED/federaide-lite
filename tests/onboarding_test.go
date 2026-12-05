@@ -29,8 +29,7 @@ func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 
 	typeText("/onboarding Nova")
 	press(tea.KeyEnter)
-	check("SETUP 1/6", "OpenRouter")
-	replaceInput("gemini")
+	check("SETUP 1/6", "Google Gemini")
 	press(tea.KeyCtrlN)
 	check("SETUP 2/6", "gemini-3.5-flash-lite")
 	replaceInput("gemini-custom")
@@ -65,8 +64,16 @@ func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 		}
 	}
 	checkColor("#00FFFF  Cyan")
+	checkColor("› Cyan")
+	frame := ansi.Strip(m.View())
+	_, afterCyan, _ := strings.Cut(frame, "› Cyan")
+	row, below, _ := strings.Cut(afterCyan, "\n")
+	if strings.Contains(row, "Magenta") || !strings.Contains(below, "Magenta") {
+		t.Fatalf("expected Cyan and Magenta on separate rows:\n%s", frame)
+	}
 	press(tea.KeyDown)
 	checkColor("#FF00FF  Magenta")
+	checkColor("› Magenta")
 	press(tea.KeyTab)
 	checkColor("› R")
 	press(tea.KeyLeft)

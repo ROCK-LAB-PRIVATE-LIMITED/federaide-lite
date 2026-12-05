@@ -47,6 +47,32 @@ func newChatTestModel(t *testing.T) (tui.Model, *orchestrator.Orchestrator, *tui
 	return m, orch, hooks
 }
 
+func TestCancelDraftAndQuitFromModal(t *testing.T) {
+	m, _, _ := newChatTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 86, Height: 24})
+	typeText := func(s string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+	typeText("unsent draft")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if frame := ansi.Strip(m.View()); !strings.Contains(frame, "unsent draft") || !strings.Contains(frame, "No AI response to copy") {
+		t.Fatalf("Ctrl+C did not stay on the copy path:\n%s", frame)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if frame := ansi.Strip(m.View()); frame == "" || strings.Contains(frame, "unsent draft") {
+		t.Fatalf("Ctrl+A did not clear the draft and stay in chat:\n%s", frame)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if frame := ansi.Strip(m.View()); !strings.Contains(frame, "Sessions") {
+		t.Fatalf("saved chat modal did not open:\n%s", frame)
+	}
+	_, cmd := m.Update(csiKey("113;5u")) // Ctrl+Q in the Kitty keyboard protocol.
+	if cmd == nil {
+		t.Fatal("Ctrl+Q did not schedule quit from inside the modal")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok || m.View() != "" {
+		t.Fatal("Ctrl+Q did not quit")
+	}
+}
+
 func TestChatInputBorderSettings(t *testing.T) {
 	m, orch, hooks := newChatTestModel(t)
 	size := tea.WindowSizeMsg{Width: 100, Height: 30}

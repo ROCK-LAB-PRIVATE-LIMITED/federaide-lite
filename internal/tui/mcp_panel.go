@@ -102,7 +102,7 @@ func (p *mcpPanel) updateResults() {
 func (m *Model) handleMCPPanelKey(msg tea.KeyMsg) tea.Cmd {
 	panel := m.mcpPanel
 	switch msg.String() {
-	case "esc", "ctrl+c":
+	case "esc":
 		if panel.cancel != nil {
 			panel.cancel()
 			panel.status = "Canceling…"
