@@ -24,7 +24,9 @@ type ideTerminal struct {
 	mu                sync.Mutex
 	current           []rune
 	column            int
-	lines             [ideOutputRows]string
+	lines             []string
+	lineLimit         int
+	tickScheduled     bool
 	count             int
 	first             int
 	input             chan []byte
@@ -51,7 +53,11 @@ func startIDETerminal(ctx context.Context, path, team string, width, height int)
 		}
 		return nil, err
 	}
-	t := &ideTerminal{process: proc, input: make(chan []byte, 32), done: make(chan struct{})}
+	rows, columns := ideOutputRows, ideOutputLine
+	if iphoneMode.Load() {
+		rows, columns = 128, 1024
+	}
+	t := &ideTerminal{lines: make([]string, rows), lineLimit: columns, process: proc, input: make(chan []byte, 32), done: make(chan struct{})}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -121,7 +127,7 @@ func startIDETerminal(ctx context.Context, path, team string, width, height int)
 }
 
 func (t *ideTerminal) print(r rune) {
-	if t.column >= ideOutputLine {
+	if t.column >= t.lineLimit {
 		t.control('\n')
 	}
 	for len(t.current) <= t.column {
@@ -177,11 +183,11 @@ func (t *ideTerminal) csi(cmd ansi.Cmd, params ansi.Params) {
 			t.current = t.current[:0]
 		}
 	case 'C':
-		t.column = min(ideOutputLine-1, t.column+min(value, ideOutputLine))
+		t.column = min(t.lineLimit-1, t.column+min(value, ideOutputLine))
 	case 'D':
 		t.column = max(0, t.column-value)
 	case 'G':
-		t.column = min(ideOutputLine-1, max(0, value-1))
+		t.column = min(t.lineLimit-1, max(0, value-1))
 	}
 }
 

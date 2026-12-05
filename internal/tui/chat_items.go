@@ -450,6 +450,7 @@ type ToolCallItem struct {
 	Anim       *Anim
 
 	fileChanges string
+	checkingIDE bool
 
 	cachedBodySummary string
 	cachedBodyStatus  ToolStatus

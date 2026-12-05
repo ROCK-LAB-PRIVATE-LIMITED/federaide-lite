@@ -237,7 +237,7 @@ func (m *Model) expandIDEFolder(path string, index int) tea.Cmd {
 }
 
 func (m *Model) finishIDEFolderExpansion(msg ideBrowserExpandMsg) {
-	screen := m.ide
+	screen := msg.screen
 	screen.pending, screen.message = false, ""
 	if msg.err != nil {
 		screen.message = msg.err.Error()

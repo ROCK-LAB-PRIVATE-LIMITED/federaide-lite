@@ -1,18 +1,19 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rock-lab/fedlite/internal/config"
 )
 
 const ideTabWidth = 4
@@ -42,10 +43,11 @@ type ideCursor struct {
 }
 
 type ideEdit struct {
-	start, oldEnd, newEnd idePoint
-	before, after         ideCursor
-	old, new              string
-	from, to              uint64
+	start, oldEnd, newEnd  idePoint
+	before, after          ideCursor
+	oldNewline, newNewline string
+	old, new               string
+	from, to               uint64
 }
 
 type ideBuffer struct {
@@ -69,63 +71,93 @@ type ideBuffer struct {
 	newFile                       bool
 }
 
-func openIDEBuffer(path string, limit int) (*ideBuffer, error) {
+type ideDiskFile struct {
+	path, text string
+	perm       os.FileMode
+	mod        time.Time
+	exists     bool
+}
+
+func ideFileLimit() int {
+	if iphoneMode.Load() {
+		return 512 << 10
+	}
+	return 4 << 20
+}
+
+const ideIPhoneMaxLines = 8192
+
+func readIDEDiskFile(path string, limit int) (ideDiskFile, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	} else if !os.IsNotExist(err) {
-		return nil, err
+		return ideDiskFile{}, err
 	}
-	buffer := &ideBuffer{path: path, perm: 0o644, newline: "\n", limit: limit}
+	disk := ideDiskFile{path: filepath.Clean(path), perm: 0o644}
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			return nil, fmt.Errorf("cannot edit a broken symlink")
+			return ideDiskFile{}, fmt.Errorf("cannot edit a broken symlink")
 		}
-		buffer.lines = []ideLine{{}}
-		buffer.dirty, buffer.newFile = true, true
-		return buffer, nil
+		return disk, nil
 	}
 	if err != nil {
-		return nil, err
+		return ideDiskFile{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("open a regular text file")
+		return ideDiskFile{}, fmt.Errorf("open a regular text file")
 	}
 	if info.Size() > int64(limit) {
-		return nil, fmt.Errorf("file exceeds the editor's %d KiB limit", limit/1024)
+		return ideDiskFile{}, fmt.Errorf("file exceeds the editor's %d KiB limit", limit/1024)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return ideDiskFile{}, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
-		return nil, err
+		return ideDiskFile{}, err
 	}
 	if len(data) > limit {
-		return nil, fmt.Errorf("file exceeds the editor's %d KiB limit", limit/1024)
+		return ideDiskFile{}, fmt.Errorf("file exceeds the editor's %d KiB limit", limit/1024)
 	}
-	if !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 {
-		return nil, fmt.Errorf("file is not UTF-8 text")
+	latest, err := os.Stat(path)
+	if err != nil || !os.SameFile(info, latest) || latest.Size() != int64(len(data)) || !latest.ModTime().Equal(info.ModTime()) {
+		return ideDiskFile{}, fmt.Errorf("file changed while it was being read")
 	}
-	buffer.perm = info.Mode().Perm()
-	text := string(data)
-	if strings.Contains(text, "\r\n") && !strings.ContainsRune(strings.ReplaceAll(text, "\r\n", ""), '\n') {
-		buffer.newline = "\r\n"
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return ideDiskFile{}, fmt.Errorf("file is not UTF-8 text")
 	}
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	buffer.byteCount = len(text) + (len(buffer.newline)-1)*strings.Count(text, "\n")
-	for _, line := range strings.Split(text, "\n") {
+	disk.exists, disk.perm, disk.text, disk.mod = true, info.Mode().Perm(), string(data), info.ModTime()
+	return disk, nil
+}
+
+func (disk ideDiskFile) openBuffer(limit int) (*ideBuffer, error) {
+	if iphoneMode.Load() && strings.Count(disk.text, "\n") >= ideIPhoneMaxLines {
+		return nil, fmt.Errorf("file exceeds the iPhone editor's %d-line limit", ideIPhoneMaxLines)
+	}
+	buffer := &ideBuffer{path: disk.path, perm: disk.perm, newline: disk.lineEnding(), limit: limit}
+	buffer.dirty, buffer.newFile = !disk.exists, !disk.exists
+	buffer.byteCount = len(disk.text)
+	for line := range strings.SplitSeq(disk.normalized(), "\n") {
 		buffer.lines = append(buffer.lines, ideLine{text: []rune(line)})
 	}
 	return buffer, nil
 }
 
-func (b *ideBuffer) save() error {
-	if !b.dirty {
-		return nil
+func (disk ideDiskFile) normalized() string {
+	return strings.ReplaceAll(disk.text, "\r\n", "\n")
+}
+
+func (disk ideDiskFile) lineEnding() string {
+	if strings.Contains(disk.text, "\r\n") && !strings.ContainsRune(strings.ReplaceAll(disk.text, "\r\n", ""), '\n') {
+		return "\r\n"
 	}
+	return "\n"
+}
+
+func (b *ideBuffer) fileText() string {
 	var text strings.Builder
 	for i := range b.lines {
 		if i != 0 {
@@ -135,7 +167,7 @@ func (b *ideBuffer) save() error {
 			text.WriteRune(r)
 		}
 	}
-	return config.AtomicWriteFile(b.path, []byte(text.String()), b.perm)
+	return text.String()
 }
 
 func ideRuneWidth(r rune) int {
@@ -324,6 +356,9 @@ func cleanIDEInsert(text string) string {
 }
 
 func (b *ideBuffer) replace(start, end idePoint, text string, after *ideCursor) bool {
+	if iphoneMode.Load() && len(b.lines)-(end.row-start.row)+strings.Count(text, "\n") > ideIPhoneMaxLines {
+		return false
+	}
 	old := b.textRange(start, end)
 	if b.byteCount+b.serializedLen(text)-b.serializedLen(old) > b.limit {
 		return false
@@ -455,6 +490,14 @@ func (b *ideBuffer) applyHistory(redo bool) bool {
 		b.insertAtCursor(inserted)
 	}
 	b.restoreCursor(cursor)
+	newline := edit.oldNewline
+	if redo {
+		newline = edit.newNewline
+	}
+	if newline != "" && newline != b.newline {
+		b.byteCount += (len(newline) - len(b.newline)) * (len(b.lines) - 1)
+		b.newline = newline
+	}
 	b.revision = revision
 	b.dirty = b.newFile || b.revision != b.saved
 	return true

@@ -32,7 +32,7 @@ func (b *ideBuffer) selection() *ideRange {
 
 func (m *Model) handleIDESelection(event tea.MouseEvent) {
 	s := m.ide
-	if s.buffer == nil || s.terminal != nil || s.search != nil || s.jump != nil || s.pending || m.height < 3 {
+	if s.buffer == nil || s.inExecution() || s.search != nil || s.jump != nil || s.pending || m.height < 3 {
 		return
 	}
 	b := s.buffer

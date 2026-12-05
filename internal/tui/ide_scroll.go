@@ -19,6 +19,20 @@ func (m *Model) handleIDEMouse(event tea.MouseEvent) {
 	if s == nil {
 		return
 	}
+	if s.table != nil && !s.inExecution() && !s.showDiff {
+		m.handleIDETableMouse(event)
+		return
+	}
+	if s.showDiff && !s.inExecution() {
+		if event.IsWheel() && event.Action != tea.MouseActionRelease {
+			delta := 3
+			if event.Button == tea.MouseButtonWheelUp {
+				delta = -3
+			}
+			s.diffOffset = max(0, s.diffOffset+delta)
+		}
+		return
+	}
 	if !event.IsWheel() {
 		m.handleIDESelection(event)
 		return
@@ -32,7 +46,7 @@ func (m *Model) handleIDEMouse(event tea.MouseEvent) {
 	}
 	horizontal := event.Ctrl || event.Button == tea.MouseButtonWheelLeft || event.Button == tea.MouseButtonWheelRight
 	switch {
-	case s.terminal != nil:
+	case s.inExecution():
 		if !horizontal {
 			s.outputOffset = max(0, s.outputOffset-delta)
 		}

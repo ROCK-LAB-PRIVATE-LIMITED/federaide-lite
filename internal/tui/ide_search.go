@@ -198,7 +198,7 @@ func foldIDERune(r rune) rune {
 }
 
 func (m *Model) finishIDESearch(msg ideSearchMsg) {
-	screen := m.ide
+	screen := msg.screen
 	screen.pending = false
 	screen.search.match = msg.match
 	if msg.match == nil {

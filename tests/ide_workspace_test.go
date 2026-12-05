@@ -1,0 +1,259 @@
+package tests
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/rock-lab/fedlite/internal/tui"
+)
+
+func startIDEWorkspaceTest(t *testing.T, m *tui.Model, hooks *tui.Hooks) (*tea.Program, *terminalCapture) {
+	t.Helper()
+	capture := &terminalCapture{changed: make(chan struct{}, 1)}
+	p := tea.NewProgram(m, tea.WithInput(nil), tea.WithOutput(capture), tea.WithoutSignalHandler())
+	hooks.SetProgram(p)
+	done := make(chan error, 1)
+	go func() { _, err := p.Run(); done <- err }()
+	t.Cleanup(func() {
+		p.Quit()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	p.Send(tea.WindowSizeMsg{Width: 110, Height: 24})
+	return p, capture
+}
+
+func sendIDEWorkspaceText(p *tea.Program, text string) {
+	p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+}
+
+func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("uses a POSIX clipboard fixture")
+	}
+	m, orch, hooks := newChatTestModel(t)
+	root := orch.Paths.WorkspaceDir()
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("draft note\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const csvText = "name,count,tag\n\"Ada, L\",2,alpha\nBea,3\n"
+	csvPath := filepath.Join(root, "table.csv")
+	if err := os.WriteFile(csvPath, []byte(csvText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	copied := filepath.Join(bin, "clipboard")
+	t.Setenv("FEDLITE_TEST_CLIPBOARD", copied)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "termux-clipboard-set"),
+		[]byte("#!/bin/sh\ncat > \"$FEDLITE_TEST_CLIPBOARD\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, capture := startIDEWorkspaceTest(t, &m, hooks)
+	press := func(key tea.KeyType) { p.Send(tea.KeyMsg{Type: key}) }
+	copyIs := func(want string) {
+		t.Helper()
+		press(tea.KeyCtrlC)
+		if !waitForIDECondition(t.Context(), func() bool {
+			got, err := os.ReadFile(copied)
+			return err == nil && string(got) == want
+		}) {
+			got, _ := os.ReadFile(copied)
+			t.Fatalf("clipboard = %q, want %q", got, want)
+		}
+	}
+	sendIDEWorkspaceText(p, "/ide notes.txt")
+	press(tea.KeyEnter)
+	capture.waitFor(t, "draft note")
+	press(tea.KeyCtrlA)
+	press(tea.KeyEsc) // Clears the selection but keeps the file open.
+	press(tea.KeyCtrlHome)
+	press(tea.KeyEnd)
+	sendIDEWorkspaceText(p, " retained")
+	output := capture.waitFor(t, "draft note retained")
+	p.Send(csiKey("105;5u"))
+	output = capture.waitForAfter(t, "Message, &file", len(output))
+
+	sendIDEWorkspaceText(p, "/ide table.csv")
+	press(tea.KeyEnter)
+	capture.waitForAfter(t, "CSV · table.csv", len(output))
+	press(tea.KeyDown)
+	copyIs("Ada, L")
+	sendIDEWorkspaceText(p, "r")
+	copyIs("\"Ada, L\",2,alpha\n")
+	press(tea.KeyEsc) // Clears the row selection, without leaving the table.
+	press(tea.KeyRight)
+	sendIDEWorkspaceText(p, "c")
+	copyIs("count\n2\n3\n")
+	press(tea.KeyEsc)
+	press(tea.KeyShiftDown)
+	press(tea.KeyShiftRight)
+	copyIs("2,alpha\n3,\n")
+	press(tea.KeyCtrlB)
+	output = capture.waitFor(t, "│")
+	press(tea.KeyTab) // The legacy Ctrl+I byte toggles from the table.
+	output = capture.waitForAfter(t, "Message, &file", len(output))
+	p.Send(csiKey("105;5u"))
+	output = capture.waitForAfter(t, "CSV · table.csv", len(output))
+	p.Send(tea.KeyMsg{Type: tea.KeyLeft, Alt: true})
+	output = capture.waitForAfter(t, "draft note retained", len(output))
+	p.Send(tea.KeyMsg{Type: tea.KeyRight, Alt: true})
+	output = capture.waitForAfter(t, "CSV · table.csv", len(output))
+	agent := orch.ActiveAgent()
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
+	if err := os.WriteFile(csvPath, []byte(strings.Replace(csvText, "alpha", "beta", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
+	output = capture.waitForAfter(t, "Disk changed", len(output))
+	press(tea.KeyCtrlZ)
+	output = capture.waitForAfter(t, "Restored in viewer", len(output))
+	press(tea.KeyCtrlS)
+	capture.waitForAfter(t, "Saved table.csv", len(output))
+	if got, err := os.ReadFile(csvPath); err != nil || string(got) != csvText {
+		t.Fatalf("CSV undo saved %q, %v", got, err)
+	}
+}
+
+func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	path := filepath.Join(orch.Paths.WorkspaceDir(), "external.txt")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	middle := strings.Repeat("same line\n", 500)
+	original := "old text\n" + middle + "second line\n"
+	write(original)
+	p, capture := startIDEWorkspaceTest(t, &m, hooks)
+	press := func(key tea.KeyType) { p.Send(tea.KeyMsg{Type: key}) }
+	sendIDEWorkspaceText(p, "/ide external.txt")
+	press(tea.KeyEnter)
+	output := capture.waitFor(t, "old text")
+	p.Send(csiKey("105;5u"))
+	capture.waitForAfter(t, "Message, &file", len(output))
+	agent := orch.ActiveAgent()
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{"command": "change external.txt"})
+	write("new text\n" + middle + "last edit\n")
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
+	output = capture.waitFor(t, `Modified "external.txt" (+2 / −2)`)
+	p.Send(csiKey("105;5u"))
+	output = capture.waitForAfter(t, "new text", len(output))
+	press(tea.KeyCtrlD)
+	output = capture.waitForAfter(t, "Changes on disk", len(output))
+	if !strings.Contains(output, "- old text") || !strings.Contains(output, "+ new text") || !strings.Contains(output, "+ last edit") {
+		t.Fatalf("actual diff was not rendered: %q", output[len(output)-min(len(output), 1200):])
+	}
+	press(tea.KeyCtrlZ)
+	press(tea.KeyCtrlS)
+	capture.waitForAfter(t, "Saved external.txt", len(output))
+	if got, err := os.ReadFile(path); err != nil || string(got) != original {
+		t.Fatalf("undo saved %q, %v", got, err)
+	}
+
+	press(tea.KeyEnd)
+	sendIDEWorkspaceText(p, " local")
+	output = capture.waitFor(t, "old text local")
+	p.Send(csiKey("105;5u"))
+	output = capture.waitForAfter(t, "Message, &file", len(output))
+	hooks.OnToolCall(agent.Name, agent.Color, "edit_file", map[string]any{"filepath": path, "search": "old text", "replace": "remote text"})
+	external := "remote text\n" + middle + "second line\n"
+	write(external)
+	hooks.OnToolResult(agent.Name, agent.Color, "edit_file", "Successfully edited external.txt")
+	output = capture.waitForAfter(t, "+ remote text", len(output))
+	p.Send(csiKey("105;5u"))
+	output = capture.waitForAfter(t, "Disk changed", len(output))
+	if !strings.Contains(output, "old text local") {
+		t.Fatal("local edits were lost")
+	}
+	press(tea.KeyCtrlS)
+	capture.waitForAfter(t, "Ctrl+S again replaces it", len(output))
+	if got, err := os.ReadFile(path); err != nil || string(got) != external {
+		t.Fatalf("pending local edit clobbered the disk: %q, %v", got, err)
+	}
+}
+
+func TestIDEWorkspaceKeepsSeparateLiveExecutions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell fixtures")
+	}
+	t.Setenv("SHELL", "/bin/sh")
+	m, orch, hooks := newChatTestModel(t)
+	for _, name := range []string{"first", "second"} {
+		script := "printf '%s-ready\\n' " + name + "\nread -r value\nprintf '%s-received-%s\\n' " + name + " \"$value\"\n"
+		if err := os.WriteFile(filepath.Join(orch.Paths.WorkspaceDir(), name+".sh"), []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, capture := startIDEWorkspaceTest(t, &m, hooks)
+	press := func(key tea.KeyType) { p.Send(tea.KeyMsg{Type: key}) }
+	var output string
+	for _, name := range []string{"first", "second"} {
+		sendIDEWorkspaceText(p, "/ide "+name+".sh")
+		press(tea.KeyEnter)
+		output = capture.waitForAfter(t, "IDE · "+name+".sh", len(output))
+		press(tea.KeyCtrlR)
+		output = capture.waitForAfter(t, name+"-ready", len(output))
+		if name == "first" {
+			p.Send(csiKey("105;5u"))
+			output = capture.waitForAfter(t, "Message, &file", len(output))
+		}
+	}
+	p.Send(tea.KeyMsg{Type: tea.KeyLeft, Alt: true})
+	output = capture.waitForAfter(t, "Execution · first.sh", len(output))
+	p.Send(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	output = capture.waitForAfter(t, "IDE · first.sh", len(output))
+	p.Send(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	output = capture.waitForAfter(t, "Execution · first.sh", len(output))
+	sendIDEWorkspaceText(p, "coffee")
+	press(tea.KeyEnter)
+	output = capture.waitForAfter(t, "first-received-coffee", len(output))
+	sendIDEWorkspaceText(p, "exit")
+	press(tea.KeyEnter)
+	output = capture.waitForAfter(t, "Exit 0", len(output))
+	p.Send(tea.KeyMsg{Type: tea.KeyRight, Alt: true})
+	output = capture.waitForAfter(t, "Execution · second.sh", len(output))
+	sendIDEWorkspaceText(p, "tea")
+	press(tea.KeyEnter)
+	output = capture.waitForAfter(t, "second-received-tea", len(output))
+	sendIDEWorkspaceText(p, "exit")
+	press(tea.KeyEnter)
+	capture.waitForAfter(t, "Exit 0", len(output))
+}
+
+func TestIPhoneIDEKeepsOpenFileAndChatSummary(t *testing.T) {
+	_, orch, hooks := newChatTestModel(t)
+	agent := orch.ActiveAgent()
+	if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	tui.SetIPhoneMode(true)
+	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	m := tui.NewModel(orch, hooks)
+	path := filepath.Join(orch.Paths.WorkspaceDir(), "phone.txt")
+	if err := os.WriteFile(path, []byte("old content\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, capture := startIDEWorkspaceTest(t, &m, hooks)
+	press := func(key tea.KeyType) { p.Send(tea.KeyMsg{Type: key}) }
+	sendIDEWorkspaceText(p, "/ide phone.txt")
+	press(tea.KeyEnter)
+	capture.waitFor(t, "old content")
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
+	if err := os.WriteFile(path, []byte("new content\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
+	output := capture.waitFor(t, "Disk changed")
+	press(tea.KeyTab)
+	output = capture.waitForAfter(t, `Modified "phone.txt" (+1 / −1)`, len(output))
+	press(tea.KeyTab)
+	capture.waitForAfter(t, "new content", len(output))
+}

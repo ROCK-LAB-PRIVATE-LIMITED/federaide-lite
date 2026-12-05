@@ -116,12 +116,18 @@ only their headers. **Ctrl+F** forwards text and supported media to the active
 agent. PDFs, images, and GIF frames use the same PNG attachment pipeline as
 `&file`. With no marks, **Ctrl+F** forwards the highlighted item.
 
-The editor shows line numbers and syntax highlighting, with one file open at a time.
+The editor shows line numbers and syntax highlighting. **Ctrl+O** opens a new
+browser tab inside the IDE, and **Alt+Left/Right** switches tabs. You can also
+use `/ide path` from chat to open another file. Each text tab keeps its own
+buffer and interactive shell. **Ctrl+I** switches between the IDE and chat.
+On terminals that send Ctrl+I as Tab, **Alt+I** also works, including in Find
+and in the execution view.
 
 - **Ctrl+S** saves. **Ctrl+R** saves and runs the file in an interactive shell
   in the file's directory. The shell stays open after the program exits.
 - **Shift+Arrow** extends a selection. **Ctrl+A** selects the file.
-  **Tab** indents selected lines, and **Shift+Tab** outdents them.
+  **Esc** clears a selection first. **Tab** or **Ctrl+]** indents selected lines,
+  and **Shift+Tab** outdents them.
   Click to place the caret, drag to select, or **Shift+click** to extend the
   selection. Typing or pasting replaces the selection.
 - **Ctrl+Z** undoes an edit. **Ctrl+Y** redoes it.
@@ -138,7 +144,21 @@ The editor shows line numbers and syntax highlighting, with one file open at a t
   view. **Ctrl+wheel** pans the editor horizontally in hard wrap mode.
 - In the execution view, **Ctrl+A** interrupts the foreground program.
   Type `exit` to close the shell normally, or press **Ctrl+E** to stop the
-  session. Once the shell closes, **Esc** returns to the editor.
+  session. **Alt+Enter** switches between the editor and a live shell.
+  Once the shell closes, **Esc** returns to the editor.
+
+CSV files open in a read-only table. Use the arrow keys or mouse to move between
+cells. **Shift+Arrows** or **Space** followed by arrows extends a rectangle.
+**R** selects a row, **C** selects a column, **Ctrl+A** selects the table, and
+**Ctrl+C** copies the current cell or selection. **Ctrl+B** toggles persistent
+borders. **Esc** clears the selection before it closes the file.
+
+When an agent shell command or file tool changes an open file, chat shows a
+summary and **Ctrl+D** opens the file's diff. Clean tabs load the change as an
+undoable edit. **Ctrl+Z** restores the previous version in the viewer or editor,
+and **Ctrl+S** saves it. If a text tab has unsaved changes, the editor keeps
+them and asks before replacing the changed version on disk. The iPhone/iSH IDE
+keeps up to three tabs open and bounds file sizes, row counts, and PTY scrollback.
 
 Run `/runsettings [language]` in chat to edit an executable and its flags
 inline. The current values are prefilled. Flags can use `{file}` for the

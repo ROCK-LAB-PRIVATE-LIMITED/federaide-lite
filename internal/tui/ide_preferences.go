@@ -11,8 +11,9 @@ import (
 )
 
 type idePreferences struct {
-	HardWrap  bool `json:"hard_wrap"`
-	MatchCase bool `json:"match_case"`
+	HardWrap   bool `json:"hard_wrap"`
+	MatchCase  bool `json:"match_case"`
+	CSVBorders bool `json:"csv_borders"`
 }
 
 type idePreferencesWriter struct {

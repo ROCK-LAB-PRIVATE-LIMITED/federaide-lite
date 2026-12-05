@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,7 +234,7 @@ type initialPromptMsg struct {
 }
 
 type altScreenEnteredMsg struct{}
-type altScreenExitedMsg struct{}
+type altScreenExitedMsg struct{ preserveChat bool }
 type clearScrollbackMsg struct{}
 
 // Hooks implements react.Hooks by forwarding events to Bubble Tea via a non-blocking FIFO queue.
@@ -492,6 +493,7 @@ type Model struct {
 	inAltScreen             bool
 	altScreenPending        bool
 	altScreenExiting        bool
+	ideAltScreen            bool
 	pendingClearBeforeFlush bool
 	mouseOn                 bool
 	ideMouseCapture         bool
@@ -534,6 +536,7 @@ type Model struct {
 	idePreferencesWriter   *idePreferencesWriter
 	idePreferencesRevision uint64
 	ide                    *ideScreen
+	ideScreens             []*ideScreen
 	ideStartup             tea.Cmd
 
 	compOpen      bool
@@ -804,6 +807,7 @@ func (m *Model) Init() tea.Cmd {
 	if m.chatViewport == nil && m.overlay != overlayNone && !m.inAltScreen {
 		m.inAltScreen = true
 		m.altScreenPending = true
+		m.ideAltScreen = m.overlay == overlayIDE
 		cmds = append(cmds, tea.Sequence(tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} }))
 	}
 	if m.overlay == overlayAgentForm && m.agentForm != nil && m.agentForm.form != nil {
@@ -988,7 +992,7 @@ func isChatItemFinalized(it ChatItem) bool {
 	case *AIMsgItem:
 		return !x.Streaming
 	case *ToolCallItem:
-		return x.Status == ToolStatusSuccess || x.Status == ToolStatusError || x.Status == ToolStatusCanceled
+		return !x.checkingIDE && (x.Status == ToolStatusSuccess || x.Status == ToolStatusError || x.Status == ToolStatusCanceled)
 	default:
 		return true
 	}
@@ -1002,6 +1006,10 @@ func (m *Model) syncAltScreenCmd() tea.Cmd {
 		m.inAltScreen = true
 		m.altScreenPending = true
 		m.altScreenExiting = false
+		m.ideAltScreen = m.overlay == overlayIDE
+		if m.ideAltScreen {
+			return tea.Sequence(tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
+		}
 		if iphoneMode.Load() {
 			return tea.Sequence(func() tea.Msg { _, _ = os.Stdout.WriteString("\x1b[3J"); return clearScrollbackMsg{} }, tea.ClearScreen, tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
 		}
@@ -1011,6 +1019,10 @@ func (m *Model) syncAltScreenCmd() tea.Cmd {
 		m.inAltScreen = false
 		m.altScreenPending = false
 		m.altScreenExiting = true
+		if m.ideAltScreen {
+			m.ideAltScreen = false
+			return tea.Sequence(tea.ExitAltScreen, func() tea.Msg { return altScreenExitedMsg{preserveChat: true} })
+		}
 		return tea.Sequence(tea.ExitAltScreen, tea.ClearScreen, func() tea.Msg { return altScreenExitedMsg{} })
 	}
 	return nil
@@ -1056,11 +1068,16 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	colorPicker := m.mode == modeOnboarding && m.onb != nil && m.onb.step == onbStepColor
+	inIDE := m.overlay == overlayIDE && m.ide != nil
 	canOpenIDE := m.mode == modeChat && m.overlay == overlayNone && m.ideRunSetup == nil
-	if key, ok := msg.(tea.KeyMsg); ok && canOpenIDE && key.Type == tea.KeyTab &&
-		!key.Alt && !key.Paste && !m.compOpen {
-		// Android and iSH terminals can encode Ctrl+I as a literal Tab.
-		msg = openIDEShortcutMsg{}
+	if key, ok := msg.(tea.KeyMsg); ok && !key.Paste {
+		legacyToggle := inIDE && !m.ide.inExecution() && m.ide.search == nil && m.ide.jump == nil &&
+			(m.ide.buffer == nil || !m.ide.buffer.marked)
+		// Legacy terminals send the same byte for Ctrl+I and Tab.
+		if key.String() == "alt+i" && (inIDE || canOpenIDE) ||
+			key.Type == tea.KeyTab && !key.Alt && (legacyToggle || canOpenIDE && !m.compOpen) {
+			msg = openIDEShortcutMsg{}
+		}
 	}
 	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE || colorPicker)
 	if msg == nil {
@@ -1076,7 +1093,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	}
-	if _, ok := msg.(openIDEShortcutMsg); ok && !canOpenIDE {
+	if _, ok := msg.(openIDEShortcutMsg); ok && !canOpenIDE && !inIDE {
 		msg = tea.KeyMsg{Type: tea.KeyTab}
 	}
 	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
@@ -1133,90 +1150,141 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ideOpenedMsg:
-		if m.ide == msg.screen {
-			m.ide.pending = false
-			m.ide.message = ""
-			if msg.err != nil {
-				m.ide.message = msg.err.Error()
-			} else if msg.dir != nil {
-				if m.ide.browser == nil {
-					m.ide.browser = &ideBrowser{marks: make(map[string]bool)}
-				}
-				m.ide.browser.setDirectory(msg.dir)
-			} else {
-				if m.idePreferences == nil {
-					m.idePreferences = msg.prefs
-					m.idePreferencesWriter = &idePreferencesWriter{}
-				}
-				m.ide.buffer = msg.buffer
-				m.ide.buffer.hardWrap = m.idePreferences.HardWrap
-				m.ide.returnBrowser, m.ide.browser = m.ide.browser, nil
+		s := msg.screen
+		if !slices.Contains(m.ideScreens, s) {
+			return m, nil
+		}
+		s.pending, s.message = false, ""
+		switch {
+		case msg.err != nil:
+			s.message = msg.err.Error()
+		case msg.dir != nil:
+			if s.browser == nil {
+				s.browser = &ideBrowser{marks: make(map[string]bool)}
 			}
+			s.browser.setDirectory(msg.dir)
+		default:
+			if existing := m.ideFileScreen(msg.disk.path); existing != nil && existing != s {
+				current := m.ide == s
+				if s.browser == nil && s.disk.path == "" {
+					m.removeIDEScreen(s)
+					if current {
+						m.ide = existing
+					}
+				}
+				if current && m.overlay == overlayIDE {
+					return m, m.activateIDE(existing)
+				}
+				return m, nil
+			}
+			if m.idePreferences == nil {
+				m.idePreferences = msg.prefs
+				m.idePreferencesWriter = &idePreferencesWriter{}
+			}
+			s.disk, s.buffer, s.table = msg.disk, msg.buffer, msg.table
+			if s.buffer != nil {
+				s.buffer.hardWrap = m.idePreferences.HardWrap
+			}
+			s.returnBrowser, s.browser = s.browser, nil
 		}
 		return m, nil
 
 	case ideClipboardMsg:
-		if m.ide == msg.screen {
+		if slices.Contains(m.ideScreens, msg.screen) {
 			m.finishIDEClipboard(msg)
 		}
 		return m, nil
 
 	case ideSearchMsg:
-		if m.ide == msg.screen && m.ide.search != nil {
+		if slices.Contains(m.ideScreens, msg.screen) && msg.screen.search != nil {
 			m.finishIDESearch(msg)
 		}
 		return m, nil
 
 	case ideBrowserExpandMsg:
-		if m.ide == msg.screen {
+		if slices.Contains(m.ideScreens, msg.screen) {
 			m.finishIDEFolderExpansion(msg)
 		}
 		return m, nil
 
 	case ideBrowserActionMsg:
-		if m.ide != msg.screen {
+		s := msg.screen
+		if !slices.Contains(m.ideScreens, s) {
 			return m, nil
 		}
-		m.ide.pending = false
+		s.pending = false
 		if msg.err != nil {
-			m.ide.message = msg.err.Error()
+			s.message = msg.err.Error()
 		} else if msg.forward {
-			m.closeIDE()
+			if m.ide == s && m.overlay == overlayIDE {
+				m.closeIDE()
+			}
 			m.appendUserPrompt(msg.message)
 			m.wasBusy = true
 			m.idleTicks = 0
 		} else {
-			m.ide.message = msg.message
+			s.message = msg.message
 		}
 		return m, nil
 
 	case ideSavedMsg:
-		if m.ide != msg.screen {
+		s := msg.screen
+		if !slices.Contains(m.ideScreens, s) {
 			return m, nil
 		}
-		m.ide.pending = false
+		s.pending = false
+		var refresh tea.Cmd
 		if msg.saved {
-			m.ide.buffer.dirty, m.ide.buffer.newFile = false, false
-			m.ide.buffer.saved = m.ide.buffer.revision
+			s.disk = msg.disk
+			if s.buffer != nil {
+				s.buffer.dirty, s.buffer.newFile = false, false
+				s.buffer.saved = s.buffer.revision
+			}
+			s.tableDraft = nil
+			s.diskConflict = false
+		}
+		if s.refreshAfterSave {
+			s.refreshAfterSave = false
+			refresh = m.checkIDEChanges(nil)
 		}
 		if msg.err != nil {
-			m.ide.message = msg.err.Error()
+			s.message = msg.err.Error()
 		} else if msg.terminal != nil {
-			m.ide.terminal = msg.terminal
-			m.ide.outputOffset = 0
-			m.ide.message = ""
-			return m, tea.Batch(ideTerminalTick(msg.terminal), resizeIDETerminal(msg.terminal, m.width, m.height))
+			s.terminal, s.outputOffset, s.message, s.editorVisible = msg.terminal, 0, "", false
+			if m.overlay == overlayIDE && m.ide == s {
+				return m, tea.Batch(refresh, m.watchIDETerminal(msg.terminal), resizeIDETerminal(msg.terminal, m.width, m.height))
+			}
 		} else {
-			m.ide.message = "Saved " + filepath.Base(m.ide.buffer.path)
+			s.message = "Saved " + filepath.Base(s.disk.path)
+		}
+		return m, refresh
+
+	case ideExternalMsg:
+		return m, m.finishIDEChanges(msg)
+
+	case ideTableRestoreMsg:
+		s := msg.screen
+		if slices.Contains(m.ideScreens, s) {
+			s.pending = false
+			if msg.err != nil {
+				s.message = msg.err.Error()
+			} else {
+				s.table, s.tableDraft = msg.table, msg.draft
+				if msg.draft != nil {
+					s.message = "Restored in viewer · Ctrl+S Save"
+				}
+			}
 		}
 		return m, nil
 
 	case ideTickMsg:
-		if m.ide != nil && m.ide.terminal == msg.terminal {
+		msg.terminal.tickScheduled = false
+		if m.overlay == overlayIDE && m.ide != nil && m.ide.inExecution() && m.ide.terminal == msg.terminal {
 			if finished, _ := msg.terminal.status(); !finished {
-				return m, ideTerminalTick(msg.terminal)
+				return m, m.watchIDETerminal(msg.terminal)
 			}
 			m.ide.message = ""
+			return m, m.checkIDEChanges(nil)
 		}
 		return m, nil
 
@@ -1230,7 +1298,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case openIDEShortcutMsg:
-		return m, m.openIDE("")
+		return m, m.toggleIDE()
 
 	case altScreenEnteredMsg:
 		m.altScreenPending = false
@@ -1243,6 +1311,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case altScreenExitedMsg:
 		m.altScreenExiting = false
+		if msg.preserveChat {
+			m.syncLayout()
+			return m, nil
+		}
 		for _, it := range m.items {
 			it.Restyle(m.sty)
 		}
@@ -1570,7 +1642,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case toolResultMsg:
-		if tc := m.popTool(msg.agent, msg.toolName); tc != nil {
+		tc := m.popTool(msg.agent, msg.toolName)
+		if tc != nil {
 			tc.Summary = msg.summary
 			tc.WaitUntil = time.Time{}
 			tc.WaitLabel = ""
@@ -1587,7 +1660,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		} else {
-			tc := NewToolCallItem(m.sty, msg.agent, msg.color, msg.toolName, nil, false)
+			tc = NewToolCallItem(m.sty, msg.agent, msg.color, msg.toolName, nil, false)
 			tc.Summary = msg.summary
 			tc.Status = ToolStatusSuccess
 			tc.FinishedAt = time.Now()
@@ -1595,6 +1668,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.promoteNextQueuedTool(msg.agent)
 		m.syncLayout()
+		switch msg.toolName {
+		case "run_terminal_command", "resume_terminal_command":
+			return m, m.checkIDEChanges(tc)
+		case "edit_file", "save_file":
+			return m, m.checkIDEChanges(nil)
+		}
 		return m, nil
 
 	case toolErrorMsg:

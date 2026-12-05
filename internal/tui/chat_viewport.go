@@ -39,7 +39,7 @@ func (m *Model) updateChatViewport(msg tea.Msg, previousCount int, previousExpan
 	}
 	switch msg.(type) {
 	case aiStartMsg, aiDeltaMsg, thoughtMsg, aiEndMsg, turnEndMsg,
-		toolCallMsg, terminalFileChangesMsg, toolResultMsg, toolErrorMsg, logMsg, reindexProgressMsg, reindexDoneMsg,
+		toolCallMsg, terminalFileChangesMsg, ideExternalMsg, toolResultMsg, toolErrorMsg, logMsg, reindexProgressMsg, reindexDoneMsg,
 		confirmReqMsg, termInputReqMsg:
 		vp.dirty = true
 	case tea.KeyMsg:
