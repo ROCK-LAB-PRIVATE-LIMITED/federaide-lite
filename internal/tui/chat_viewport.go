@@ -153,7 +153,7 @@ func (m *Model) renderChatViewport() string {
 	vp.visible = fitLines(vp.model.View(), w)
 	for i := range vp.visible {
 		if row, ok := vp.overflow[vp.model.YOffset+i]; ok {
-			vp.visible[i] = m.rollChatRow(row)
+			vp.visible[i] = m.rollChatRow(row, false)
 		}
 	}
 	lines := append(top, vp.visible...)

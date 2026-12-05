@@ -953,7 +953,11 @@ func appendToolOutput(out []chatLine, sty Styles, content string, width int, exp
 	style := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
 	for _, line := range lines[:limit] {
 		raw := strings.ReplaceAll(line, "\t", "    ")
-		if expanded {
+		if expanded && iphoneMode.Load() {
+			for seg := range strings.SplitSeq(ansi.Wrap(raw, lineWidth, ""), "\n") {
+				out = append(out, chatLine{text: style.Render(seg)})
+			}
+		} else if expanded {
 			for _, seg := range wrapPlainLine(raw, lineWidth) {
 				out = append(out, chatLine{text: style.Render(seg)})
 			}

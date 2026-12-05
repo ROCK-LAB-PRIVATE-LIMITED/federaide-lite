@@ -455,6 +455,7 @@ func (a *AIMsgItem) renderFooter(sty Styles, rendered, bar string, onRight bool,
 		footer.WriteString(alignDivision(line.preview(), bar, onRight, cw, width))
 		if ansi.StringWidth(label) > labelWidth {
 			row := line.overflowAt(offset+i, a.GenAnim.settings.ID+"-footer-"+strconv.Itoa(i))
+			row.wrapInScrollback = true
 			if onRight {
 				row.prefix = strings.Repeat(" ", max(0, width-cw)) + row.prefix
 				row.rightBorder = bar
@@ -652,9 +653,15 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 			width: max(1, cw-ansi.StringWidth(lead+duration)),
 		}
 	}
+	expandedPhone := iphoneMode.Load() && expanded
 	if t.params != "" {
 		available := cw - ansi.StringWidth(heading+duration) - 1
-		if available >= min(8, ansi.StringWidth(t.params)) {
+		paramWidth := ansi.StringWidth(t.params)
+		if expandedPhone && paramWidth > available {
+			for text := range strings.SplitSeq(ansi.Wrap(t.params, max(1, cw-4), ""), "\n") {
+				header = append(header, chatLine{prefix: "    ", text: sty.ToolParam.Render(text)})
+			}
+		} else if available >= min(8, paramWidth) {
 			header[0] = chatLine{prefix: heading + " ", text: t.params, suffix: duration, style: sty.ToolParam, width: available}
 		} else {
 			header = append(header, chatLine{prefix: "    ", text: t.params, style: sty.ToolParam, width: max(1, cw-4)})
@@ -750,10 +757,18 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 			lines = append(lines, chatLine{text: padding + label})
 			prefix = padding
 		}
-		lines = append(lines, chatLine{
-			prefix: prefix, text: exitError, style: sty.ToolParam,
-			width: max(1, cw-ansi.StringWidth(prefix)),
-		})
+		available := max(1, cw-ansi.StringWidth(prefix))
+		if expandedPhone && ansi.StringWidth(exitError) > available && prefix != padding {
+			lines = append(lines, chatLine{text: padding + label})
+			prefix, available = padding, max(1, cw-4)
+		}
+		if expandedPhone {
+			for text := range strings.SplitSeq(ansi.Wrap(exitError, available, ""), "\n") {
+				lines = append(lines, chatLine{prefix: prefix, text: sty.ToolParam.Render(text)})
+			}
+		} else {
+			lines = append(lines, chatLine{prefix: prefix, text: exitError, style: sty.ToolParam, width: available})
+		}
 	}
 	indent := ""
 	if isAgentRightAligned() {
@@ -768,13 +783,8 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 		if line.width > 0 {
 			line.width = max(1, min(line.width, width-ansi.StringWidth(line.prefix+line.suffix)))
 			scroll := line.scroll || i < len(header) || i >= footerStart
-			if (scroll || iphoneMode.Load() && finalized) && ansi.StringWidth(line.text) > line.width {
-				if scroll {
-					t.overflow = append(t.overflow, line.overflowAt(i, t.Anim.settings.ID+"-"+strconv.Itoa(i)))
-				} else {
-					// iPhone scrollback can wrap the body once it is printed.
-					t.overflow = append(t.overflow, chatOverflowRow{chatLine: line, offset: i})
-				}
+			if scroll && ansi.StringWidth(line.text) > line.width {
+				t.overflow = append(t.overflow, line.overflowAt(i, t.Anim.settings.ID+"-"+strconv.Itoa(i)))
 			}
 		}
 		rendered[i] = line.preview()

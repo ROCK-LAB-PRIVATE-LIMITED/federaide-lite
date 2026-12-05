@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/session"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
 
@@ -321,18 +322,78 @@ func TestToolArgumentsExitErrorAndExpandHintScroll(t *testing.T) {
 	t.Fatal("exit error suffix did not scroll outside the output bracket")
 }
 
-func TestIPhoneScrollbackWrapsToolArgumentsAndExitError(t *testing.T) {
+func TestIPhoneToolScrollbackStaysCompactUntilExpanded(t *testing.T) {
 	tui.SetIPhoneMode(true)
 	t.Cleanup(func() { tui.SetIPhoneMode(false) })
 	m, orch, hooks := newChatTestModel(t)
-	_, capture := startChatRenderer(t, &m, hooks, true, 44)
+	agent := orch.ActiveAgent()
+	orch.Sessions.SetHistory(agent.Name, []session.HistoryMessage{
+		{Role: "human", Content: "Show command output"},
+	})
+	p, capture := startChatRenderer(t, &m, hooks, true, 44)
+	p.Send(tea.KeyMsg{Type: tea.KeyEsc})
+
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{
+		"options": []string{"Long parameter text with readable words and a final ARG_TAIL"},
+	})
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command",
+		"OUTPUT:\nFirst result contains ordinary words that should wrap cleanly before BODY_TAIL.\n"+
+			strings.Repeat("another output line\n", 14)+"EXIT_ERROR: exit status 128")
+
+	collapsed := capture.waitFor(t, "exit status 128")
+	plain := ansi.Strip(collapsed)
+	if strings.Contains(plain, "BODY_TAIL") || strings.Contains(plain, "ARG_TAIL") {
+		t.Fatalf("collapsed result wrapped into extra rows:\n%s", plain)
+	}
+	capture.waitFor(t, "more lines")
+
+	p.Send(tea.KeyMsg{Type: tea.KeyCtrlE})
+	expanded := capture.waitForAfter(t, "BODY_TAIL", len(collapsed))
+	plain = ansi.Strip(expanded[len(collapsed):])
+	if !strings.Contains(plain, "ARG_TAIL") || !strings.Contains(expanded[len(collapsed):], ansi.EraseEntireScreen) {
+		t.Fatalf("expanded scrollback lost the original tool or its arguments:\n%s", plain)
+	}
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, "BODY_TAIL") && strings.Contains(line, "│") {
+			return
+		}
+	}
+	t.Fatal("expanded output continuation lost the tool bracket")
+}
+
+func TestIPhoneToolRowsScrollBeforeEnteringScrollback(t *testing.T) {
+	tui.SetIPhoneMode(true)
+	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	_, orch, hooks := newChatTestModel(t)
+	gs := config.LoadGlobalSettings()
+	gs.Animation.StartDelayMS = 0
+	gs.Animation.IPhoneStepMS = 10
+	if err := config.SaveGlobalSettings(gs); err != nil {
+		t.Fatal(err)
+	}
+	m := tui.NewModel(orch, hooks)
+	p, capture := startChatRenderer(t, &m, hooks, true, 44)
+	p.Send(tea.KeyMsg{Type: tea.KeyEsc})
 	agent := orch.ActiveAgent()
 
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{
-		"options": []string{strings.Repeat("long parameter text ", 4), strings.Repeat("ARG_TAIL ", 4)},
+		"options": []string{"Long initial tool parameter text before OPTION_TAIL"},
 	})
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command",
-		"OUTPUT:\n"+strings.Repeat("another output line\n", 14)+"EXIT_ERROR: "+strings.Repeat("EXIT_TAIL ", 5))
-	capture.waitFor(t, "ARG_TAIL")
-	capture.waitFor(t, "EXIT_TAIL")
+		"OUTPUT:\nBODY_START should remain still with clipped text hiding BODY_TAIL\n"+
+			strings.Repeat("another output line\n", 14)+"EXIT_ERROR: terminal details ending with ERROR_TAIL")
+
+	capture.waitFor(t, "OPTION_TAIL")
+	capture.waitFor(t, "ctrl+e to expand)")
+	output := capture.waitForOutput(t, func(output string) bool {
+		_, after, ok := strings.Cut(output, "ERROR_TAIL")
+		return ok && strings.Contains(after, "BODY_START")
+	}, 0)
+	plain := ansi.Strip(output)
+	if strings.Contains(plain, "BODY_TAIL") {
+		t.Fatal("iPhone animated the clipped tool body")
+	}
+	if strings.Contains(output, ansi.EraseEntireScreen) {
+		t.Fatal("archiving a tool result cleared the terminal")
+	}
 }

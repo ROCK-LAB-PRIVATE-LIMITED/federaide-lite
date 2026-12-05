@@ -23,10 +23,11 @@ func (line chatLine) preview() string {
 
 type chatOverflowRow struct {
 	chatLine
-	offset      int
-	id          string // Empty when the line only wraps in static scrollback.
-	styled      string
-	rightBorder string
+	offset           int
+	id               string
+	styled           string
+	rightBorder      string
+	wrapInScrollback bool
 }
 
 type chatOverflowItem interface {
@@ -35,24 +36,28 @@ type chatOverflowItem interface {
 
 func (line chatLine) overflowAt(offset int, id string) chatOverflowRow {
 	return chatOverflowRow{
-		chatLine: line,
-		offset:   offset,
-		id:       "chat-row-" + id,
-		styled:   line.style.Render(line.text),
+		chatLine:         line,
+		offset:           offset,
+		id:               "chat-row-" + id,
+		styled:           line.style.Render(line.text),
+		wrapInScrollback: line.scroll,
 	}
 }
 
-func (m *Model) rollChatRow(row chatOverflowRow) string {
-	return row.prefix + m.rollLine(row.id, row.styled, row.width, false) + row.suffix + row.rightBorder
+func (m *Model) rollChatRow(row chatOverflowRow, once bool) string {
+	return row.prefix + m.rollLine(row.id, row.styled, row.width, once) + row.suffix + row.rightBorder
 }
 
 func wrapChatRows(rendered string, rows []chatOverflowRow) string {
-	if len(rows) == 0 {
-		return rendered
-	}
-	lines := strings.Split(rendered, "\n")
+	var lines []string
 	for _, row := range rows {
-		segments := strings.Split(ansi.Hardwrap(row.text, row.width, true), "\n")
+		if !row.wrapInScrollback {
+			continue
+		}
+		if lines == nil {
+			lines = strings.Split(rendered, "\n")
+		}
+		segments := strings.Split(ansi.Wrap(row.text, row.width, ""), "\n")
 		for i, segment := range segments {
 			prefix := row.prefix
 			if i > 0 {
@@ -64,6 +69,9 @@ func wrapChatRows(rendered string, rows []chatOverflowRow) string {
 			}
 		}
 		lines[row.offset] = strings.Join(segments, "\n") + row.suffix
+	}
+	if lines == nil {
+		return rendered
 	}
 	return strings.Join(lines, "\n")
 }

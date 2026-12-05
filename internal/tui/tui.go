@@ -481,6 +481,8 @@ type Model struct {
 
 	sizeReady               bool
 	flushedCount            int
+	scrollbackHold          ChatItem
+	scrollbackReady         bool
 	inAltScreen             bool
 	altScreenPending        bool
 	altScreenExiting        bool
@@ -1031,10 +1033,13 @@ func (m *Model) syncAltScreenCmd() tea.Cmd {
 
 func (m *Model) flushFinalizedCmd() tea.Cmd {
 	if m.chatViewport != nil || !m.sizeReady || m.overlay != overlayNone || m.inAltScreen || m.altScreenPending || m.altScreenExiting {
+		m.scrollbackHold = nil
 		return nil
 	}
 	var cmds []tea.Cmd
-	if m.pendingClearBeforeFlush {
+	replaying := m.pendingClearBeforeFlush
+	if replaying {
+		m.scrollbackHold = nil
 		m.pendingClearBeforeFlush = false
 		cmds = append(cmds, func() tea.Msg {
 			_, _ = os.Stdout.WriteString("\x1b[3J")
@@ -1051,9 +1056,24 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 			rendered := it.Render(m.sty, m.width, m.expanded)
 			if strings.TrimSpace(rendered) != "" {
 				if item, ok := it.(chatOverflowItem); ok {
-					rendered = wrapChatRows(rendered, item.overflowRows())
+					rows := item.overflowRows()
+					if !replaying && len(rows) > 0 {
+						// Once printed, native scrollback is static. Give visible
+						// clipped rows a pass in the live view before archiving.
+						if m.scrollbackHold != it {
+							m.scrollbackHold = it
+							m.scrollbackReady = false
+						}
+						if !m.scrollbackReady {
+							break
+						}
+					}
+					rendered = wrapChatRows(rendered, rows)
 				}
 				chunks = append(chunks, strings.Join(fitLines(rendered, max(1, m.width)), "\n"))
+			}
+			if m.scrollbackHold == it {
+				m.scrollbackHold = nil
 			}
 			m.flushedCount++
 		}
@@ -1077,7 +1097,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
-		return m, m.ensureRollTick(false)
+		var flushCmd tea.Cmd
+		if m.scrollbackHold != nil {
+			flushCmd = m.flushFinalizedCmd()
+		}
+		return m, tea.Batch(flushCmd, m.ensureRollTick(m.scrollbackHold != nil))
 	}
 	colorPicker := m.mode == modeOnboarding && m.onb != nil && m.onb.step == onbStepColor
 	inIDE := m.overlay == overlayIDE && m.ide != nil
@@ -1131,7 +1155,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		confirmReqMsg, clarifyReqMsg, toolResultMsg, toolErrorMsg, reindexDoneMsg, aiEndMsg, turnEndMsg:
 		probe = true
 	}
-	rollCmd := m.ensureRollTick(probe)
+	rollCmd := m.ensureRollTick(probe || m.scrollbackHold != nil)
 
 	var seq []tea.Cmd
 	if altCmd != nil {
@@ -2040,25 +2064,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "ctrl+e":
-			m.expanded = !m.expanded
-			label := "Collapsed tool outputs"
-			if m.expanded {
-				label = "Expanded tool outputs"
-			}
-			for _, it := range m.items {
-				it.Restyle(m.sty)
-			}
-			if m.chatViewport == nil && !m.orch.IsBusy() && len(m.items) > 0 {
-				if m.hasChatHistory() {
-					m.replayChat(true)
-				} else {
-					m.flushedCount = 0
-					m.pendingClearBeforeFlush = true
-				}
-			} else {
-				m.syncLayout()
-			}
-			return m, m.showToast(toastInfo, label)
+			return m, m.toggleExpanded()
 
 		case "ctrl+c", "ctrl+y":
 			if msg.Type == tea.KeyCtrlC && m.mode != modeChat {
@@ -3171,6 +3177,22 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 	return fmt.Sprintf("Updated %s = %s", k, v), true
 }
 
+func (m *Model) toggleExpanded() tea.Cmd {
+	m.expanded = !m.expanded
+	for _, it := range m.items {
+		it.Restyle(m.sty)
+	}
+	if m.chatViewport == nil && !m.orch.IsBusy() && len(m.items) > 0 {
+		m.flushedCount = 0
+		m.pendingClearBeforeFlush = true
+	}
+	m.syncLayout()
+	if m.expanded {
+		return m.showToast(toastInfo, "Expanded tool outputs")
+	}
+	return m.showToast(toastInfo, "Collapsed tool outputs")
+}
+
 func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	parts := strings.Fields(cmdLine)
 	cmd := strings.ToLower(parts[0])
@@ -3214,24 +3236,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return nil, false
 
 	case "/expand":
-		m.expanded = !m.expanded
-		for _, it := range m.items {
-			it.Restyle(m.sty)
-		}
-		if m.chatViewport == nil && !m.orch.IsBusy() && len(m.items) > 0 {
-			if m.hasChatHistory() {
-				m.replayChat(true)
-			} else {
-				m.flushedCount = 0
-				m.pendingClearBeforeFlush = true
-			}
-		} else {
-			m.syncLayout()
-		}
-		if m.expanded {
-			return m.showToast(toastInfo, "Expanded tool outputs"), false
-		}
-		return m.showToast(toastInfo, "Collapsed tool outputs"), false
+		return m.toggleExpanded(), false
 
 	case "/copy":
 		return m.copyLastAIResponse(), false
@@ -4445,6 +4450,11 @@ func (m *Model) View() string {
 		return m.renderOverlayWithActivity(w, h)
 	}
 
+	if m.scrollbackHold != nil {
+		// A card outside the visible rows can be printed on the next tick.
+		m.scrollbackReady = true
+		m.rollVisible = true
+	}
 	bot := m.renderBottomArea()
 	w := m.width
 	if w < 16 {
@@ -4465,6 +4475,7 @@ func (m *Model) View() string {
 	}
 
 	var liveLines []string
+	holdFirst, holdEnd := -1, -1
 	overflow := make(map[int]chatOverflowRow)
 	for i := m.flushedCount; i < len(m.items); i++ {
 		it := m.items[i]
@@ -4477,12 +4488,14 @@ func (m *Model) View() string {
 		}
 		if item, ok := it.(chatOverflowItem); ok {
 			for _, row := range item.overflowRows() {
-				if row.id != "" {
-					overflow[len(liveLines)+row.offset] = row
-				}
+				overflow[len(liveLines)+row.offset] = row
 			}
 		}
-		liveLines = append(liveLines, fitLines(rendered, w)...)
+		itemLines := fitLines(rendered, w)
+		if it == m.scrollbackHold {
+			holdFirst, holdEnd = len(liveLines), len(liveLines)+len(itemLines)
+		}
+		liveLines = append(liveLines, itemLines...)
 	}
 	if len(liveLines) == 0 {
 		return strings.Join(botLines, "\n")
@@ -4499,7 +4512,14 @@ func (m *Model) View() string {
 	for i := first; i < len(liveLines); i++ {
 		line := liveLines[i]
 		if row, ok := overflow[i]; ok {
-			line = m.rollChatRow(row)
+			hold := i >= holdFirst && i < holdEnd
+			line = m.rollChatRow(row, hold)
+			if hold {
+				tail := m.rollingLines[row.id].tailShown
+				if tail.IsZero() || m.rollNow.Sub(tail) < m.rollRedrawInterval() {
+					m.scrollbackReady = false
+				}
+			}
 		}
 		visible = append(visible, line)
 	}
