@@ -95,13 +95,6 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 	sessMgr := session.NewSessionManager(paths, db, ks, agentMgr, memEngine)
 	runner := react.NewRunner(paths, db, ks, client, pacer, mcpMgr, memEngine, sessMgr, agentMgr, hooks)
 
-	defName := agentMgr.GetDefaultAgentName()
-	initial, ok := agentMgr.GetAgent(defName)
-	if !ok {
-		all := agentMgr.AllAgents()
-		initial = all[0]
-	}
-
 	o := &Orchestrator{
 		Paths:         paths,
 		Keystore:      ks,
@@ -115,7 +108,7 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 		Sessions:      sessMgr,
 		Runner:        runner,
 		Hooks:         hooks,
-		activeAgent:   initial,
+		activeAgent:   defaultAgent(agentMgr),
 		mode:          react.ModeSafe,
 		runningAgents: map[string]bool{},
 		stopPollerCh:  make(chan struct{}),
@@ -178,6 +171,23 @@ func (o *Orchestrator) SelectAgent(name string) bool {
 	o.activeAgent = a
 	o.turnLock.Unlock()
 	return true
+}
+
+func defaultAgent(agents *session.AgentManager) config.AgentConfig {
+	if agent, ok := agents.GetAgent(agents.GetDefaultAgentName()); ok {
+		return agent
+	}
+	if all := agents.AllAgents(); len(all) > 0 {
+		return all[0]
+	}
+	return config.AgentConfig{}
+}
+
+func (o *Orchestrator) selectDefaultAgent() {
+	agent := defaultAgent(o.Agents)
+	o.turnLock.Lock()
+	o.activeAgent = agent
+	o.turnLock.Unlock()
 }
 
 func (o *Orchestrator) Mode() react.OperatingMode {
@@ -264,6 +274,9 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
 		return nil
+	}
+	if o.ActiveAgent().Name == "" {
+		return errors.New("no agent configured; run /onboarding to add one")
 	}
 
 	o.turnLock.Lock()
@@ -1202,13 +1215,7 @@ func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 	o.Sessions.ClearAllContexts(false)
 	go o.Sessions.SyncAllSessions()
 
-	defName := o.Agents.GetDefaultAgentName()
-	if !o.SelectAgent(defName) {
-		all := o.Agents.AllAgents()
-		if len(all) > 0 {
-			o.SelectAgent(all[0].Name)
-		}
-	}
+	o.selectDefaultAgent()
 
 	go func() {
 		defer debuglog.RecoverWorker("orchestrator.switchTeamInit")
@@ -1231,12 +1238,7 @@ func (o *Orchestrator) RollbackTeam(stepsOrTarget string) (string, error) {
 	o.Agents.LoadAgents()
 	o.Sessions.ClearAllContexts(false)
 	go o.Sessions.SyncAllSessions()
-	if !o.SelectAgent(o.Agents.GetDefaultAgentName()) {
-		all := o.Agents.AllAgents()
-		if len(all) > 0 {
-			o.SelectAgent(all[0].Name)
-		}
-	}
+	o.selectDefaultAgent()
 	o.log("System", fmt.Sprintf("Rolled back team repository to %s.", target))
 	return target, nil
 }

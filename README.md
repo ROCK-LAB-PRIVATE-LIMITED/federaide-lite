@@ -43,13 +43,22 @@ fedlite
 or clears an unsent draft, and **Ctrl+C** copies the last agent reply.
 **Esc** jumps to the latest message in the desktop and Termux chat viewport.
 
-On your first run, complete the interactive guided onboarding:
+When an agent runs a shell command inside a Git working tree, the live chat
+can show added, modified, and deleted files. New text files can show line
+counts at any size. Tracked files that started clean can show counts when
+both versions are 1 MiB or smaller. When the summary reaches its work budget,
+it shows the filename alone. Git-ignored files and changes outside the
+repository are outside this summary.
+
+An empty team opens guided onboarding automatically once the keystore is
+unlocked. To add another agent later, run:
 ```text
 /onboarding
 ```
 
-`/onboarding` adds an agent to the current team. Use `/onboarding <name>` to
-prefill a name. **Ctrl+P** goes back and **Ctrl+N** or **Enter** advances.
+`/onboarding` suggests an unused junior-developer persona from ten presets,
+each with its own color and backstory. Use `/onboarding <name>` to prefill a
+custom name. **Ctrl+P** goes back and **Ctrl+N** or **Enter** advances.
 On the **Agent Color** step, use the arrow keys to browse named colors and Tab
 to fine-tune RGB. Enter saves the agent. You can also configure an agent directly:
 ```text

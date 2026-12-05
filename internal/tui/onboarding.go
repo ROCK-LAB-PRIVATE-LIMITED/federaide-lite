@@ -99,17 +99,13 @@ func (m *Model) startGuidedOnboarding(agentName string, isNew bool) tea.Cmd {
 	existingName, apiKey := "", ""
 	if isNew {
 		if agentName == "" {
-			for i := 1; ; i++ {
-				agentName = fmt.Sprintf("Agent%d", i)
-				if m.orch.Agents.CheckNewAgentName(agentName) == nil {
-					break
-				}
+			cfg = m.suggestOnboardingAgent()
+		} else {
+			if err := m.orch.Agents.CheckNewAgentName(agentName); err != nil {
+				return m.showToast(toastWarn, err.Error())
 			}
+			cfg = config.DefaultAgentConfig(agentName)
 		}
-		if err := m.orch.Agents.CheckNewAgentName(agentName); err != nil {
-			return m.showToast(toastWarn, err.Error())
-		}
-		cfg = config.DefaultAgentConfig(agentName)
 	} else {
 		var exists bool
 		cfg, exists = m.orch.Agents.GetAgent(agentName)
@@ -335,8 +331,8 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 		} else if err := m.orch.Agents.CheckNewAgentName(value); err != nil {
 			return m.showToast(toastWarn, err.Error())
 		}
-		oldDefault := config.DefaultAgentConfig(o.draft.Name).Backstory
-		newDefault := config.DefaultAgentConfig(value).Backstory
+		oldDefault := onboardingBackstory(o.draft.Name, o.draft.OnboardingPersona)
+		newDefault := onboardingBackstory(value, o.draft.OnboardingPersona)
 		if o.draft.Backstory == oldDefault {
 			o.draft.Backstory = newDefault
 		}
@@ -347,7 +343,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 	case onbStepBackstory:
 		o.draft.Backstory = value
 		if value == "" {
-			o.draft.Backstory = config.DefaultAgentConfig(o.draft.Name).Backstory
+			o.draft.Backstory = onboardingBackstory(o.draft.Name, o.draft.OnboardingPersona)
 		}
 	case onbStepColor:
 		o.draft.Color = o.colorPicker.value

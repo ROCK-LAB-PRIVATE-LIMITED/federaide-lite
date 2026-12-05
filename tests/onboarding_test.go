@@ -2,6 +2,7 @@ package tests
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,94 @@ import (
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
+
+func TestEmptyTeamStartsOnboarding(t *testing.T) {
+	for _, mode := range []string{"already unlocked", "unlock in chat"} {
+		t.Run(mode, func(t *testing.T) {
+			orch, hooks := newChatTestOrchestrator(t)
+			if mode == "already unlocked" {
+				if err := orch.Keystore.Unlock("test passphrase"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := tui.NewModel(orch, hooks)
+			m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
+			press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
+			typeText := func(value string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)}) }
+			if mode == "unlock in chat" {
+				if !strings.Contains(ansi.Strip(m.View()), "Master password") {
+					t.Fatal("keystore unlock did not appear before onboarding")
+				}
+				typeText("test passphrase")
+				press(tea.KeyEnter)
+			}
+			checkOnboarding(t, &m, "SETUP 1/6", "Google Gemini")
+			if len(orch.Agents.AllAgents()) != 0 {
+				t.Fatal("startup created an agent before onboarding was saved")
+			}
+			press(tea.KeyEnter) // Provider.
+			press(tea.KeyEnter) // Model.
+			typeText("skip")
+			press(tea.KeyEnter)
+			checkOnboarding(t, &m, "Agent Name", "")
+			press(tea.KeyCtrlU)
+			typeText("Nova")
+			press(tea.KeyEnter) // Name.
+			press(tea.KeyEnter) // Backstory.
+			completeOnboardingSave(t, &m)
+			if all := orch.Agents.AllAgents(); len(all) != 1 || all[0].Name != "Nova" || orch.ActiveAgent().Name != "Nova" || orch.Agents.GetDefaultAgentName() != "Nova" {
+				t.Fatalf("expected Nova as the only agent and the active default, got %+v", all)
+			}
+		})
+	}
+}
+
+func TestOnboardingRotatesTenPersonasEvenAfterRenaming(t *testing.T) {
+	orch, hooks := newChatTestOrchestrator(t)
+	if err := orch.Keystore.Unlock("test passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	colors := make(map[string]bool)
+	pronouns := make(map[string]int)
+	for i := 0; i <= 10; i++ {
+		// Reload the saved profiles and create a fresh UI so uniqueness
+		// depends on the saved persona, even when its agent was renamed.
+		orch.Agents.LoadAgents()
+		m := tui.NewModel(orch, hooks)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+		press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
+		typeText := func(value string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)}) }
+		if i > 0 {
+			typeText("/onboarding")
+			press(tea.KeyEnter)
+		}
+		press(tea.KeyEnter) // Provider.
+		press(tea.KeyEnter) // Model.
+		typeText("skip")
+		press(tea.KeyEnter)
+		if i == 10 {
+			checkOnboarding(t, &m, "Agent Name", "Agent1")
+			break
+		}
+		name := fmt.Sprintf("Developer %d", i+1)
+		press(tea.KeyCtrlU)
+		typeText(name)
+		press(tea.KeyEnter)
+		checkOnboarding(t, &m, "Agent Backstory", "You are "+name+", a junior developer.")
+		press(tea.KeyEnter)
+		completeOnboardingSave(t, &m)
+		agent := orch.ActiveAgent()
+		if agent.Name != name || agent.OnboardingPersona == "" || seen[agent.OnboardingPersona] || colors[agent.Color] {
+			t.Fatalf("expected a new persona and color, got %+v", agent)
+		}
+		seen[agent.OnboardingPersona], colors[agent.Color] = true, true
+		pronouns[agent.Pronouns]++
+	}
+	if pronouns["he/him"] != 5 || pronouns["she/her"] != 5 {
+		t.Fatalf("expected five of each persona, got %v", pronouns)
+	}
+}
 
 func TestGuidedOnboardingKeepsEditsWhenMovingBetweenSteps(t *testing.T) {
 	m, orch, _ := newChatTestModel(t)
@@ -237,13 +326,13 @@ func TestGuidedOnboardingAddsAnAgentWithoutChangingProfilesOrKeys(t *testing.T) 
 	press(tea.KeyEnter) // Model.
 	write("skip")
 	press(tea.KeyEnter)
-	checkOnboarding(t, &m, "Agent Name", "Agent1")
+	checkOnboarding(t, &m, "Agent Name", "")
 	press(tea.KeyEnter) // Name.
 	press(tea.KeyEnter) // Backstory.
 	completeOnboardingSave(t, &m)
 
-	if got := orch.ActiveAgent().Name; got != "Agent1" {
-		t.Fatalf("new agent was not selected: %q", got)
+	if got := orch.ActiveAgent(); got.OnboardingPersona == "" || got.Name != got.OnboardingPersona {
+		t.Fatalf("new persona was not selected: %+v", got)
 	}
 	if got := orch.Agents.GetDefaultAgentName(); got != peer.Name {
 		t.Fatalf("onboarding changed the default from %q to %q", peer.Name, got)

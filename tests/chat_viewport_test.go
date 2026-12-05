@@ -229,7 +229,7 @@ func TestDesktopArrowEscapeSequences(t *testing.T) {
 	p.Send(tea.WindowSizeMsg{Width: 80, Height: 25})
 	p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/help terminal-arrow-history")})
 	p.Send(tea.KeyMsg{Type: tea.KeyEnter})
-	offset := len(capture.waitFor(t, "/mouse"))
+	offset := len(capture.waitFor(t, "Purge checkpoints and exit"))
 	for _, pair := range [][2]string{{"\x1b[A", "\x1b[B"}, {"\x1bOA", "\x1bOB"}, {"\x1b[1;1A", "\x1b[1;1:1B"}, {"\x1b[57352u", "\x1b[57353u"}} {
 		if _, err := io.WriteString(keys, pair[0]); err != nil {
 			t.Fatal(err)

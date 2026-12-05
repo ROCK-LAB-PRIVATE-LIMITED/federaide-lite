@@ -108,6 +108,21 @@ func BuildToolRegistry(
 		}
 	}
 
+	terminalChanges := func(toolName string) func(string) {
+		sink, ok := hooks.(interface {
+			OnTerminalFileChanges(agent, tool, changes string)
+		})
+		if !ok {
+			return nil
+		}
+		return func(changes string) {
+			if ks != nil {
+				changes = ks.MaskSecrets(changes)
+			}
+			sink.OnTerminalFileChanges(agent.Name, toolName, changes)
+		}
+	}
+
 	// 1. Internal harness primitives required for intercom & human-in-the-loop orchestration
 	internalTools := []struct {
 		def llm.ToolDefinition
@@ -668,7 +683,7 @@ func BuildToolRegistry(
 				}
 				cmdStr, _ := args["command"].(string)
 				timeout, _ := parseArgTimeout(args, "timeout_seconds", 15)
-				return tools.RunTerminalCommandWithTimeout(ctx, paths.WorkspaceDir(), paths.TeamDir(), cmdStr, timeout, logForAgent)
+				return tools.RunTerminalCommandWithTimeout(ctx, paths.WorkspaceDir(), paths.TeamDir(), cmdStr, timeout, logForAgent, terminalChanges("run_terminal_command"))
 			},
 		},
 		{
@@ -834,7 +849,7 @@ func BuildToolRegistry(
 						return hooks.RequestTerminalInput(ctx, agent.Name, command, sessionID, promptTail, sec)
 					}
 				}
-				return tools.ResumeTerminalCommand(ctx, sid, inp, appendNL, sendEOF, waitOnly, askUser, userPrompt, isSecret, terminate, timeout, logForAgent, onPrompt)
+				return tools.ResumeTerminalCommand(ctx, sid, inp, appendNL, sendEOF, waitOnly, askUser, userPrompt, isSecret, terminate, timeout, logForAgent, onPrompt, terminalChanges("resume_terminal_command"))
 			},
 		}
 		reg.llmDefs = append(reg.llmDefs, resumeDef)

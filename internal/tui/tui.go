@@ -130,6 +130,10 @@ type toolCallMsg struct {
 	args     map[string]any
 }
 
+type terminalFileChangesMsg struct {
+	agent, tool, changes string
+}
+
 type toolResultMsg struct {
 	agent    string
 	color    string
@@ -354,6 +358,10 @@ func (h *Hooks) OnToolCall(agentName, color, toolName string, args map[string]an
 	h.send(toolCallMsg{agent: agentName, color: color, toolName: toolName, args: args})
 }
 
+func (h *Hooks) OnTerminalFileChanges(agent, tool, changes string) {
+	h.send(terminalFileChangesMsg{agent, tool, changes})
+}
+
 func (h *Hooks) OnToolResult(agentName, color, toolName, summary string) {
 	h.send(toolResultMsg{agent: agentName, color: color, toolName: toolName, summary: summary})
 }
@@ -556,6 +564,7 @@ type Model struct {
 	bgCancel        context.CancelFunc
 	bgLabel         string
 	onb             *onboardingState
+	shownPersonas   map[string]map[string]bool
 	pendingFocusCmd tea.Cmd
 	gitBranch       string
 	cachedMood      string
@@ -736,6 +745,9 @@ func (m *Model) updateComposerHeight() {
 
 func (m *Model) maybeStartOnboarding() tea.Cmd {
 	active := m.orch.ActiveAgent()
+	if active.Name == "" {
+		return m.startGuidedOnboarding("", true)
+	}
 	_, _, key := m.orch.LLMClient.ResolveEndpoint(active)
 	if key == "" && !(llm.IsChatGPTOAuthAgent(active) && m.orch.OAuth.HasValidToken(context.Background())) {
 		if iphoneMode.Load() {
@@ -1549,6 +1561,13 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 		return m, tea.Batch(cmds...)
+
+	case terminalFileChangesMsg:
+		if list := m.activeTools[msg.agent+"::"+msg.tool]; len(list) > 0 {
+			list[0].fileChanges = msg.changes
+			list[0].cachedFinalOut = ""
+		}
+		return m, nil
 
 	case toolResultMsg:
 		if tc := m.popTool(msg.agent, msg.toolName); tc != nil {
@@ -2607,13 +2626,11 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 			m.items = []ChatItem{m.newBannerItem()}
 			m.flushedCount = 0
 			m.pendingClearBeforeFlush = true
-			var oCmd tea.Cmd
+			oCmd := m.maybeStartOnboarding()
 			if m.pendingResumeOffset > 0 {
 				off := m.pendingResumeOffset
 				m.pendingResumeOffset = 0
 				m.ApplyResumeFlag(off)
-			} else {
-				oCmd = m.maybeStartOnboarding()
 			}
 			var pCmd tea.Cmd
 			if m.pendingInitialPrompt != "" && m.overlay != overlayAgentForm {
@@ -3102,6 +3119,9 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return m.openIDE(path), false
 
 	case "/setup", "/new_agent":
+		if iphoneMode.Load() && len(args) == 0 {
+			return m.startGuidedOnboarding("", true), false
+		}
 		target := "Rita"
 		edit := false
 		if len(args) > 0 {
@@ -3318,6 +3338,9 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return m.showToast(toastError, err.Error()), false
 		}
 		m.refreshPromptAndSuggestions()
+		if m.orch.ActiveAgent().Name == "" {
+			return tea.Batch(m.showToast(toastSuccess, "Rolled back to "+target), m.maybeStartOnboarding()), false
+		}
 		return m.showToast(toastSuccess, "Rolled back to "+target), false
 
 	case "/send_team":
@@ -3768,6 +3791,9 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			return m.showToast(toastError, "Switch failed: "+err.Error())
 		}
 		m.resetChatAfterTeamSwitch()
+		if m.orch.ActiveAgent().Name == "" {
+			return tea.Batch(m.showToast(toastSuccess, "Team: "+m.orch.Paths.TeamName()), m.maybeStartOnboarding())
+		}
 		return m.showToast(toastSuccess, "Team: "+m.orch.Paths.TeamName())
 
 	case "delete":
@@ -3806,6 +3832,9 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		if purge && len(delPath) > 3 && delPath != config.HomeDir() {
 			_ = os.RemoveAll(mesh.RelayLocalDir(m.orch.Paths, delPath))
 			_ = os.RemoveAll(delPath)
+		}
+		if m.orch.ActiveAgent().Name == "" {
+			return tea.Batch(m.showToast(toastSuccess, "Deleted team "+delName), m.maybeStartOnboarding())
 		}
 		return m.showToast(toastSuccess, "Deleted team "+delName)
 
@@ -4578,7 +4607,7 @@ func (m *Model) submitInitialPrompt(raw string) tea.Cmd {
 	if trimmed == "" {
 		return nil
 	}
-	if m.orch.Keystore.NeedsUnlock() || m.overlay == overlayAgentForm {
+	if m.orch.Keystore.NeedsUnlock() || m.mode == modeOnboarding || m.overlay == overlayAgentForm {
 		m.pendingInitialPrompt = trimmed
 		return nil
 	}

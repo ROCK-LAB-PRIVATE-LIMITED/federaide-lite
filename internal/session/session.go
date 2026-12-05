@@ -166,11 +166,6 @@ func (am *AgentManager) LoadAgents() {
 			am.agents[cfg.Name] = cfg
 		}
 	}
-	if len(am.agents) == 0 {
-		def := config.DefaultAgentConfig("Rita")
-		am.agents[def.Name] = def
-		_ = am.saveAgentLocked(def)
-	}
 }
 
 func (am *AgentManager) saveAgentLocked(agent config.AgentConfig) error {

@@ -62,9 +62,27 @@ func startPTYCommand(terminal gopty.Pty, args []string, dir string, env []string
 }
 
 func retryTermuxCommand(terminal gopty.Pty, cmd *gopty.Cmd, args []string, startErr error) (*gopty.Cmd, error) {
+	linker, path := termuxExecLauncher(startErr)
+	if linker == "" {
+		return nil, startErr
+	}
+
+	// Go uses a raw exec syscall, so Termux's LD_PRELOAD hook cannot route
+	// the launch through the Android linker. Keep the original shell name
+	// (including symlinks such as sh) and the inherited environment.
+	retry := terminal.Command(linker, append([]string{path}, args...)...)
+	retry.Dir = cmd.Dir
+	retry.Env = append(slices.Clone(cmd.Env), "TERMUX_EXEC__PROC_SELF_EXE="+path)
+	if err := retry.Start(); err != nil {
+		return nil, fmt.Errorf("%w (Termux linker launch: %v)", startErr, err)
+	}
+	return retry, nil
+}
+
+func termuxExecLauncher(startErr error) (linker, path string) {
 	var pathErr *os.PathError
 	if !errors.As(startErr, &pathErr) || pathErr.Op != "fork/exec" || !errors.Is(startErr, os.ErrPermission) {
-		return nil, startErr
+		return "", ""
 	}
 	prefix := os.Getenv("TERMUX__PREFIX")
 	if prefix == "" {
@@ -73,21 +91,7 @@ func retryTermuxCommand(terminal gopty.Pty, cmd *gopty.Cmd, args []string, start
 	if prefix == "" {
 		prefix = "/data/data/com.termux/files/usr"
 	}
-	linker := termuxLinker(pathErr.Path, prefix)
-	if linker == "" {
-		return nil, startErr
-	}
-
-	// Go uses a raw exec syscall, so Termux's LD_PRELOAD hook cannot route
-	// the launch through the Android linker. Keep the original shell name
-	// (including symlinks such as sh) and the inherited environment.
-	retry := terminal.Command(linker, append([]string{pathErr.Path}, args...)...)
-	retry.Dir = cmd.Dir
-	retry.Env = append(slices.Clone(cmd.Env), "TERMUX_EXEC__PROC_SELF_EXE="+pathErr.Path)
-	if err := retry.Start(); err != nil {
-		return nil, fmt.Errorf("%w (Termux linker launch: %v)", startErr, err)
-	}
-	return retry, nil
+	return termuxLinker(pathErr.Path, prefix), pathErr.Path
 }
 
 func termuxLinker(path, prefix string) string {

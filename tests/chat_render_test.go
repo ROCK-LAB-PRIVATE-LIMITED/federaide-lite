@@ -85,8 +85,10 @@ func TestIPhoneTerminalResultsDoNotRedrawScrollback(t *testing.T) {
 	initial := capture.waitFor(t, "PDF attachment finished")
 
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{"command": "echo done"})
+	hooks.OnTerminalFileChanges(agent.Name, "run_terminal_command", `Modified "main.go" (+1 / −1)`)
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "Terminal command finished")
 	capture.waitFor(t, "Terminal command finished")
+	capture.waitFor(t, `Modified "main.go" (+1 / −1)`)
 	hooks.OnToolCall(agent.Name, agent.Color, "resume_terminal_command", nil)
 	hooks.OnToolError(agent.Name, agent.Color, "resume_terminal_command", "Error: Terminal command failed")
 	output := capture.waitFor(t, "Terminal command failed")

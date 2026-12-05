@@ -20,6 +20,19 @@ func (k csiKey) String() string { return fmt.Sprintf("?CSI%+v?", []byte(k)) }
 
 func newChatTestModel(t *testing.T) (tui.Model, *orchestrator.Orchestrator, *tui.Hooks) {
 	t.Helper()
+	orch, hooks := newChatTestOrchestrator(t)
+	if err := orch.Keystore.Unlock("test passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Agents.SaveAgent(config.DefaultAgentConfig("Rita")); err != nil {
+		t.Fatal(err)
+	}
+	orch.SelectAgent("Rita")
+	return tui.NewModel(orch, hooks), orch, hooks
+}
+
+func newChatTestOrchestrator(t *testing.T) (*orchestrator.Orchestrator, *tui.Hooks) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -40,11 +53,7 @@ func newChatTestModel(t *testing.T) (tui.Model, *orchestrator.Orchestrator, *tui
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = orch.Close() })
-	if err := orch.Keystore.Unlock("test passphrase"); err != nil {
-		t.Fatal(err)
-	}
-	m := tui.NewModel(orch, hooks)
-	return m, orch, hooks
+	return orch, hooks
 }
 
 func TestCancelDraftAndQuitFromModal(t *testing.T) {
@@ -155,4 +164,5 @@ func TestChatShortcutsAndTeamSwitch(t *testing.T) {
 		len(orch.Sessions.ActiveAgentNames()) != 0 {
 		t.Fatalf("team switch retained the previous chat: %s", got)
 	}
+	checkOnboarding(t, &m, "SETUP 1/6", "Google Gemini")
 }

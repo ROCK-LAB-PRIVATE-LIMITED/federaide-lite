@@ -60,6 +60,8 @@ type terminalManager struct {
 }
 
 type terminalSession struct {
+	gitBefore       *terminalGitState
+	gitReportOnce   sync.Once
 	id              string
 	command         string
 	pty             gopty.Pty
@@ -165,7 +167,7 @@ func classifyPromptWait(cleaned string, silentFallback time.Duration) (kind stri
 	return "long-running / silent", false, silentFallback
 }
 
-func startTerminalSession(workspaceDir, teamDir, command string) (*terminalSession, error) {
+func startTerminalSession(workspaceDir, teamDir, command string, before *terminalGitState) (*terminalSession, error) {
 	p, err := gopty.New()
 	if err != nil {
 		return nil, err
@@ -190,6 +192,7 @@ func startTerminalSession(workspaceDir, teamDir, command string) (*terminalSessi
 	id := fmt.Sprintf("term_%d", termMgr.seq.Add(1))
 	sess := &terminalSession{
 		id:           id,
+		gitBefore:    before,
 		command:      command,
 		pty:          p,
 		cmd:          cmd,
@@ -492,17 +495,22 @@ func RunTerminalCommand(ctx context.Context, workspaceDir, teamDir, command stri
 	return RunTerminalCommandWithTimeout(ctx, workspaceDir, teamDir, command, 15*time.Second, logFn)
 }
 
-func RunTerminalCommandWithTimeout(ctx context.Context, workspaceDir, teamDir, command string, timeout time.Duration, logFn func(string)) string {
+func RunTerminalCommandWithTimeout(ctx context.Context, workspaceDir, teamDir, command string, timeout time.Duration, logFn func(string), report ...func(string)) string {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	if logFn != nil {
 		logFn("Running command: " + command)
 	}
-	sess, err := startTerminalSession(workspaceDir, teamDir, command)
+	var before *terminalGitState
+	if len(report) > 0 && report[0] != nil {
+		before = terminalGitBefore(ctx, workspaceDir)
+	}
+	sess, err := startTerminalSession(workspaceDir, teamDir, command, before)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err)
 	}
+	defer sess.reportGitChanges(ctx, report)
 	return sess.runUntilPausedOrExit(ctx, logFn, timeout)
 }
 
@@ -520,6 +528,7 @@ func ResumeTerminalCommand(
 	timeout time.Duration,
 	logFn func(string),
 	onPrompt TerminalPromptCallback,
+	report ...func(string),
 ) string {
 	sid := strings.TrimSpace(sessionID)
 	termMgr.mu.Lock()
@@ -528,6 +537,8 @@ func ResumeTerminalCommand(
 	if !ok || sess == nil {
 		return fmt.Sprintf("Error: Terminal session '%s' not found or already exited.", sid)
 	}
+
+	defer sess.reportGitChanges(ctx, report)
 
 	if terminate {
 		out, snapLen, _, _, _ := sess.unreadCleaned()

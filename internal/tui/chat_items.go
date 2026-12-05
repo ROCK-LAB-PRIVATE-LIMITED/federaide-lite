@@ -449,6 +449,8 @@ type ToolCallItem struct {
 	FinishedAt time.Time
 	Anim       *Anim
 
+	fileChanges string
+
 	cachedBodySummary string
 	cachedBodyStatus  ToolStatus
 	cachedBodyW       int
@@ -671,6 +673,13 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 				body = RenderToolOutput(sty, t.Summary, bodyW, expanded)
 			}
 		}
+	}
+
+	if t.fileChanges != "" {
+		if body != "" {
+			body += "\n"
+		}
+		body += RenderToolOutput(sty, t.fileChanges, bodyW, expanded)
 	}
 
 	out := header

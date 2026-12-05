@@ -115,6 +115,7 @@ type TeamSettings struct {
 
 type AgentConfig struct {
 	Name                      string   `json:"name"`
+	OnboardingPersona         string   `json:"onboarding_persona,omitempty"`
 	Model                     string   `json:"model"`
 	Backstory                 string   `json:"backstory"`
 	BaseURL                   string   `json:"base_url"`
