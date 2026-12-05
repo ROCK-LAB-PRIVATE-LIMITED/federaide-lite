@@ -380,7 +380,8 @@ func (m *Model) authorizeOnboarding() tea.Cmd {
 	}
 }
 
-func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, height int) string {
+func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, height int) string {
+	sty := m.sty
 	w := minInt(maxInt(24, width-4), 88)
 	innerW := w - 4
 	number := int(o.step) + 1
@@ -401,15 +402,12 @@ func renderOnboardingCard(sty Styles, o *onboardingState, typed string, width, h
 		count := min(len(providerPresets), max(1, height-12))
 		start := min(max(0, active-count/2), len(providerPresets)-count)
 		for i := start; i < start+count; i++ {
-			marker := "  "
+			label := fmt.Sprintf("%d. %s", i+1, providerPresets[i].label)
 			if i == active {
-				marker = "› "
+				options = append(options, sty.DialogTitle.Render("› "+m.rollLine("onboarding.provider", label, innerW-2, false)))
+			} else {
+				options = append(options, TruncateANSI("  "+label, innerW, "…"))
 			}
-			line := TruncateANSI(fmt.Sprintf("%s%d. %s", marker, i+1, providerPresets[i].label), innerW, "…")
-			if i == active {
-				line = sty.DialogTitle.Render(line)
-			}
-			options = append(options, line)
 		}
 		hint = "↑/↓ Choose a provider"
 	case onbStepModel:

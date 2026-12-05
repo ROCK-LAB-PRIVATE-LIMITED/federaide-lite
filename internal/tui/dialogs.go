@@ -131,12 +131,13 @@ func LoadSessionEntries(paths *config.Paths) []SessionEntry {
 	return entries
 }
 
-func renderOverlayModal(sty Styles, title, subtitle string, rows []string, cursor int, footer string, maxW, maxH int) string {
-	w := minInt(maxInt(28, maxW-2), 78)
+func (m *Model) renderOverlayModal(title, subtitle string, rows []string, cursor int, footer string, maxW, maxH int) string {
+	sty := m.sty
+	w := minInt(maxInt(8, maxW-2), 78)
 	if maxW >= 54 {
 		w = minInt(maxW-8, 78)
 	}
-	innerW := maxInt(20, w-6)
+	innerW := maxInt(1, w-6)
 	hdr := TruncateANSI(
 		RenderGradient(title, sty.Palette.Primary, sty.Palette.Secondary)+" "+
 			RenderGradient("╱╱╱", sty.Palette.Secondary, sty.Palette.Accent),
@@ -152,7 +153,7 @@ func renderOverlayModal(sty Styles, title, subtitle string, rows []string, curso
 	}
 	parts = append(parts, sty.Divider.Render(strings.Repeat("─", innerW)))
 
-	footerRendered := sty.DialogHint.Width(innerW).Render(footer)
+	footerRendered := sty.DialogHint.Render(m.rollLine("modal.shortcuts", footer, innerW, false))
 	footerH := len(strings.Split(footerRendered, "\n"))
 	maxRows := maxInt(3, maxH-(7+subH+footerH))
 	start := 0
@@ -161,10 +162,11 @@ func renderOverlayModal(sty Styles, title, subtitle string, rows []string, curso
 	}
 	end := minInt(len(rows), start+maxRows)
 	for i := start; i < end; i++ {
-		line := TruncateANSI(rows[i], maxInt(8, innerW-2), "…")
 		if i == cursor {
+			line := m.rollLine("modal.selected", rows[i], innerW-2, false)
 			parts = append(parts, sty.PopupSelected.Width(innerW).Render("› "+line))
 		} else {
+			line := TruncateANSI(rows[i], innerW-2, "…")
 			parts = append(parts, sty.PopupNormal.Width(innerW).Render("  "+line))
 		}
 	}
@@ -227,7 +229,8 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		Render(hdr + "\n\n" + preview + "\n\n" + hint)
 }
 
-func renderClarifyCard(sty Styles, req clarifyReqMsg, selectedIdx int, typed string, width int) string {
+func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed string, width int) string {
+	sty := m.sty
 	w := minInt(maxInt(24, width-4), 96)
 	hdr := sty.ToastInfo.Render("CLARIFICATION") + " " + sty.DialogTitle.Render(req.agent+" asks:")
 
@@ -242,7 +245,15 @@ func renderClarifyCard(sty Styles, req clarifyReqMsg, selectedIdx int, typed str
 				mark = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Secondary)).Bold(true).Render("◉")
 				txtStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true)
 			}
-			body = append(body, fmt.Sprintf("  %s %d) %s", mark, i+1, txtStyle.Render(opt)))
+			prefix := fmt.Sprintf("  %s %d) ", mark, i+1)
+			opt = oneLine(opt)
+			available := max(1, w-4-lipgloss.Width(prefix))
+			if typed == "" && i == selectedIdx {
+				opt = m.rollLine("clarify.selected", opt, available, false)
+			} else {
+				opt = TruncateANSI(opt, available, "…")
+			}
+			body = append(body, prefix+txtStyle.Render(opt))
 		}
 		body = append(body, "", sty.DialogHint.Render("Use ↑/↓ + Enter to pick an option, or type a custom response."))
 	} else {

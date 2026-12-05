@@ -542,16 +542,22 @@ func sameIDEDiskContent(a, b ideDiskFile) bool {
 	return a.path == b.path && a.exists == b.exists && a.perm == b.perm && a.text == b.text
 }
 
-func (s *ideScreen) diffKey(key string, page int) {
+func (s *ideScreen) diffKey(key string, width, rows int, borders bool) {
 	switch key {
 	case "up":
 		s.diffOffset--
 	case "down":
 		s.diffOffset++
-	case "pgup":
-		s.diffOffset -= page
-	case "pgdown":
-		s.diffOffset += page
+	case "pgup", "pgdown":
+		step, start := 1, s.diffOffset
+		if key == "pgup" {
+			step, start = -1, start-1
+		}
+		distance := rows
+		if change := s.change.csv; change != nil {
+			distance = change.pageLength(start, step, s.csvDiffPage(width, rows, borders))
+		}
+		s.diffOffset += step * max(1, distance)
 	case "left":
 		if s.change.csv != nil {
 			s.diffColumn--

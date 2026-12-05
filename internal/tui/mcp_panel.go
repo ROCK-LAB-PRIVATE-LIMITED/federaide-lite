@@ -218,8 +218,8 @@ func (m *Model) renderMCPPanel(w int) string {
 		title += " (unsaved)"
 	}
 	return strings.Join([]string{
-		TruncateANSI(cleanMCPText(title), w, "…"), "", body,
-		TruncateANSI(cleanMCPText(panel.status), w, "…"),
+		m.rollLine("mcp.title", oneLine(cleanMCPText(title)), w, false), "", body,
+		m.rollLine("mcp.status", oneLine(cleanMCPText(panel.status)), w, false),
 		"Tab JSON / tools   Esc Close",
 		"Ctrl+S Save   Ctrl+R Save + refresh",
 	}, "\n")

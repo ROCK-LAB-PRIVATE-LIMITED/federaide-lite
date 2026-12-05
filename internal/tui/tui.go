@@ -43,6 +43,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/rock-lab/fedlite/internal/affect"
 	"github.com/rock-lab/fedlite/internal/compress"
@@ -204,6 +205,8 @@ type setupVerifiedMsg struct {
 
 type animTickMsg time.Time
 
+type embeddingDownloadMsg memory.EmbeddingDownload
+
 type clearToastMsg struct {
 	seq uint64
 }
@@ -313,6 +316,10 @@ func (h *Hooks) OnTurnStart(agentName string) {
 
 func (h *Hooks) OnTurnEnd(agentName string) {
 	h.send(turnEndMsg{agent: agentName})
+}
+
+func (h *Hooks) OnEmbeddingDownload(progress memory.EmbeddingDownload) {
+	h.send(embeddingDownloadMsg(progress))
 }
 
 func (h *Hooks) OnLog(agentName, msg string) {
@@ -577,9 +584,22 @@ type Model struct {
 	lastCtxAt       time.Time
 	lastDeltaDraw   time.Time
 
-	toastText string
-	toastType toastKind
-	toastSeq  uint64
+	toastText    string
+	toastType    toastKind
+	toastSeq     uint64
+	toastShownAt time.Time
+	toastQueue   []toastNotice
+	startupToast tea.Cmd
+
+	rollFrame       uint64
+	rollNow         time.Time
+	rollVisible     bool
+	rollTickPending bool
+	rollOnlyRedraw  bool
+	rollingLines    map[string]rollingLine
+
+	embeddingDownload memory.EmbeddingDownload
+	downloadStarted   time.Time
 }
 
 func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
@@ -796,7 +816,8 @@ func (m *Model) refreshPromptAndSuggestions() {
 }
 
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{textarea.Blink, textinput.Blink}
+	cmds := []tea.Cmd{textarea.Blink, textinput.Blink, m.startupToast}
+	m.startupToast = nil
 	if m.ideStartup != nil {
 		cmds = append(cmds, m.ideStartup)
 		m.ideStartup = nil
@@ -845,17 +866,6 @@ func (m *Model) ensureAnimTick() tea.Cmd {
 	m.animRunning = true
 	return tea.Tick(AnimFrameInterval, func(t time.Time) tea.Msg {
 		return animTickMsg(t)
-	})
-}
-
-func (m *Model) showToast(kind toastKind, text string) tea.Cmd {
-	m.toastSeq++
-	seq := m.toastSeq
-	m.toastType = kind
-	m.toastText = text
-	m.syncLayout()
-	return tea.Tick(3*time.Second, func(_ time.Time) tea.Msg {
-		return clearToastMsg{seq: seq}
 	})
 }
 
@@ -1008,7 +1018,7 @@ func (m *Model) syncAltScreenCmd() tea.Cmd {
 		m.altScreenExiting = false
 		m.ideAltScreen = m.overlay == overlayIDE
 		if m.ideAltScreen {
-			return tea.Sequence(tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
+			return tea.Sequence(tea.ClearScreen, tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
 		}
 		if iphoneMode.Load() {
 			return tea.Sequence(func() tea.Msg { _, _ = os.Stdout.WriteString("\x1b[3J"); return clearScrollbackMsg{} }, tea.ClearScreen, tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
@@ -1067,6 +1077,14 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, m.rollOnlyRedraw = msg.(rollTickMsg)
+	if m.rollOnlyRedraw {
+		m.rollTickPending = false
+		if m.quitting {
+			return m, nil
+		}
+		return m, m.ensureRollTick(false)
+	}
 	colorPicker := m.mode == modeOnboarding && m.onb != nil && m.onb.step == onbStepColor
 	inIDE := m.overlay == overlayIDE && m.ide != nil
 	canOpenIDE := m.mode == modeChat && m.overlay == overlayNone && m.ideRunSetup == nil
@@ -1100,6 +1118,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		msg = tea.KeyMsg{Type: tea.KeyTab}
 	}
 	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
+	previousActivityRows := m.activityRows()
 	_, cmd := m.updateInner(msg)
 	if m.chatViewport != nil {
 		m.updateChatViewport(msg, previousCount, previousExpanded, previousTheme)
@@ -1110,6 +1129,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	altCmd := m.syncAltScreenCmd()
 	flushCmd := m.flushFinalizedCmd()
 	animCmd := m.ensureAnimTick()
+	probe := false
+	switch msg.(type) {
+	case tea.KeyMsg, tea.MouseMsg, tea.WindowSizeMsg, openIDEShortcutMsg,
+		altScreenEnteredMsg, altScreenExitedMsg, logMsg, clearToastMsg, embeddingDownloadMsg,
+		ideOpenedMsg, ideBrowserExpandMsg, ideClipboardMsg, ideExternalMsg, ideSearchMsg, mcpPanelDoneMsg,
+		confirmReqMsg, clarifyReqMsg:
+		probe = true
+	}
+	rollCmd := m.ensureRollTick(probe)
 
 	var seq []tea.Cmd
 	if altCmd != nil {
@@ -1121,6 +1149,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if mouseCmd := m.syncIDEMouseCmd(); mouseCmd != nil {
 		seq = append(seq, mouseCmd)
 	}
+	if m.overlay == overlayIDE && m.ide != nil && m.ide.inExecution() && previousActivityRows != m.activityRows() {
+		seq = append(seq, resizeIDETerminal(m.ide.terminal, m.width, m.ideBodyRows(m.ideViewHeight())))
+	}
 	var postCmd tea.Cmd
 	if len(seq) == 1 {
 		postCmd = seq[0]
@@ -1129,7 +1160,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	focusCmd := m.pendingFocusCmd
 	m.pendingFocusCmd = nil
-	return m, tea.Batch(cmd, postCmd, animCmd, focusCmd)
+	toastCmd := m.startupToast
+	m.startupToast = nil
+	return m, tea.Batch(cmd, postCmd, animCmd, focusCmd, rollCmd, toastCmd)
 }
 
 func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1357,6 +1390,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case altScreenExitedMsg:
 		m.altScreenExiting = false
 		if msg.preserveChat {
+			// IDE entry cleared the primary screen. Redraw the current chat items,
+			// including live tool cards and notices that are outside saved history.
+			m.flushedCount = 0
+			m.pendingClearBeforeFlush = true
 			m.syncLayout()
 			return m, nil
 		}
@@ -1411,10 +1448,23 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case clearToastMsg:
-		if msg.seq == m.toastSeq {
-			m.toastText = ""
-			m.syncLayout()
+		return m, m.advanceToast(msg.seq)
+
+	case embeddingDownloadMsg:
+		if msg.Done {
+			m.embeddingDownload = memory.EmbeddingDownload{}
+			if msg.Err != nil {
+				if errors.Is(msg.Err, context.Canceled) {
+					return m, m.showToast(toastInfo, "Embedding download canceled · "+msg.Model)
+				}
+				return m, m.showToast(toastError, "Embedding download failed · "+msg.Model+" · "+msg.Err.Error())
+			}
+			return m, m.showToast(toastSuccess, "Embedding model downloaded · "+msg.Model)
 		}
+		if m.embeddingDownload.Model != msg.Model {
+			m.downloadStarted = time.Now()
+		}
+		m.embeddingDownload = memory.EmbeddingDownload(msg)
 		return m, nil
 
 	case animTickMsg:
@@ -4082,10 +4132,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 // --- Rendering ---
 
 func (m *Model) renderHeader() string {
-	w := m.width
-	if w < 20 {
-		w = 80
-	}
+	w := max(1, m.width)
 	ag := m.orch.ActiveAgent()
 	brand := RenderGradient("FED-LITE", m.sty.Palette.Primary, m.sty.Palette.Secondary)
 	diag := RenderGradient(" ╱╱╱ ", m.sty.Palette.Secondary, m.sty.Palette.Accent)
@@ -4101,7 +4148,7 @@ func (m *Model) renderHeader() string {
 	relChip := ""
 	isNoMem := m.orch.Sessions.IsNoMemory()
 	if affect.IsAgentEmotionsEnabled(ag, isNoMem) {
-		if time.Since(m.lastMoodAt) > 5*time.Second {
+		if !m.rollOnlyRedraw && time.Since(m.lastMoodAt) > 5*time.Second {
 			sid := m.orch.Sessions.CurrentSessionID()
 			m.cachedMood = affect.GetMoodLabel(m.orch.Paths, ag, isNoMem, sid)
 			relSt := affect.GetReleaseStatus(m.orch.Paths, ag, "", nil, isNoMem, sid, m.orch.Agents.AllAgents())
@@ -4129,7 +4176,7 @@ func (m *Model) renderHeader() string {
 		modelPart += " " + relChip
 	}
 
-	if time.Since(m.lastCtxAt) > 2*time.Second || m.lastCtxAt.IsZero() {
+	if !m.rollOnlyRedraw && time.Since(m.lastCtxAt) > 2*time.Second {
 		maxTok := ag.MaxTokens
 		if maxTok <= 0 {
 			maxTok = 256000
@@ -4158,7 +4205,7 @@ func (m *Model) renderHeader() string {
 	lw := lipgloss.Width(left)
 	rw := lipgloss.Width(right)
 	var headerBody string
-	safeW := maxInt(16, w-1)
+	safeW := max(1, w-1)
 	if lw+rw+2 <= safeW {
 		headerBody = left + strings.Repeat(" ", safeW-lw-rw) + right
 	} else {
@@ -4183,9 +4230,9 @@ func (m *Model) renderHeader() string {
 		)
 		var lines []string
 		cur := ""
-		for _, p := range pieces {
+		for i, p := range pieces {
 			if cur == "" {
-				cur = TruncateANSI(p.text, w, "…")
+				cur = m.rollLine("header."+strconv.Itoa(i), p.text, w, false)
 				continue
 			}
 			cand := cur + p.sep + p.text
@@ -4193,7 +4240,7 @@ func (m *Model) renderHeader() string {
 				cur = cand
 			} else {
 				lines = append(lines, cur)
-				cur = TruncateANSI(p.text, w, "…")
+				cur = m.rollLine("header."+strconv.Itoa(i), p.text, w, false)
 			}
 		}
 		if cur != "" {
@@ -4202,29 +4249,11 @@ func (m *Model) renderHeader() string {
 		headerBody = strings.Join(lines, "\n")
 	}
 
-	rule := m.sty.Divider.Render(strings.Repeat("─", maxInt(16, w-1)))
+	rule := m.sty.Divider.Render(strings.Repeat("─", max(1, w-1)))
 	if m.chatViewport != nil {
 		return headerBody + "\n" + rule
 	}
 	return rule + "\n" + headerBody
-}
-
-func (m *Model) renderToastLine(w int) string {
-	if m.toastText == "" {
-		return ""
-	}
-	var badge string
-	switch m.toastType {
-	case toastSuccess:
-		badge = m.sty.ToastSuccess.Render("OKAY!")
-	case toastWarn:
-		badge = m.sty.ToastWarn.Render("WARN")
-	case toastError:
-		badge = m.sty.ToastError.Render("ERROR")
-	default:
-		badge = m.sty.ToastInfo.Render("INFO")
-	}
-	return TruncateANSI(badge+" "+m.sty.HeaderMeta.Render(m.toastText), w, "…")
 }
 
 func (m *Model) renderBottomArea() string {
@@ -4234,12 +4263,15 @@ func (m *Model) renderBottomArea() string {
 	}
 	var parts []string
 
-	if t := m.renderToastLine(w); t != "" {
-		parts = append(parts, t)
-	}
-
 	if (m.orch.IsBusy() || m.bgBusy) && m.mode == modeChat {
-		parts = append(parts, TruncateANSI(m.statusAnim.Render()+"  "+m.sty.DialogHint.Render("ctrl+a to abort"), w, "…"))
+		const hint = "ctrl+a to abort"
+		status := m.statusAnim.Render() + "  " + m.sty.DialogHint.Render(hint)
+		if ansi.StringWidth(status) > w {
+			prefix := ansi.Cut(status, 0, 1) + " "
+			line := m.sty.HeaderMeta.Render(m.statusAnim.settings.Label) + "  " + m.sty.DialogHint.Render(hint)
+			status = prefix + m.rollLine("active-status", line, w-2, false)
+		}
+		parts = append(parts, status)
 	}
 
 	switch m.mode {
@@ -4253,7 +4285,7 @@ func (m *Model) renderBottomArea() string {
 
 	case modeClarify:
 		if req, ok := m.activeReq.(clarifyReqMsg); ok {
-			parts = append(parts, renderClarifyCard(m.sty, req, m.clarifyCursor, m.activeInputValue(), w))
+			parts = append(parts, m.renderClarifyCard(req, m.clarifyCursor, m.activeInputValue(), w))
 		}
 	case modeDispatch:
 		if req, ok := m.activeReq.(dispatchReqMsg); ok {
@@ -4265,15 +4297,17 @@ func (m *Model) renderBottomArea() string {
 		}
 	case modeOnboarding:
 		if m.onb != nil {
-			parts = append(parts, renderOnboardingCard(m.sty, m.onb, m.activeInputValue(), w, m.height))
+			parts = append(parts, m.renderOnboardingCard(m.onb, m.activeInputValue(), w, m.height))
 			if m.onb.step == onbStepColor {
-				return strings.Join(parts, "\n")
+				return m.bottomWithActivity(parts, w)
 			}
 		}
 	}
 
 	if m.mode == modeChat && m.compOpen && len(m.compItems) > 0 {
-		parts = append(parts, RenderCompletionsPopup(m.sty, m.compItems, m.compCursor, w))
+		parts = append(parts, renderCompletionsPopup(m.sty, m.compItems, m.compCursor, w, func(line string, width int) string {
+			return m.rollLine("completion", line, width, false)
+		}))
 	}
 
 	ag := m.orch.ActiveAgent()
@@ -4340,13 +4374,14 @@ func (m *Model) renderBottomArea() string {
 	for _, p := range helpPairs {
 		hStr = append(hStr, m.sty.StatusHelpKey.Render(p.k)+" "+m.sty.StatusHelpDesc.Render(p.d))
 	}
-	footer := modeBadge + "  " + strings.Join(hStr, m.sty.StatusHelpSep.Render(" · "))
-	parts = append(parts, TruncateANSI(footer, w, "…"))
+	prefix := modeBadge + "  "
+	shortcuts := strings.Join(hStr, m.sty.StatusHelpSep.Render(" · "))
+	parts = append(parts, prefix+m.rollLine("shortcuts", shortcuts, min(w, m.width)-ansi.StringWidth(prefix), false))
 	if m.chatViewport == nil {
 		parts = append(parts, m.renderHeader())
 	}
 
-	return strings.Join(parts, "\n")
+	return m.bottomWithActivity(parts, w)
 }
 
 func (m *Model) renderActiveOverlay(w, h int) string {
@@ -4362,8 +4397,7 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 		if filter == "" {
 			filter = "type to search"
 		}
-		modal := renderOverlayModal(
-			m.sty,
+		modal := m.renderOverlayModal(
 			"Themes",
 			fmt.Sprintf("Filter · %s  (%d of %d)", filter, len(m.themeList), len(m.themeNames)),
 			m.themeList,
@@ -4384,8 +4418,7 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 			swatch := lipgloss.NewStyle().Foreground(lipgloss.Color(safeColor(a.Color))).Render("■")
 			rows = append(rows, fmt.Sprintf("%s %s %-14s  %s", mark, swatch, a.Name, a.Model))
 		}
-		modal := renderOverlayModal(
-			m.sty,
+		modal := m.renderOverlayModal(
 			"Agents",
 			"Select active agent, edit config, or create a new specialist",
 			rows,
@@ -4406,11 +4439,14 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 
 	case overlaySessions:
 		var rows []string
-		for _, s := range m.sessionList {
-			rows = append(rows, fmt.Sprintf("%-28s  %-10s  %s", TruncateANSI(s.Title, 28, "…"), s.Agent, s.ModTime))
+		for i, s := range m.sessionList {
+			title := oneLine(s.Title)
+			if i != m.overlayCursor {
+				title = TruncateANSI(title, 28, "…")
+			}
+			rows = append(rows, fmt.Sprintf("%-28s  %-10s  %s", title, s.Agent, s.ModTime))
 		}
-		modal := renderOverlayModal(
-			m.sty,
+		modal := m.renderOverlayModal(
 			"Sessions",
 			"Restore a saved conversation from this team",
 			rows,
@@ -4427,6 +4463,9 @@ func (m *Model) View() string {
 	if m.quitting || !m.sizeReady {
 		return ""
 	}
+	m.rollFrame++
+	m.rollNow = time.Now()
+	m.rollVisible = false
 	if m.chatViewport != nil {
 		return m.renderChatViewport()
 	}
@@ -4442,10 +4481,7 @@ func (m *Model) View() string {
 		if h <= 0 {
 			h = 24
 		}
-		if m.toastText != "" {
-			return m.renderActiveOverlay(w, maxInt(8, h-1)) + "\n" + m.renderToastLine(w)
-		}
-		return m.renderActiveOverlay(w, h)
+		return m.renderOverlayWithActivity(w, h)
 	}
 
 	bot := m.renderBottomArea()
@@ -4798,8 +4834,7 @@ func (m *Model) ApplyResumeFlag(offset int) {
 	}
 	m.refreshPromptAndSuggestions()
 	m.replayChat(true)
-	m.toastType = toastSuccess
-	m.toastText = fmt.Sprintf("Resumed session (-r %d)", offset)
+	m.startupToast = m.showToast(toastSuccess, fmt.Sprintf("Resumed session (-r %d)", offset))
 	m.syncLayout()
 }
 

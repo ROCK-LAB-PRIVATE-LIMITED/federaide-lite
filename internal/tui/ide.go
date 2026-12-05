@@ -353,7 +353,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		case "ctrl+s":
 			return m.saveIDE(false)
 		default:
-			s.diffKey(key.String(), max(1, m.ideBodyRows(m.ideViewHeight())))
+			s.diffKey(key.String(), m.width, max(1, m.ideBodyRows(m.ideViewHeight())), m.idePreferences.CSVBorders)
 			return nil
 		}
 	}
@@ -722,7 +722,7 @@ func (m *Model) renderIDE(width, height int) string {
 	} else if len(m.ideScreens) > 1 && s.jump == nil && s.search == nil {
 		title += "  ·  Ctrl+P/N Tabs"
 	}
-	lines := []string{m.sty.HeaderTitle.Render(TruncateANSI(title, width, "…"))}
+	lines := []string{m.sty.HeaderTitle.Render(m.rollLine("ide.title", oneLine(title), width, false))}
 	if m.ideTabRows(height) != 0 {
 		lines = append(lines, m.renderIDETabs(width))
 	}
@@ -734,7 +734,12 @@ func (m *Model) renderIDE(width, height int) string {
 		}
 	}
 	if height > 1 {
-		lines = append(lines, m.sty.DialogHint.Render(TruncateANSI(footer, width, "…")))
+		if s.jump == nil {
+			footer = m.rollLine("ide.footer", oneLine(footer), width, false)
+		} else {
+			footer = TruncateANSI(footer, width, "…")
+		}
+		lines = append(lines, m.sty.DialogHint.Render(footer))
 	}
 	return strings.Join(lines, "\n")
 }

@@ -410,15 +410,17 @@ type Engine struct {
 	modelsDir  string
 	encoders   map[string]textencoding.Interface
 	sentTok    *sentences.DefaultSentenceTokenizer
+	onDownload func(EmbeddingDownload)
 }
 
-func NewEngine(dbPath string, ks *config.Keystore) (*Engine, error) {
+func NewEngine(dbPath string, ks *config.Keystore, onDownload func(EmbeddingDownload)) (*Engine, error) {
 	modelsDir := filepath.Join(config.SysDir(), "models")
 	_ = os.MkdirAll(modelsDir, 0o755)
 	e := &Engine{
 		keystore:   ks,
 		httpClient: &http.Client{Timeout: 45 * time.Second},
 		modelsDir:  modelsDir,
+		onDownload: onDownload,
 		encoders:   map[string]textencoding.Interface{},
 	}
 	if err := e.Reconnect(dbPath); err != nil {
@@ -530,7 +532,7 @@ func patchTokenizerConfig(modelsDir, modelName string) {
 	}
 }
 
-func (e *Engine) getEncoder(modelName string) (textencoding.Interface, error) {
+func (e *Engine) getEncoder(ctx context.Context, modelName string) (textencoding.Interface, error) {
 	if strings.TrimSpace(modelName) == "" {
 		modelName = config.LoadGlobalSettings().EmbeddingModel
 	}
@@ -552,10 +554,16 @@ func (e *Engine) getEncoder(modelName string) (textencoding.Interface, error) {
 		e.sentTok = tok
 	}
 
+	if err := e.downloadEmbeddingModel(ctx, modelName); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	conf := &tasks.Config{
 		ModelsDir:        e.modelsDir,
 		ModelName:        modelName,
-		DownloadPolicy:   tasks.DownloadMissing,
+		DownloadPolicy:   tasks.DownloadNever,
 		ConversionPolicy: tasks.ConvertMissing,
 	}
 	obj, err := tasks.Load[textencoding.Interface](conf)
@@ -615,7 +623,7 @@ func (e *Engine) EmbedText(ctx context.Context, text, modelName string) ([]sente
 	if localEmbeddingsDisabled.Load() {
 		return nil, errors.New("local offline embeddings are disabled on iPhone/iSH; configure an online model such as gemini-embedding-2 via /settings")
 	}
-	enc, err := e.getEncoder(resolvedModel)
+	enc, err := e.getEncoder(ctx, resolvedModel)
 	if err != nil {
 		return nil, err
 	}

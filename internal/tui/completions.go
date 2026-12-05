@@ -852,6 +852,12 @@ func ComputeCompletions(raw string, ctx CompletionContext) (tokenStart int, item
 }
 
 func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected int, maxWidth int) string {
+	return renderCompletionsPopup(sty, items, selected, maxWidth, func(text string, width int) string {
+		return TruncateANSI(text, width, "…")
+	})
+}
+
+func renderCompletionsPopup(sty Styles, items []CompletionCandidate, selected int, maxWidth int, rollSelected func(string, int) string) string {
 	if len(items) == 0 {
 		return ""
 	}
@@ -868,17 +874,16 @@ func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 		var rows []string
 		for i := start; i < end; i++ {
 			it := items[i]
-			prefix := "  "
+			line := it.Label + "  " + it.Desc
+			style := normal
 			if i == selected && !it.HintOnly {
-				prefix = "> "
-			}
-			line := TruncateANSI(prefix+it.Label+"  "+it.Desc, w, "…")
-			line += strings.Repeat(" ", max(0, w-lipgloss.Width(line)))
-			if i == selected && !it.HintOnly {
-				rows = append(rows, active.Render(line))
+				line = "> " + rollSelected(line, w-2)
+				style = active
 			} else {
-				rows = append(rows, normal.Render(line))
+				line = TruncateANSI("  "+line, w, "…")
 			}
+			line += strings.Repeat(" ", max(0, w-lipgloss.Width(line)))
+			rows = append(rows, style.Render(line))
 		}
 		return strings.Join(rows, "\n")
 	}
@@ -888,7 +893,7 @@ func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 		start = selected - maxShow + 1
 	}
 	end := minInt(len(items), start+maxShow)
-	w := minInt(maxInt(40, maxWidth-6), 96)
+	w := minInt(maxInt(8, maxWidth-6), 96)
 
 	colW := 22
 	for i := start; i < end; i++ {
@@ -904,9 +909,9 @@ func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 		lbl := TruncateANSI(it.Label, colW, "…")
 		pad := strings.Repeat(" ", maxInt(0, colW-lipgloss.Width(lbl)))
 		desc := it.Desc
-		line := lbl + pad + "  " + desc
-		line = TruncateANSI(line, w-4, "…")
 		if i == selected && !it.HintOnly {
+			pad := strings.Repeat(" ", max(0, colW-lipgloss.Width(it.Label)))
+			line := rollSelected(it.Label+pad+"  "+desc, w-4)
 			rows = append(rows, sty.PopupSelected.Width(w-2).Render(line))
 		} else {
 			lColor := sty.Palette.FgBase

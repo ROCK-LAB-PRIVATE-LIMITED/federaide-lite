@@ -124,7 +124,24 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	start = len(output)
 	output = capture.waitForAfter(t, "Columns +1 / −0 · Rows +0 / −0", start)
 	output = capture.waitForAfter(t, "+ 2", start)
-	output = capture.waitForAfter(t, "alpha → beta", start)
+	output = capture.waitForAfter(t, "beta", start)
+	diffFrame := ansi.Strip(output[start:])
+	var oldRow, newRow string
+	for _, line := range strings.Split(diffFrame, "\n") {
+		if strings.Contains(line, "alpha") {
+			oldRow = line
+		}
+		if strings.Contains(line, "beta") {
+			newRow = line
+		}
+	}
+	oldPrefix, _, _ := strings.Cut(oldRow, "alpha")
+	newPrefix, _, _ := strings.Cut(newRow, "beta")
+	if !strings.HasPrefix(oldRow, "−2 ") || !strings.HasPrefix(newRow, "+2 ") ||
+		ansi.StringWidth(oldPrefix) != ansi.StringWidth(newPrefix) ||
+		strings.Contains(oldRow, "Ada, L") || !strings.Contains(newRow, "Ada, L") {
+		t.Fatalf("expected old and new cell values on separate aligned rows: %q, %q", oldRow, newRow)
+	}
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
 	if err := os.WriteFile(csvPath, []byte(strings.Replace(newCSV, "name,team,count,tag", "name,team,count,tag,extra", 1)), 0600); err != nil {
 		t.Fatal(err)
@@ -291,6 +308,15 @@ func TestIPhoneIDEKeepsOpenFileAndChatSummary(t *testing.T) {
 	output := capture.waitFor(t, "Disk changed")
 	press(tea.KeyCtrlBackslash)
 	output = capture.waitForAfter(t, `Modified "phone.txt" (+1 / −1)`, len(output))
-	press(tea.KeyCtrlBackslash)
-	capture.waitForAfter(t, "new content", len(output))
+	start := len(output)
+	press(tea.KeyTab) // Ctrl+I in the iSH terminal.
+	output = capture.waitForAfter(t, "new content", start)
+	transition := output[start:]
+	clear := strings.Index(transition, ansi.EraseEntireScreen)
+	enter := strings.Index(transition, ansi.SetAltScreenSaveCursorMode)
+	if clear < 0 || enter < 0 || clear > enter {
+		t.Fatalf("iPhone IDE did not clear the chat screen before entering the alternate screen: %q", transition)
+	}
+	press(tea.KeyTab)
+	capture.waitForAfter(t, `Modified "phone.txt" (+1 / −1)`, len(output))
 }

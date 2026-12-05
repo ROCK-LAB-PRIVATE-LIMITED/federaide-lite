@@ -342,9 +342,6 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 
 func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, footer string, lines []string) {
 	title = "Files · " + cleanMCPText(b.dir.path)
-	if ansi.StringWidth(title) > width {
-		title = "Files · …/" + cleanMCPText(filepath.Base(b.dir.path))
-	}
 	rows := max(1, height-3)
 	if b.cursor < b.top {
 		b.top = b.cursor
@@ -379,7 +376,11 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 			}
 		}
 		indent := strings.Repeat("  ", min(entry.depth, max(0, (width-12)/2)))
-		lines = append(lines, pointer+mark+indent+branch+name)
+		prefix := pointer + mark + indent + branch
+		if i == b.cursor {
+			name = m.rollLine("browser.selected", name, width-ansi.StringWidth(prefix), false)
+		}
+		lines = append(lines, prefix+name)
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "  Empty directory")
@@ -391,7 +392,7 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 	if b.dir.limited {
 		status += "  ·  Listing limited"
 	}
-	lines = append(lines, m.sty.DialogHint.Render(TruncateANSI(status, width, "…")))
+	lines = append(lines, m.sty.DialogHint.Render(m.rollLine("browser.status", status, width, false)))
 	footer = "M Mark  Ctrl+C Copy  Ctrl+F Send"
 	return title, footer, lines
 }

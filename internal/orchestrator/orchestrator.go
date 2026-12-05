@@ -86,7 +86,13 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 	client := llm.NewClient(ks, oauth)
 	pacer := llm.NewPacer()
 	mcpMgr := mcp.NewManager(paths, ks)
-	memEngine, err := memory.NewEngine(filepath.Join(paths.TeamDir(), "episodic_memory.db"), ks)
+	var onDownload func(memory.EmbeddingDownload)
+	if observer, ok := hooks.(interface {
+		OnEmbeddingDownload(memory.EmbeddingDownload)
+	}); ok {
+		onDownload = observer.OnEmbeddingDownload
+	}
+	memEngine, err := memory.NewEngine(filepath.Join(paths.TeamDir(), "episodic_memory.db"), ks, onDownload)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to open episodic memory db: %w", err)

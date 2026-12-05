@@ -168,33 +168,76 @@ func ideCSVSide(table *ideTable, row, col int) string {
 	return table.cell(row, col)
 }
 
+// A CSV diff page is measured in display lines, which can differ from its
+// number of records when changed cells have a separate line for old values.
+type ideCSVPage struct {
+	gutter, cellWidth    int
+	headerRows, bodyRows int
+	columns              []ideCSVAxis
+}
+
+func (s *ideScreen) csvDiffPage(width, rows int, borders bool) ideCSVPage {
+	change := s.change.csv
+	page := ideCSVPage{gutter: len(strconv.Itoa(len(change.rows))) + 2, headerRows: 1}
+	page.cellWidth = max(1, min(20, width-page.gutter-1))
+	columns := max(1, (width-page.gutter)/(page.cellWidth+1))
+	s.diffColumn = min(s.diffColumn, max(0, len(change.columns)-columns))
+	page.columns = change.columns[s.diffColumn:min(s.diffColumn+columns, len(change.columns))]
+	if borders && rows >= 3 {
+		page.headerRows++
+	}
+	page.bodyRows = max(0, rows-page.headerRows)
+	return page
+}
+
+func (change *ideCSVChanges) rowHasCellEdits(row ideCSVAxis, cols []ideCSVAxis) bool {
+	if row.old < 0 || row.current < 0 {
+		return false
+	}
+	for _, col := range cols {
+		if col.old >= 0 && col.current >= 0 &&
+			ideCSVSide(change.before, row.old, col.old) != ideCSVSide(change.after, row.current, col.current) {
+			return true
+		}
+	}
+	return false
+}
+
+func (change *ideCSVChanges) pageLength(start, step int, page ideCSVPage) int {
+	left, count := page.bodyRows, 0
+	for i := start; i >= 0 && i < len(change.rows) && left > 0; i += step {
+		height := 1
+		if page.bodyRows > 1 && change.rowHasCellEdits(change.rows[i], page.columns) {
+			height++
+		}
+		if height > left {
+			break
+		}
+		left -= height
+		count++
+	}
+	return count
+}
+
 func (s *ideScreen) renderCSVChanges(sty Styles, width, rows int, borders bool) []string {
 	change := s.change.csv
 	if len(change.columns) == 0 || rows == 0 {
 		return []string{sty.DialogHint.Render("Empty CSV")}
 	}
-	gutter := len(strconv.Itoa(len(change.rows))) + 2
-	cellWidth := max(1, min(20, width-gutter-1))
-	columns := max(1, (width-gutter)/(cellWidth+1))
-	headerRows := 1
+	page := s.csvDiffPage(width, rows, borders)
+	lastPage := len(change.rows) - change.pageLength(len(change.rows)-1, -1, page)
+	s.diffOffset = min(s.diffOffset, lastPage)
+	end := s.diffOffset + change.pageLength(s.diffOffset, 1, page)
 	separator := " "
 	if borders {
 		separator = sty.Divider.Render("│")
-		if rows >= 3 {
-			headerRows++
-		}
 	}
-	bodyRows := max(1, rows-headerRows)
-	s.diffOffset = min(s.diffOffset, max(0, len(change.rows)-bodyRows))
-	s.diffColumn = min(s.diffColumn, max(0, len(change.columns)-columns))
 	current := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase))
 	added := filledStyle(sty.Palette.DiffInsertCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffInsertFg))
 	removed := filledStyle(sty.Palette.DiffDeleteCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg))
-	edited := current.Foreground(lipgloss.Color(sty.Palette.Warning))
-	visibleCols := change.columns[s.diffColumn:min(s.diffColumn+columns, len(change.columns))]
 	var line strings.Builder
-	line.WriteString(strings.Repeat(" ", gutter))
-	for _, col := range visibleCols {
+	line.WriteString(strings.Repeat(" ", page.gutter))
+	for _, col := range page.columns {
 		label, style := strconv.Itoa(col.current+1), sty.DialogHint
 		switch {
 		case col.old < 0:
@@ -203,39 +246,52 @@ func (s *ideScreen) renderCSVChanges(sty Styles, width, rows int, borders bool) 
 			label, style = "− "+strconv.Itoa(col.old+1), removed
 		}
 		line.WriteString(separator)
-		line.WriteString(style.Render(ideTableCellText(label, cellWidth)))
+		line.WriteString(style.Render(ideTableCellText(label, page.cellWidth)))
 	}
 	out := []string{line.String()}
-	if headerRows == 2 {
-		out = append(out, sty.Divider.Render(strings.Repeat("─", min(width, gutter+len(visibleCols)*(cellWidth+1)))))
+	if page.headerRows == 2 {
+		out = append(out, sty.Divider.Render(strings.Repeat("─", min(width, page.gutter+len(page.columns)*(page.cellWidth+1)))))
 	}
-	for _, row := range change.rows[s.diffOffset:min(s.diffOffset+bodyRows, len(change.rows))] {
+	for _, row := range change.rows[s.diffOffset:end] {
+		edited := change.rowHasCellEdits(row, page.columns)
+		if page.bodyRows > 1 && edited {
+			line.Reset()
+			line.WriteString(sty.DialogHint.Render(fmt.Sprintf("−%*d ", page.gutter-2, row.old+1)))
+			for _, col := range page.columns {
+				line.WriteString(separator)
+				old := ideCSVSide(change.before, row.old, col.old)
+				if col.old >= 0 && col.current >= 0 && old != ideCSVSide(change.after, row.current, col.current) {
+					line.WriteString(removed.Render(ideTableCellText(old, page.cellWidth)))
+				} else {
+					line.WriteString(strings.Repeat(" ", page.cellWidth))
+				}
+			}
+			out = append(out, line.String())
+		}
+
 		line.Reset()
 		number, mark := row.current+1, " "
-		if row.old < 0 {
+		switch {
+		case row.old < 0:
 			mark = "+"
-		} else if row.current < 0 {
+		case row.current < 0:
 			number, mark = row.old+1, "−"
+		case edited:
+			mark = "+"
 		}
-		line.WriteString(sty.DialogHint.Render(fmt.Sprintf("%s%*d ", mark, gutter-2, number)))
-		for _, col := range visibleCols {
-			a := ideCSVSide(change.before, row.old, col.old)
-			b := ideCSVSide(change.after, row.current, col.current)
-			text, style := b, current
+		line.WriteString(sty.DialogHint.Render(fmt.Sprintf("%s%*d ", mark, page.gutter-2, number)))
+		for _, col := range page.columns {
+			old := ideCSVSide(change.before, row.old, col.old)
+			text := ideCSVSide(change.after, row.current, col.current)
+			style := current
 			switch {
 			case row.current < 0 || col.current < 0:
-				text, style = a, removed
-			case row.old < 0 || col.old < 0:
+				text, style = old, removed
+			case row.old < 0 || col.old < 0 || old != text:
 				style = added
-			case a != b:
-				// Keep both sides visible even for long fields.
-				half := max(1, (cellWidth-3)/2)
-				left := strings.TrimRight(ideTableCellText(a, half), " ")
-				right := strings.TrimRight(ideTableCellText(b, half), " ")
-				text, style = left+" → "+right, edited
 			}
 			line.WriteString(separator)
-			line.WriteString(style.Render(ideTableCellText(text, cellWidth)))
+			line.WriteString(style.Render(ideTableCellText(text, page.cellWidth)))
 		}
 		out = append(out, line.String())
 	}

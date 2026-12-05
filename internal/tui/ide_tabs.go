@@ -10,7 +10,7 @@ import (
 
 type ideTabLabel struct {
 	screen *ideScreen
-	text   string
+	label  string
 	width  int
 }
 
@@ -26,15 +26,7 @@ func (m *Model) ideBodyRows(height int) int {
 }
 
 func (m *Model) ideViewHeight() int {
-	if m.toastText != "" {
-		if m.chatViewport == nil {
-			return max(8, m.height-1)
-		}
-		if m.height > 1 {
-			return m.height - 1
-		}
-	}
-	return m.height
+	return m.height - min(m.activityRows(), max(0, m.height-1))
 }
 
 func (m *Model) ideTabs(width int) (tabs []ideTabLabel, leading, trailing bool) {
@@ -75,16 +67,7 @@ func (m *Model) ideTabs(width int) (tabs []ideTabLabel, leading, trailing bool) 
 			}
 		}
 		w := max(1, available/(count-len(tabs)))
-		padding := ""
-		if w > 2 {
-			padding = " "
-			if s == m.ide && w >= 5 {
-				padding = "▸ "
-			}
-		}
-		text := padding + TruncateANSI(label, max(1, w-lipgloss.Width(padding)-1), "…")
-		text += strings.Repeat(" ", max(0, w-lipgloss.Width(text)))
-		tabs = append(tabs, ideTabLabel{screen: s, text: text, width: w})
+		tabs = append(tabs, ideTabLabel{screen: s, label: label, width: w})
 		available -= w
 	}
 	return tabs, leading, trailing
@@ -103,11 +86,24 @@ func (m *Model) renderIDETabs(width int) string {
 		if i > 0 {
 			row.WriteByte(' ')
 		}
-		if tab.screen == m.ide {
-			row.WriteString(active.Render(tab.text))
-		} else {
-			row.WriteString(inactive.Render(tab.text))
+		padding := ""
+		if tab.width > 2 {
+			padding = " "
+			if tab.screen == m.ide && tab.width >= 5 {
+				padding = "▸ "
+			}
 		}
+		available := max(1, tab.width-lipgloss.Width(padding)-1)
+		style := inactive
+		var text string
+		if tab.screen == m.ide {
+			style = active
+			text = m.rollLine("ide.tab", tab.label, available, false)
+		} else {
+			text = TruncateANSI(tab.label, available, "…")
+		}
+		text = padding + text
+		row.WriteString(style.Width(tab.width).Render(text))
 	}
 	if trailing {
 		row.WriteString(m.sty.DialogHint.Render("›"))

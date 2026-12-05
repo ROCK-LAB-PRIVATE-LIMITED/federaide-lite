@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/rock-lab/fedlite/internal/config"
 )
 
@@ -172,14 +173,19 @@ func (m *Model) renderToolPicker(w, h int) string {
 		} else if item.alwaysSafe || permission == config.ToolSafe {
 			mark = m.sty.ToolSuccess.Bold(true).Render("✓")
 		}
-		lines = append(lines, pointer+mark+" "+item.label)
+		prefix := pointer + mark + " "
+		label := item.label
+		if index+start == p.cursor {
+			label = m.rollLine("tools.selected", label, w-lipgloss.Width(prefix), false)
+		}
+		lines = append(lines, prefix+label)
 	}
 	saveHint := "Ctrl+S Save   Esc Cancel"
 	if p.saving {
 		saveHint = "Saving…"
 	}
 	lines = append(lines, "", "✓ Safe   · Armed modes   ✗ Disabled",
-		"↑/↓ Move   Space Safe   D Disable", saveHint)
+		m.rollLine("tools.shortcuts", "↑/↓ Move   Space Safe   D Disable", w, false), saveHint)
 	for i, line := range lines {
 		lines[i] = TruncateANSI(line, w, "…")
 	}

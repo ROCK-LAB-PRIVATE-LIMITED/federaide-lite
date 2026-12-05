@@ -79,12 +79,7 @@ func (m *Model) renderChatViewport() string {
 	vp.visible = nil
 	w, h := max(1, m.width), max(1, m.height)
 	if m.overlay != overlayNone {
-		if m.toastText != "" && h > 1 {
-			body := desktopLines(m.renderActiveOverlay(w, h-1), w)
-			return strings.Join(append(body[:min(len(body), h-1)], m.renderToastLine(w)), "\n")
-		}
-		body := desktopLines(m.renderActiveOverlay(w, h), w)
-		return strings.Join(body[:min(len(body), h)], "\n")
+		return m.renderOverlayWithActivity(w, h)
 	}
 
 	bottom := desktopLines(m.renderBottomArea(), w)
@@ -138,7 +133,7 @@ func (m *Model) renderChatViewport() string {
 				Padding(0, 1).
 				Bold(true).
 				Render("↓ Jump to latest (Esc)")
-			bottom = append([]string{TruncateANSI(jump, w, "…")}, bottom...)
+			bottom = append([]string{m.rollLine("follow-chat", jump, w, false)}, bottom...)
 		}
 	}
 
