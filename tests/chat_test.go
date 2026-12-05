@@ -96,10 +96,10 @@ func TestChatInputBorderSettings(t *testing.T) {
 			t.Fatalf("composer did not render the %q edge", edge)
 		}
 	}
-	checkBorder(&m, "╔════")
+	checkBorder(&m, "╭────")
 	_, options := tui.ComputeCompletions("/settings input_border ", tui.CompletionContext{})
-	if len(options) != 3 {
-		t.Fatalf("expected three input border options, got %v", options)
+	if len(options) != 4 {
+		t.Fatalf("expected four input border options, got %v", options)
 	}
 
 	for _, tc := range []struct{ style, edge string }{
@@ -117,12 +117,14 @@ func TestChatInputBorderSettings(t *testing.T) {
 	checkBorder(&m, "╭────")
 	submit("/theme rose-pine")
 	checkBorder(&m, "╭────")
+	submit("/settings input_border double")
 	restarted := tui.NewModel(orch, hooks)
 	restarted.Update(size)
-	checkBorder(&restarted, "╭────")
+	checkBorder(&restarted, "╔════")
 	submit("/settings")
-	if !strings.Contains(ansi.Strip(m.View()), "Input Border") {
-		t.Fatal("settings form did not show the input border selector")
+	frame := ansi.Strip(m.View())
+	if !strings.Contains(frame, "Input Border") || !strings.Contains(frame, "Input Highlight") {
+		t.Fatal("settings form did not show the input appearance controls")
 	}
 }
 

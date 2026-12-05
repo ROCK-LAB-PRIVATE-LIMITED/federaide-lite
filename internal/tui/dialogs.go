@@ -42,6 +42,7 @@ const (
 	overlayInnerLife
 	overlayAgentForm
 	overlaySettingsForm
+	overlayHighlight
 	overlayMCP
 	overlayTools
 	overlayIDE

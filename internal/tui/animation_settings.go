@@ -1,0 +1,122 @@
+package tui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
+	"github.com/rock-lab/fedlite/internal/config"
+)
+
+type animationParameter struct {
+	key, title string
+	value      *int
+	minimum    int
+}
+
+func animationParameters(a *config.AnimationSettings) []animationParameter {
+	return []animationParameter{
+		{"start_delay_ms", "Delay before scrolling", &a.StartDelayMS, 0},
+		{"step_ms", "Time per column", &a.StepMS, 1},
+		{"iphone_step_ms", "Time per column on iPhone/iSH", &a.IPhoneStepMS, 1},
+		{"repeat_delay_ms", "Pause between passes", &a.RepeatDelayMS, 0},
+	}
+}
+
+func (p animationParameter) parse(raw string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < p.minimum || n > config.MaxAnimationMillis {
+		return 0, fmt.Errorf("enter a whole number from %d to %d ms", p.minimum, config.MaxAnimationMillis)
+	}
+	return n, nil
+}
+
+func (sf *settingsFormState) animationGroup(a config.AnimationSettings, title string) *huh.Group {
+	params := animationParameters(&a)
+	sf.animationValues = make([]string, len(params))
+	fields := make([]huh.Field, 0, len(params))
+	for i, p := range params {
+		sf.animationValues[i] = strconv.Itoa(*p.value)
+		fields = append(fields, huh.NewInput().Title(p.title+" (ms)").Value(&sf.animationValues[i]).
+			Validate(func(raw string) error {
+				_, err := p.parse(raw)
+				return err
+			}))
+	}
+	return huh.NewGroup(fields...).Title(title)
+}
+
+func (sf *settingsFormState) applyAnimationValues(a *config.AnimationSettings) error {
+	for i, p := range animationParameters(a) {
+		n, err := p.parse(sf.animationValues[i])
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.key, err)
+		}
+		*p.value = n
+	}
+	return nil
+}
+
+func (m *Model) applyAnimationSettings(a config.AnimationSettings) {
+	if m.animation != a {
+		m.animation = a
+		clear(m.rollingLines)
+	}
+}
+
+func (m *Model) saveAnimationSettings(gs config.GlobalSettings, message string) tea.Cmd {
+	if err := config.SaveGlobalSettings(gs); err != nil {
+		return m.showToast(toastError, "Save failed: "+err.Error())
+	}
+	m.applyAnimationSettings(gs.Animation)
+	return m.showToast(toastSuccess, message)
+}
+
+const animationSettingsUsage = "/settings animation parameters <key> <ms>"
+
+func formatAnimationSettings(a config.AnimationSettings) string {
+	var summary strings.Builder
+	summary.WriteString("Animation Parameters")
+	for _, p := range animationParameters(&a) {
+		fmt.Fprintf(&summary, "\n%s = %d ms", p.key, *p.value)
+	}
+	summary.WriteString("\n\n" + animationSettingsUsage)
+	return summary.String()
+}
+
+func (m *Model) handleAnimationSettings(args []string) tea.Cmd {
+	if len(args) > 0 && strings.EqualFold(args[0], "parameters") {
+		args = args[1:]
+	}
+	gs := config.LoadGlobalSettings()
+	if len(args) == 0 && !iphoneMode.Load() {
+		sf := &settingsFormState{animationOnly: true}
+		sf.form = huh.NewForm(sf.animationGroup(gs.Animation, ""))
+		return m.openSettingsForm(sf)
+	}
+	if len(args) == 0 || len(args) == 1 && strings.EqualFold(args[0], "list") {
+		m.appendLog("Settings", formatAnimationSettings(gs.Animation))
+		return nil
+	}
+	if len(args) > 2 {
+		return m.showToast(toastError, "Usage "+animationSettingsUsage)
+	}
+	for _, p := range animationParameters(&gs.Animation) {
+		if !strings.EqualFold(p.key, args[0]) {
+			continue
+		}
+		if len(args) == 1 {
+			m.appendLog("Settings", fmt.Sprintf("%s = %d ms\n/settings animation parameters %s <ms>", p.key, *p.value, p.key))
+			return nil
+		}
+		n, err := p.parse(args[1])
+		if err != nil {
+			return m.showToast(toastError, p.key+" "+err.Error())
+		}
+		*p.value = n
+		return m.saveAnimationSettings(gs, fmt.Sprintf("Updated %s = %d ms", p.key, n))
+	}
+	return m.showToast(toastError, "Unknown animation parameter "+args[0])
+}

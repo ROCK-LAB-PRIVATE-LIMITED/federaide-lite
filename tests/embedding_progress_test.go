@@ -108,13 +108,13 @@ func TestEmbeddingDownloadProgressAndPartialCache(t *testing.T) {
 func TestEmbeddingProgressAndRollingNotification(t *testing.T) {
 	m, _, hooks := newChatTestModel(t)
 	p, capture := startIDEWorkspaceTest(t, &m, hooks)
-	const first = "fixture/" + "long-embedding-model-name-ending-in-" + "FIRST-NOTICE-END"
+	const first = "fixture/model-ending-in-FIRST-NOTICE-END"
 	hooks.OnEmbeddingDownload(memory.EmbeddingDownload{
 		Model: first, File: "pytorch_model.bin", Index: 2, Files: 4, Bytes: 4 << 20, Total: 8 << 20,
 	})
 	capture.waitFor(t, "50%  4.0 MiB/8.0 MiB")
 
-	p.Send(tea.WindowSizeMsg{Width: 54, Height: 20})
+	p.Send(tea.WindowSizeMsg{Width: 60, Height: 20})
 	before := len(capture.contents())
 	hooks.OnEmbeddingDownload(memory.EmbeddingDownload{Model: first, Done: true})
 	hooks.OnEmbeddingDownload(memory.EmbeddingDownload{Model: "SECOND-NOTICE", Done: true})

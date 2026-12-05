@@ -24,9 +24,11 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/doug/termtex"
 )
 
@@ -72,6 +74,28 @@ var (
 		"True": true, "False": true, "self": true,
 	}
 )
+
+// Render external text as text rather than letting it change the terminal
+// state behind the renderer. Apply theme styles and links after this step.
+func safeChatText(text string) string {
+	isControl := func(r rune) bool {
+		return r != '\n' && r != '\t' && unicode.IsControl(r)
+	}
+	if strings.IndexFunc(text, func(r rune) bool { return r == unicode.ReplacementChar || isControl(r) }) < 0 {
+		return text
+	}
+	text = ansi.Strip(text)
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if r == '\r' {
+			return '\n'
+		}
+		if isControl(r) {
+			return -1
+		}
+		return r
+	}, text)
+}
 
 func RenderMarkdown(sty Styles, content string, width int) string {
 	return renderMarkdownInternal(sty, content, width, false)
@@ -121,8 +145,7 @@ func renderMarkdownInternal(sty Styles, content string, width int, quiet bool) s
 	if width < 16 {
 		width = 16
 	}
-	norm := strings.ReplaceAll(content, "\r\n", "\n")
-	lines := strings.Split(norm, "\n")
+	lines := strings.Split(safeChatText(content), "\n")
 
 	var blocks []string
 	inFence := false
@@ -688,8 +711,12 @@ func highlightCodeLine(sty Styles, line string, quiet bool) string {
 	return b.String()
 }
 
-func RenderCodePreview(sty Styles, path, content string, width int, maxLines int, expanded bool) string {
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+func RenderCodePreview(sty Styles, _ string, content string, width int, maxLines int, expanded bool) string {
+	return renderToolLines(codePreviewLines(sty, content, width, maxLines, expanded))
+}
+
+func codePreviewLines(sty Styles, content string, width, maxLines int, expanded bool) []chatLine {
+	lines := strings.Split(safeChatText(content), "\n")
 	total := len(lines)
 	limit := total
 	if !expanded && maxLines > 0 && total > maxLines+1 {
@@ -701,29 +728,25 @@ func RenderCodePreview(sty Styles, path, content string, width int, maxLines int
 	numSt := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle))
 	sepSt := sty.Divider.Render("│ ")
 
-	var out []string
+	var out []chatLine
 	for i := 0; i < limit; i++ {
 		num := numSt.Render(fmt.Sprintf("%*d ", numW, i+1))
 		raw := strings.ReplaceAll(lines[i], "\t", "    ")
 		if lipgloss.Width(raw) > codeW {
 			raw = TruncateANSI(raw, codeW, "…")
 		}
-		out = append(out, num+sepSt+highlightCodeLine(sty, raw, false))
+		out = append(out, chatLine{text: num + sepSt + highlightCodeLine(sty, raw, false)})
 	}
-	if !expanded && total > limit {
-		out = append(out, lipgloss.NewStyle().
-			Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).
-			Italic(true).
-			Render(fmt.Sprintf("… (%d more lines — ctrl+e to expand)", total-limit)))
+	if hidden := total - limit; hidden > 0 {
+		out = append(out, expandHintLine(sty, hidden, "lines", width))
 	}
-	_ = path
-	return strings.Join(out, "\n")
+	return out
 }
 
 func FormatCondensedDiffHeader(sty Styles, filePath string, added, removed, width int) string {
 	label := "~ Edit "
-	if strings.TrimSpace(filePath) != "" {
-		label = "~ " + strings.TrimSpace(filePath) + " "
+	if path := oneLine(safeChatText(filePath)); path != "" {
+		label = "~ " + path + " "
 	}
 	total := added + removed
 	var plusLen, minusLen int
@@ -765,8 +788,8 @@ func FormatNewFileDiffHeader(sty Styles, filePath, content string, width int) st
 	added := len(lines)
 	barLen := minInt(20, maxInt(1, added))
 	label := "+ New File "
-	if strings.TrimSpace(filePath) != "" {
-		label = "+ " + strings.TrimSpace(filePath) + " "
+	if path := oneLine(safeChatText(filePath)); path != "" {
+		label = "+ " + path + " "
 	}
 	addSt := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Bold(true)
 	cntSt := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle))
@@ -779,6 +802,10 @@ func RenderDiff(sty Styles, oldText, newText string, width int, expanded bool) s
 }
 
 func RenderDiffWithPath(sty Styles, filePath, oldText, newText string, width int, expanded bool) string {
+	return renderToolLines(diffPreviewLines(sty, filePath, oldText, newText, width, expanded))
+}
+
+func diffPreviewLines(sty Styles, filePath, oldText, newText string, width int, expanded bool) []chatLine {
 	oldLines := strings.Split(strings.ReplaceAll(oldText, "\r\n", "\n"), "\n")
 	newLines := strings.Split(strings.ReplaceAll(newText, "\r\n", "\n"), "\n")
 
@@ -853,72 +880,91 @@ func RenderDiffWithPath(sty Styles, filePath, oldText, newText string, width int
 	codeW := maxInt(16, width-6)
 	deleteCode := filledStyle(sty.Palette.DiffDeleteCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg)).Width(codeW)
 	insertCode := filledStyle(sty.Palette.DiffInsertCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Width(codeW)
-	out := []string{FormatCondensedDiffHeader(sty, filePath, added, removed, width)}
+	out := []chatLine{{text: FormatCondensedDiffHeader(sty, filePath, added, removed, width)}}
 	for k := 0; k < limit; k++ {
 		r := rows[k]
-		txt := strings.ReplaceAll(r.text, "\t", "    ")
+		txt := strings.ReplaceAll(safeChatText(r.text), "\t", "    ")
 		txt = TruncateANSI(txt, codeW-2, "…")
 		switch r.kind {
 		case '-':
 			gut := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg)).Background(lipgloss.Color(sty.Palette.DiffDeleteGutBg)).Padding(0, 1).Render(fmt.Sprintf("%2d", r.num))
 			code := deleteCode.Render("- " + txt)
-			out = append(out, gut+code)
+			out = append(out, chatLine{text: gut + code})
 		case '+':
 			gut := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Background(lipgloss.Color(sty.Palette.DiffInsertGutBg)).Padding(0, 1).Render(fmt.Sprintf("%2d", r.num))
 			code := insertCode.Render("+ " + txt)
-			out = append(out, gut+code)
+			out = append(out, chatLine{text: gut + code})
 		default:
 			gut := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle)).Padding(0, 1).Render(fmt.Sprintf("%2d", r.num))
 			code := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).Render("  " + txt)
-			out = append(out, gut+code)
+			out = append(out, chatLine{text: gut + code})
 		}
 	}
-	if !expanded && len(rows) > limit {
-		out = append(out, lipgloss.NewStyle().
-			Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).
-			Italic(true).
-			Render(fmt.Sprintf("… (%d more diff lines — ctrl+e to expand)", len(rows)-limit)))
+	if hidden := len(rows) - limit; hidden > 0 {
+		out = append(out, expandHintLine(sty, hidden, "diff lines", width))
+	}
+	return out
+}
+
+func expandHintLine(sty Styles, hidden int, kind string, width int) chatLine {
+	return chatLine{
+		text:   fmt.Sprintf("… (%d more %s — ctrl+e to expand)", hidden, kind),
+		style:  lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).Italic(true),
+		width:  max(1, width),
+		scroll: true,
+	}
+}
+
+func RenderToolOutput(sty Styles, content string, width int, expanded bool) string {
+	return renderToolLines(appendToolOutput(nil, sty, content, width, expanded))
+}
+
+func renderToolLines(lines []chatLine) string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		if line.scroll {
+			out[i] = line.style.Render(line.text)
+		} else {
+			out[i] = line.preview()
+		}
 	}
 	return strings.Join(out, "\n")
 }
 
-func RenderToolOutput(sty Styles, content string, width int, expanded bool) string {
-	trimmed := strings.TrimSpace(content)
+func appendToolOutput(out []chatLine, sty Styles, content string, width int, expanded bool) []chatLine {
+	trimmed := strings.TrimSpace(safeChatText(content))
 	if trimmed == "" {
-		return ""
+		return out
 	}
 	var raw json.RawMessage
 	if json.Unmarshal([]byte(trimmed), &raw) == nil {
 		if pretty, err := json.MarshalIndent(raw, "", "  "); err == nil {
-			return RenderCodePreview(sty, "result.json", string(pretty), width, 10, expanded)
+			return append(out, codePreviewLines(sty, string(pretty), width, 10, expanded)...)
 		}
 	}
 
-	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+	lines := strings.Split(trimmed, "\n")
 	limit := len(lines)
 	if !expanded && limit > 11 {
 		limit = 10
 	}
-	var out []string
-	lineSt := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
-	for i := 0; i < limit; i++ {
-		rawLn := strings.ReplaceAll(lines[i], "\t", "    ")
+
+	lineWidth := max(1, width-2)
+	style := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
+	for _, line := range lines[:limit] {
+		raw := strings.ReplaceAll(line, "\t", "    ")
 		if expanded {
-			for _, seg := range wrapPlainLine(rawLn, maxInt(10, width-2)) {
-				out = append(out, lineSt.Render(seg))
+			for _, seg := range wrapPlainLine(raw, lineWidth) {
+				out = append(out, chatLine{text: style.Render(seg)})
 			}
 		} else {
-			ln := TruncateANSI(rawLn, maxInt(10, width-2), "…")
-			out = append(out, lineSt.Render(ln))
+			out = append(out, chatLine{text: raw, style: style, width: lineWidth})
 		}
 	}
-	if !expanded && len(lines) > limit {
-		out = append(out, lipgloss.NewStyle().
-			Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).
-			Italic(true).
-			Render(fmt.Sprintf("… (%d more lines — ctrl+e to expand)", len(lines)-limit)))
+	if hidden := len(lines) - limit; hidden > 0 {
+		out = append(out, expandHintLine(sty, hidden, "lines", lineWidth))
 	}
-	return strings.Join(out, "\n")
+	return out
 }
 
 func PrettyToolName(raw string) string {

@@ -33,6 +33,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/debuglog"
 	"github.com/rock-lab/fedlite/internal/gitauth"
+	"github.com/rock-lab/fedlite/internal/memory"
 	"github.com/rock-lab/fedlite/internal/orchestrator"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
@@ -156,6 +157,9 @@ func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 }
 
 func RunCLI(opts CLIOptions) {
+	if len(os.Args) >= 2 && os.Args[1] == "--convert-embedding-model" {
+		os.Exit(memory.RunEmbeddingConversionWorker(os.Args[2:]))
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "--render-image" {
 		os.Exit(tools.RunImageRenderWorker(os.Args[2:]))
 	}
@@ -267,6 +271,9 @@ func RunCLI(opts CLIOptions) {
 		_, _ = os.Stdout.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
 	}
 	_, err = p.Run()
+	if model.reindex != nil {
+		model.reindex.cancel()
+	}
 	model.shutdownIDE()
 	if model.idePreferencesRevision > 0 {
 		if saveErr := model.idePreferencesWriter.save(*model.idePreferences, model.idePreferencesRevision); saveErr != nil {

@@ -34,10 +34,10 @@ func composerBorder(style string) lipgloss.Border {
 	switch style {
 	case config.InputBorderBold:
 		return lipgloss.ThickBorder()
-	case config.InputBorderRounded:
-		return lipgloss.RoundedBorder()
-	default:
+	case config.InputBorderDouble:
 		return lipgloss.DoubleBorder()
+	default:
+		return lipgloss.RoundedBorder()
 	}
 }
 
@@ -125,6 +125,7 @@ type Styles struct {
 	ToolWarnTag  lipgloss.Style
 
 	ComposerBox    lipgloss.Style
+	ComposerFill   lipgloss.Style
 	ComposerPrompt lipgloss.Style
 	Panel          lipgloss.Style
 	PopupBox       lipgloss.Style
@@ -138,6 +139,12 @@ type Styles struct {
 	DialogWarn  lipgloss.Style
 	DialogErr   lipgloss.Style
 	DialogHint  lipgloss.Style
+
+	userMessageHighlight  string
+	userMessageFill       lipgloss.Style
+	agentMessageHighlight string
+	agentMessageFill      lipgloss.Style
+	agentMessageInk       string
 }
 
 var builtinPalettes = map[string]ThemePalette{
@@ -452,6 +459,7 @@ func buildStyles(p ThemePalette) Styles {
 		ToolWarnTag:  lipgloss.NewStyle().Background(lipgloss.Color(p.Attention)).Foreground(lipgloss.Color(ContrastInk(p.Attention, p.OnPrimary, p.FgBase))).Padding(0, 1).Bold(true),
 
 		ComposerBox:    lipgloss.NewStyle().Padding(1),
+		ComposerFill:   filledStyle(p.BgLessVisible).Padding(1),
 		ComposerPrompt: lipgloss.NewStyle().Bold(true),
 		Panel:          filledStyle(p.BgBase).Foreground(lipgloss.Color(p.FgBase)),
 		PopupBox:       filledStyle(p.BgLeastVisible).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(p.Primary)).Padding(0, 1),
@@ -466,6 +474,39 @@ func buildStyles(p ThemePalette) Styles {
 		DialogErr:   lipgloss.NewStyle().Foreground(lipgloss.Color(p.Destructive)).Bold(true),
 		DialogHint:  lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle)),
 	}
+}
+
+func (s *Styles) setMessageHighlights(user, agent string) bool {
+	if user == config.HighlightColorOff {
+		user = ""
+	}
+	if agent == config.HighlightColorOff {
+		agent = ""
+	}
+	changed := false
+	if s.userMessageHighlight != user {
+		s.userMessageHighlight = user
+		style, _ := messageHighlightStyle(s.Palette, user)
+		s.userMessageFill = style.Bold(true)
+		changed = true
+	}
+	if s.agentMessageHighlight != agent {
+		s.agentMessageHighlight = agent
+		s.agentMessageFill, s.agentMessageInk = messageHighlightStyle(s.Palette, agent)
+		changed = true
+	}
+	return changed
+}
+
+func messageHighlightStyle(p ThemePalette, color string) (lipgloss.Style, string) {
+	if color == "" || color == config.HighlightColorOff {
+		return lipgloss.NewStyle(), p.FgBase
+	}
+	if color == config.HighlightColorTheme {
+		return filledStyle(p.BgLessVisible).Foreground(lipgloss.Color(p.FgBase)), p.FgBase
+	}
+	ink := ContrastInk(color, "#000000", "#ffffff")
+	return filledStyle(color).Foreground(lipgloss.Color(ink)), ink
 }
 
 func parseHexRGB(h string) (r, g, b float64, ok bool) {

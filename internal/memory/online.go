@@ -791,12 +791,13 @@ type rawHistMsg struct {
 }
 
 type ReindexProgress struct {
-	Done     int
-	Total    int
-	Embedded int
-	Skipped  int
-	WaitSecs int
-	WaitNote string
+	Preparing bool
+	Done      int
+	Total     int
+	Embedded  int
+	Skipped   int
+	WaitSecs  int
+	WaitNote  string
 }
 
 type ReindexResult struct {
@@ -953,6 +954,15 @@ func (e *Engine) ReindexAllSessionsProgress(
 			skipped++
 		} else {
 			pending = append(pending, t)
+		}
+	}
+
+	if st.ResolvedProvider == "local" && len(pending) > 0 {
+		if onProgress != nil {
+			onProgress(ReindexProgress{Preparing: true, Done: skipped, Total: total, Skipped: skipped})
+		}
+		if _, err := e.getEncoder(ctx, st.Model); err != nil {
+			return ReindexResult{Skipped: skipped, Total: total}, err
 		}
 	}
 

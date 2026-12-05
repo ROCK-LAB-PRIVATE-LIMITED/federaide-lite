@@ -7,8 +7,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
@@ -96,7 +99,7 @@ func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 		t.Helper()
 		lines := strings.Split(m.View(), "\n")
 		for i, line := range lines {
-			if !strings.HasPrefix(ansi.Strip(line), "╔") {
+			if !strings.HasPrefix(ansi.Strip(line), "╭") {
 				continue
 			}
 			if i+5 >= len(lines) {
@@ -110,8 +113,8 @@ func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 				!strings.Contains(lines[i+3], text.Render("Continuation")) {
 				t.Fatalf("composer style or prompts did not match:\n%q", lines[i:i+6])
 			}
-			if strings.Trim(ansi.Strip(lines[i+1]), "║ ") != "" ||
-				strings.Trim(ansi.Strip(lines[i+4]), "║ ") != "" || !strings.HasPrefix(ansi.Strip(lines[i+5]), "╚") {
+			if strings.Trim(ansi.Strip(lines[i+1]), "│ ") != "" ||
+				strings.Trim(ansi.Strip(lines[i+4]), "│ ") != "" || !strings.HasPrefix(ansi.Strip(lines[i+5]), "╰") {
 				t.Fatal("expected one blank row above and below the text inside the composer")
 			}
 			if strings.Contains(strings.Join(lines[i:i+6], "\n"), "48;2;") {
@@ -119,7 +122,7 @@ func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 			}
 			return
 		}
-		t.Fatal("no double-line composer border")
+		t.Fatal("no thin rounded composer border")
 	}
 
 	typeDraft := func() {
@@ -142,6 +145,214 @@ func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 	checkComposer("38;2;68;85;102", tui.LoadTheme("kitt").Palette)
 }
 
+func TestComposerHighlightCanBeUsedWithOrWithoutBorder(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	m, orch, hooks := newChatTestModel(t)
+	size := tea.WindowSizeMsg{Width: 80, Height: 24}
+	m.Update(size)
+	submit := func(raw string) {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(raw)})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	check := func(t *testing.T, model *tui.Model, border, highlight bool) {
+		t.Helper()
+		lines := strings.Split(model.View(), "\n")
+		for i, line := range lines {
+			plain := ansi.Strip(line)
+			if !strings.Contains(plain, " >> Message,") {
+				continue
+			}
+			if got := strings.HasPrefix(plain, "│"); got != border {
+				t.Fatalf("composer border = %t, want %t in %q", got, border, plain)
+			}
+			if got := strings.Contains(line, "48;2;"); got != highlight {
+				t.Fatalf("composer highlight = %t, want %t in %q", got, highlight, line)
+			}
+			if highlight {
+				p := tui.LoadTheme(orch.Paths.LoadTeamSettings().Theme).Palette
+				bg, _, _ := strings.Cut(lipgloss.NewStyle().Background(lipgloss.Color(p.BgLessVisible)).Render(" "), " ")
+				if !strings.Contains(line, bg) || ansi.StringWidth(line) != size.Width {
+					t.Fatalf("highlight did not fill the composer with the theme color: %q", line)
+				}
+				checkPanelBackground(t, strings.Join(lines[i-1:i+2], "\n"), "")
+			}
+			return
+		}
+		t.Fatalf("missing composer in:\n%s", model.View())
+	}
+
+	check(t, &m, true, false)
+	submit("/settings input_highlight true")
+	check(t, &m, true, true)
+	submit("/settings input_highlight false")
+	check(t, &m, true, false)
+	submit("/settings input_border none")
+	check(t, &m, false, true)
+	submit("/settings input_highlight false")
+	check(t, &m, false, true)
+	if got := config.LoadGlobalSettings(); got.InputBorder != config.InputBorderNone || !got.InputHighlight {
+		t.Fatalf("borderless style did not save with highlight enabled: %+v", got)
+	}
+	submit("/theme kitt")
+	check(t, &m, false, true)
+	t.Run("iPhone reload", func(t *testing.T) {
+		if err := orch.Keystore.SetAgentAPIKey(orch.ActiveAgent().Name, false, "test-key"); err != nil {
+			t.Fatal(err)
+		}
+		tui.SetIPhoneMode(true)
+		t.Cleanup(func() { tui.SetIPhoneMode(false) })
+		restarted := tui.NewModel(orch, hooks)
+		restarted.Update(size)
+		check(t, &restarted, false, true)
+	})
+
+	submit("/settings input_border rounded")
+	check(t, &m, true, true)
+	submit("/settings input_highlight false")
+	check(t, &m, true, false)
+}
+
+func TestMessageHighlightSettings(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	m, orch, hooks := newChatTestModel(t)
+	const userText, agentText = "Saved user message", "Saved agent reply"
+	agentName := orch.ActiveAgent().Name
+	orch.Sessions.SetHistory(agentName, []session.HistoryMessage{
+		{Role: "human", Content: userText},
+		{Role: "ai", Content: agentText},
+	})
+	saved := filepath.Join(orch.Paths.SessionsDir(), orch.Sessions.CurrentSessionID()+"_"+agentName+".json")
+	size := tea.WindowSizeMsg{Width: 80, Height: 24}
+	m.Update(size)
+
+	submit := func(model *tui.Model, raw string) {
+		model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(raw)})
+		model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	submit(&m, "/load "+saved)
+	check := func(model *tui.Model, userColor, agentColor string) {
+		t.Helper()
+		var user, agent, input string
+		for line := range strings.SplitSeq(model.View(), "\n") {
+			plain := ansi.Strip(line)
+			switch {
+			case strings.Contains(plain, userText):
+				user = line
+			case strings.Contains(plain, agentText):
+				agent = line
+			case strings.Contains(plain, " >> Message,"):
+				input = line
+			}
+		}
+		if user == "" || agent == "" || input == "" {
+			t.Fatalf("missing user message, agent reply or input:\n%s", model.View())
+		}
+		for _, sample := range []struct{ line, color string }{{user, userColor}, {agent, agentColor}, {input, ""}} {
+			if sample.color == "" {
+				if strings.Contains(sample.line, "48;2;") {
+					t.Fatalf("unexpected message highlight in %q", sample.line)
+				}
+				continue
+			}
+			bg, _, _ := strings.Cut(lipgloss.NewStyle().Background(lipgloss.Color(sample.color)).Render(" "), " ")
+			if !strings.Contains(sample.line, bg) {
+				t.Fatalf("expected %s highlight on %q", sample.color, sample.line)
+			}
+		}
+	}
+	themeColor := func() string {
+		return tui.LoadTheme(orch.Paths.LoadTeamSettings().Theme).Palette.BgLessVisible
+	}
+
+	check(&m, "", "")
+	submit(&m, "/settings user_message_highlight_color theme")
+	check(&m, themeColor(), "")
+	submit(&m, "/theme kitt")
+	check(&m, themeColor(), "")
+	submit(&m, "/settings user_message_highlight_color #cef")
+	check(&m, "#cceeff", "")
+	submit(&m, "/settings user_message_highlight_color #xyz")
+	check(&m, "#cceeff", "")
+	if got := config.LoadGlobalSettings().UserMessageHighlightColor; got != "#cceeff" {
+		t.Fatalf("unexpected saved highlight color %q", got)
+	}
+
+	restarted := tui.NewModel(orch, hooks)
+	restarted.Update(size)
+	submit(&restarted, "/load "+saved)
+	check(&restarted, "#cceeff", "")
+
+	submit(&m, "/theme tokyo-night")
+	check(&m, "#cceeff", "")
+	submit(&m, "/settings user_message_highlight_color theme")
+	check(&m, themeColor(), "")
+	submit(&m, "/settings user_message_highlight_color off")
+	check(&m, "", "")
+
+	submit(&m, "/settings agent_message_highlight_color")
+	if frame := ansi.Strip(m.View()); !strings.Contains(frame, "Agent Response Highlight") ||
+		!strings.Contains(frame, "RGB picker") || !strings.Contains(frame, "Off") {
+		t.Fatalf("missing agent highlight options:\n%s", frame)
+	}
+	for _, key := range []tea.KeyType{tea.KeyDown, tea.KeyEnter, tea.KeyRight, tea.KeyEnter} {
+		m.Update(tea.KeyMsg{Type: key})
+	}
+	agentColor := config.LoadGlobalSettings().AgentMessageHighlightColor
+	if !strings.HasPrefix(agentColor, "#") || agentColor == themeColor() {
+		t.Fatalf("RGB edit did not change and save the agent color: %q", agentColor)
+	}
+	check(&m, "", agentColor)
+	submit(&m, "/settings user_message_highlight_color")
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	check(&m, themeColor(), agentColor)
+	submit(&m, "/settings agent_message_highlight_color off")
+	check(&m, themeColor(), "")
+	submit(&m, "/settings user_message_highlight_color off")
+	check(&m, "", "")
+
+	submit(&m, "/settings")
+	for range 4 {
+		m.Update(huh.NextField())
+	}
+	for _, key := range []tea.KeyType{tea.KeyDown, tea.KeyDown, tea.KeyEnter} {
+		m.Update(tea.KeyMsg{Type: key})
+	}
+	if frame := ansi.Strip(m.View()); !strings.Contains(frame, "User Message Highlight") || !strings.Contains(frame, "Preview") {
+		t.Fatalf("the settings form did not open the RGB picker:\n%s", frame)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	check(&m, "", "")
+
+	t.Run("iPhone scrollback", func(t *testing.T) {
+		if err := orch.Keystore.SetAgentAPIKey(agentName, false, "test-key"); err != nil {
+			t.Fatal(err)
+		}
+		tui.SetIPhoneMode(true)
+		t.Cleanup(func() { tui.SetIPhoneMode(false) })
+		phone := tui.NewModel(orch, hooks)
+		p, capture := startIDEWorkspaceTest(t, &phone, hooks)
+		sendIDEWorkspaceText(p, "/load "+saved)
+		p.Send(tea.KeyMsg{Type: tea.KeyEnter})
+		before := capture.waitFor(t, userText)
+		sendIDEWorkspaceText(p, "/settings user_message_highlight_color theme")
+		p.Send(tea.KeyMsg{Type: tea.KeyEnter})
+		after := capture.waitForAfter(t, userText, len(before))
+		bg, _, _ := strings.Cut(lipgloss.NewStyle().Background(lipgloss.Color(themeColor())).Render(" "), " ")
+		for line := range strings.SplitSeq(after[len(before):], "\n") {
+			if strings.Contains(ansi.Strip(line), userText) && strings.Contains(line, bg) {
+				return
+			}
+		}
+		t.Fatal("enabling user highlight did not repaint the saved message in iPhone scrollback")
+	})
+}
+
 func TestThemeDialogAndCompletionsHaveContinuousFill(t *testing.T) {
 	profile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
@@ -149,7 +360,12 @@ func TestThemeDialogAndCompletionsHaveContinuousFill(t *testing.T) {
 	m, _, _ := newChatTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 44, Height: 24})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	checkPanelBackground(t, m.View(), "╭│╰")
+	frame := m.View()
+	composer := strings.LastIndex(frame, "╭")
+	if composer < 0 {
+		t.Fatal("no rounded composer border")
+	}
+	checkPanelBackground(t, frame[:strings.LastIndex(frame[:composer], "\n")+1], "╭│╰")
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/theme")})
@@ -162,6 +378,92 @@ func TestThemeDialogAndCompletionsHaveContinuousFill(t *testing.T) {
 		{Label: "/help", Desc: "Show all commands"}, {Label: "/theme", Desc: "Switch theme"},
 	}, 0, 44)
 	checkPanelBackground(t, compact, "")
+}
+
+func TestSlashCompletionsKeepCommandVisibleWhileDescriptionScrolls(t *testing.T) {
+	for name, iphone := range map[string]bool{"desktop": false, "iPhone": true} {
+		t.Run(name, func(t *testing.T) {
+			_, orch, hooks := newChatTestModel(t)
+			if err := orch.Keystore.SetAgentAPIKey(orch.ActiveAgent().Name, false, "test-key"); err != nil {
+				t.Fatal(err)
+			}
+			tui.SetIPhoneMode(iphone)
+			t.Cleanup(func() { tui.SetIPhoneMode(false) })
+			m := tui.NewModel(orch, hooks)
+			synctest.Test(t, func(t *testing.T) {
+				m.Update(tea.WindowSizeMsg{Width: 26, Height: 20})
+				m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+				marker := "› "
+				if iphone {
+					marker = "> "
+				}
+				description := func(command string) string {
+					t.Helper()
+					frame := ansi.Strip(m.View())
+					lines := strings.Split(frame, "\n")
+					for i, line := range lines[:len(lines)-1] {
+						if strings.Trim(line, " │") == marker+command {
+							return strings.Trim(lines[i+1], " │")
+						}
+					}
+					t.Fatalf("missing fixed command line for %s in:\n%s", command, frame)
+					return ""
+				}
+				first := description("/help")
+				if !strings.HasPrefix(first, "Show all commands") {
+					t.Fatalf("unexpected first description: %q", first)
+				}
+				time.Sleep(500 * time.Millisecond)
+				if got := description("/help"); got == first {
+					t.Fatalf("description did not scroll: %q", got)
+				}
+				m.Update(tea.KeyMsg{Type: tea.KeyDown})
+				if got := description("/theme"); !strings.HasPrefix(got, "Interactive theme") {
+					t.Fatalf("Down did not select the next command and description: %q", got)
+				}
+				m.Update(tea.KeyMsg{Type: tea.KeyUp})
+				if got := description("/help"); got != first {
+					t.Fatalf("returning to a command did not restart its description: %q", got)
+				}
+
+				m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+				submit := func(raw string) {
+					m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(raw)})
+					m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				}
+				if !iphone {
+					m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+					submit("/settings animation parameters")
+					if frame := ansi.Strip(m.View()); !strings.Contains(frame, "Animation Parameters") ||
+						!strings.Contains(frame, "Delay before scrolling (ms)") {
+						t.Fatalf("animation settings did not open the timing form:\n%s", frame)
+					}
+					m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+					m.Update(tea.WindowSizeMsg{Width: 26, Height: 20})
+				}
+				submit("/settings animation parameters start_delay_ms 900")
+				submit("/settings animation parameters step_ms 100")
+				submit("/settings animation parameters iphone_step_ms 100")
+				submit("/settings animation parameters repeat_delay_ms 0")
+				submit("/settings animation parameters step_ms 0") // Zero is valid for a pause only.
+				want := config.AnimationSettings{StartDelayMS: 900, StepMS: 100, IPhoneStepMS: 100}
+				if got := config.LoadGlobalSettings().Animation; got != want {
+					t.Fatalf("saved timing is %+v, want %+v", got, want)
+				}
+				m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+				first = description("/help")
+				time.Sleep(800 * time.Millisecond)
+				if got := description("/help"); got != first {
+					t.Fatalf("description moved during the configured start delay: %q", got)
+				}
+				time.Sleep(300 * time.Millisecond)
+				if got := description("/help"); got == first {
+					t.Fatalf("description did not use the new timing: %q", got)
+				}
+
+			})
+		})
+	}
 }
 
 // Check the actual terminal background at each cell between the panel's
@@ -308,7 +610,7 @@ func TestDesktopCyclesWrappedPromptHistory(t *testing.T) {
 	checkComposer := func(want string) {
 		t.Helper()
 		frame := ansi.Strip(m.View())
-		start, end := strings.LastIndex(frame, "╔"), strings.LastIndex(frame, "╚")
+		start, end := strings.LastIndex(frame, "╭"), strings.LastIndex(frame, "╰")
 		if start < 0 || end < start || !strings.Contains(frame[start:end], want) {
 			t.Fatalf("composer does not contain %q:\n%s", want, frame)
 		}

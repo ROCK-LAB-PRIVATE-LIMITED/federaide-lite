@@ -241,7 +241,7 @@ func TestGuidedOnboardingDoesNotReuseKeysAcrossCustomEndpoints(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
 	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
 	typeText := func(value string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)}) }
-	typeText("/setup " + agent.Name)
+	typeText("/edit_agent " + agent.Name)
 	press(tea.KeyEnter)
 	checkOnboarding(t, &m, "SETUP 1/6", "Custom / Local")
 	press(tea.KeyCtrlN)
@@ -403,7 +403,7 @@ func completeOnboardingSave(t *testing.T, m *tui.Model) {
 func checkOnboarding(t *testing.T, m *tui.Model, title, value string) {
 	t.Helper()
 	frame := ansi.Strip(m.View())
-	start, end := strings.LastIndex(frame, "╔"), strings.LastIndex(frame, "╚")
+	start, end := strings.LastIndex(frame, "╭"), strings.LastIndex(frame, "╰")
 	if !strings.Contains(frame, title) || start < 0 || end <= start ||
 		!strings.Contains(frame[start:end], value) {
 		t.Fatalf("expected onboarding %q with %q in the composer:\n%s", title, value, frame)

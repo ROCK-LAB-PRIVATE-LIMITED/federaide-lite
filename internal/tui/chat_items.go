@@ -21,11 +21,13 @@ package tui
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type ToolStatus int
@@ -150,19 +152,6 @@ func alignDivision(rendered, bar string, onRight bool, cw, totalWidth int) strin
 	return strings.Join(lines, "\n")
 }
 
-func shiftBlockRight(rendered string, cw, totalWidth int) string {
-	leftMargin := maxInt(0, totalWidth-cw)
-	if leftMargin == 0 {
-		return rendered
-	}
-	pad := strings.Repeat(" ", leftMargin)
-	lines := strings.Split(rendered, "\n")
-	for i, l := range lines {
-		lines[i] = pad + l
-	}
-	return strings.Join(lines, "\n")
-}
-
 // --- User Message Item ---
 
 type UserMsgItem struct {
@@ -171,11 +160,12 @@ type UserMsgItem struct {
 	Text      string
 	Timestamp time.Time
 
-	cachedOut   string
-	cachedWidth int
-	cachedTheme string
-	cachedAlign string
-	cachedPct   int
+	cachedOut       string
+	cachedWidth     int
+	cachedTheme     string
+	cachedAlign     string
+	cachedPct       int
+	cachedHighlight string
 }
 
 func (u *UserMsgItem) IsSpinning() bool { return false }
@@ -184,7 +174,8 @@ func (u *UserMsgItem) Restyle(_ Styles) { u.cachedOut = "" }
 func (u *UserMsgItem) Render(sty Styles, width int, _ bool) string {
 	align := GetChatAlignment()
 	pct := GetChatWidthPercent()
-	if u.cachedOut != "" && u.cachedWidth == width && u.cachedTheme == sty.ThemeName && u.cachedAlign == align && u.cachedPct == pct {
+	if u.cachedOut != "" && u.cachedWidth == width && u.cachedTheme == sty.ThemeName &&
+		u.cachedAlign == align && u.cachedPct == pct && u.cachedHighlight == sty.userMessageHighlight {
 		return u.cachedOut
 	}
 	cw := capChatWidth(width)
@@ -209,11 +200,11 @@ func (u *UserMsgItem) Render(sty Styles, width int, _ bool) string {
 	rule := lipgloss.NewStyle().Foreground(lipgloss.Color(accent)).Render(strings.Repeat("─", ruleLen))
 
 	bodyW := maxInt(16, cw-4)
-	body := lipgloss.NewStyle().
-		Foreground(lipgloss.Color(sty.Palette.FgBase)).
-		Bold(true).
-		Width(bodyW).
-		Render(u.Text)
+	bodyStyle := sty.userMessageFill
+	if sty.userMessageHighlight == "" {
+		bodyStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true)
+	}
+	body := bodyStyle.Width(bodyW).Render(safeChatText(u.Text))
 
 	var out string
 	if onRight {
@@ -230,6 +221,7 @@ func (u *UserMsgItem) Render(sty Styles, width int, _ bool) string {
 	u.cachedTheme = sty.ThemeName
 	u.cachedAlign = align
 	u.cachedPct = pct
+	u.cachedHighlight = sty.userMessageHighlight
 	return out
 }
 
@@ -252,6 +244,7 @@ type AIMsgItem struct {
 	GenAnim       *Anim
 
 	pendingContent string
+	overflow       []chatOverflowRow
 
 	cachedThinkSrc   string
 	cachedThinkOut   string
@@ -259,17 +252,19 @@ type AIMsgItem struct {
 	cachedThinkTheme string
 	cachedThinkExp   bool
 
-	cachedBodySrc   string
-	cachedBodyOut   string
-	cachedBodyW     int
-	cachedBodyTheme string
+	cachedBodySrc       string
+	cachedBodyOut       string
+	cachedBodyW         int
+	cachedBodyTheme     string
+	cachedBodyHighlight string
 
-	cachedFinalOut   string
-	cachedFinalW     int
-	cachedFinalTheme string
-	cachedFinalExp   bool
-	cachedFinalAlign string
-	cachedFinalPct   int
+	cachedFinalOut       string
+	cachedFinalW         int
+	cachedFinalTheme     string
+	cachedFinalExp       bool
+	cachedFinalAlign     string
+	cachedFinalPct       int
+	cachedFinalHighlight string
 }
 
 func NewAIMsgItem(sty Styles, agentName, agentColor, modelName string) *AIMsgItem {
@@ -338,6 +333,7 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 	if !a.Streaming && a.cachedFinalOut != "" &&
 		a.cachedFinalW == width && a.cachedFinalTheme == sty.ThemeName &&
 		a.cachedFinalExp == expanded && a.cachedFinalAlign == align && a.cachedFinalPct == pct &&
+		a.cachedFinalHighlight == sty.agentMessageHighlight &&
 		a.cachedThinkSrc == a.Thinking && a.cachedBodySrc == a.Content {
 		return a.cachedFinalOut
 	}
@@ -348,7 +344,7 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 	}
 	onRight := isAgentRightAligned()
 	ink := ContrastInk(c, sty.Palette.OnPrimary, sty.Palette.FgBase)
-	agPill := lipgloss.NewStyle().Background(lipgloss.Color(c)).Foreground(lipgloss.Color(ink)).Padding(0, 1).Bold(true).Render(a.AgentName)
+	agPill := lipgloss.NewStyle().Background(lipgloss.Color(c)).Foreground(lipgloss.Color(ink)).Padding(0, 1).Bold(true).Render(oneLine(safeChatText(a.AgentName)))
 	ruleLen := maxInt(4, cw-lipgloss.Width(agPill)-5)
 	rule := lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(strings.Repeat("─", ruleLen))
 	var bar, agBadge string
@@ -387,8 +383,17 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 
 	if strings.TrimSpace(a.Content) != "" {
 		bodyW := maxInt(16, cw-4)
-		if a.cachedBodyOut == "" || a.cachedBodySrc != a.Content || a.cachedBodyW != bodyW || a.cachedBodyTheme != sty.ThemeName {
-			a.cachedBodyOut = RenderMarkdown(sty, a.Content, bodyW)
+		if a.cachedBodyOut == "" || a.cachedBodySrc != a.Content || a.cachedBodyW != bodyW ||
+			a.cachedBodyTheme != sty.ThemeName || a.cachedBodyHighlight != sty.agentMessageHighlight {
+			bodyStyles := sty
+			if sty.agentMessageHighlight != "" {
+				bodyStyles.Palette.FgBase = sty.agentMessageInk
+			}
+			a.cachedBodyOut = RenderMarkdown(bodyStyles, a.Content, bodyW)
+			if sty.agentMessageHighlight != "" {
+				a.cachedBodyOut = sty.agentMessageFill.Width(bodyW).Render(a.cachedBodyOut)
+			}
+			a.cachedBodyHighlight = sty.agentMessageHighlight
 			a.cachedBodySrc = a.Content
 			a.cachedBodyW = bodyW
 			a.cachedBodyTheme = sty.ThemeName
@@ -398,30 +403,11 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 		parts = append(parts, a.GenAnim.Render())
 	}
 
-	if !a.Streaming && !a.FinishedAt.IsZero() && strings.TrimSpace(a.Content) != "" {
-		dur := a.FinishedAt.Sub(a.StartedAt)
-		if !a.TurnStartedAt.IsZero() {
-			dur = a.FinishedAt.Sub(a.TurnStartedAt) - a.WaitDuration
-		}
-		if dur < a.ToolDuration {
-			dur = a.ToolDuration
-		}
-		if dur < 0 {
-			dur = 0
-		}
-		footerText := fmt.Sprintf("◇ done in %s", formatDur(dur))
-		if a.ToolCount > 0 {
-			toolWord := "tools"
-			if a.ToolCount == 1 {
-				toolWord = "tool"
-			}
-			footerText += fmt.Sprintf("  ◇ %d %s in %s", a.ToolCount, toolWord, formatDur(a.ToolDuration))
-		}
-		footer := sty.AIFooter.Render(footerText)
-		parts = append(parts, footer)
-	}
-
 	out := alignDivision(strings.Join(parts, "\n"), bar, onRight, cw, width)
+	a.overflow = a.overflow[:0]
+	if !a.Streaming && !a.FinishedAt.IsZero() && strings.TrimSpace(a.Content) != "" {
+		out += a.renderFooter(sty, out, bar, onRight, cw, width)
+	}
 	if !a.Streaming {
 		a.cachedFinalOut = out
 		a.cachedFinalW = width
@@ -429,8 +415,56 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 		a.cachedFinalExp = expanded
 		a.cachedFinalAlign = align
 		a.cachedFinalPct = pct
+		a.cachedFinalHighlight = sty.agentMessageHighlight
 	}
 	return out
+}
+
+func (a *AIMsgItem) overflowRows() []chatOverflowRow { return a.overflow }
+
+func (a *AIMsgItem) renderFooter(sty Styles, rendered, bar string, onRight bool, cw, width int) string {
+	dur := a.FinishedAt.Sub(a.StartedAt)
+	if !a.TurnStartedAt.IsZero() {
+		dur = a.FinishedAt.Sub(a.TurnStartedAt) - a.WaitDuration
+	}
+	dur = max(0, dur, a.ToolDuration)
+
+	const diamond = "◇ "
+	available := max(1, cw-ansi.StringWidth(bar))
+	done := "done in " + formatDur(dur)
+	labels := []string{done}
+	if a.ToolCount > 0 {
+		toolWord := "tools"
+		if a.ToolCount == 1 {
+			toolWord = "tool"
+		}
+		tools := fmt.Sprintf("%d %s in %s", a.ToolCount, toolWord, formatDur(a.ToolDuration))
+		if combined := done + "  " + diamond + tools; ansi.StringWidth(diamond+combined) <= available {
+			labels[0] = combined
+		} else {
+			labels = append(labels, tools)
+		}
+	}
+
+	var footer strings.Builder
+	offset := strings.Count(rendered, "\n") + 1
+	labelWidth := max(1, available-ansi.StringWidth(diamond))
+	for i, label := range labels {
+		line := chatLine{prefix: sty.AIFooter.Render(diamond), text: label, style: sty.AIFooter, width: labelWidth}
+		footer.WriteByte('\n')
+		footer.WriteString(alignDivision(line.preview(), bar, onRight, cw, width))
+		if ansi.StringWidth(label) > labelWidth {
+			row := line.overflowAt(offset+i, a.GenAnim.settings.ID+"-footer-"+strconv.Itoa(i))
+			if onRight {
+				row.prefix = strings.Repeat(" ", max(0, width-cw)) + row.prefix
+				row.rightBorder = bar
+			} else {
+				row.prefix = bar + row.prefix
+			}
+			a.overflow = append(a.overflow, row)
+		}
+	}
+	return footer.String()
 }
 
 // --- Tool Call Item ---
@@ -451,13 +485,14 @@ type ToolCallItem struct {
 
 	fileChanges string
 	checkingIDE bool
+	params      string
+	overflow    []chatOverflowRow
 
 	cachedBodySummary string
 	cachedBodyStatus  ToolStatus
 	cachedBodyW       int
 	cachedBodyTheme   string
-	cachedBodyExp     bool
-	cachedBodyOut     string
+	cachedBodyOut     []chatLine
 
 	cachedFinalOut   string
 	cachedFinalW     int
@@ -481,6 +516,7 @@ func NewToolCallItem(sty Styles, agentName, agentColor, toolName string, args ma
 		Status:     st,
 		StartedAt:  time.Now(),
 	}
+	item.params = item.formatParams()
 	item.Anim = NewAnim(AnimSettings{
 		ID:         "tool-" + agentName + "-" + toolName + "-" + fmt.Sprintf("%d", item.StartedAt.UnixNano()),
 		GradColorA: sty.Palette.Primary,
@@ -527,14 +563,15 @@ func (t *ToolCallItem) Advance() bool {
 }
 
 func (t *ToolCallItem) Restyle(sty Styles) {
-	t.cachedBodyOut = ""
+	t.cachedBodyOut = nil
+	t.cachedBodyW = 0
 	t.cachedFinalOut = ""
 	if t.Anim != nil {
 		t.Anim.SetColors(sty.Palette.FgSubtle, sty.Palette.Primary, sty.Palette.Secondary, sty.Palette.Attention)
 	}
 }
 
-func (t *ToolCallItem) formatParams(maxW int) string {
+func (t *ToolCallItem) formatParams() string {
 	if len(t.Args) == 0 {
 		return ""
 	}
@@ -560,11 +597,7 @@ func (t *ToolCallItem) formatParams(maxW int) string {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		v := fmt.Sprintf("%v", t.Args[k])
-		if len(v) > 36 {
-			v = v[:33] + "..."
-		}
-		kvs = append(kvs, fmt.Sprintf("%s=%s", k, strings.ReplaceAll(v, "\n", " ")))
+		kvs = append(kvs, fmt.Sprintf("%s=%v", k, t.Args[k]))
 	}
 	res := mainVal
 	if len(kvs) > 0 {
@@ -574,8 +607,10 @@ func (t *ToolCallItem) formatParams(maxW int) string {
 			res = "(" + strings.Join(kvs, ", ") + ")"
 		}
 	}
-	return TruncateANSI(res, maxW, "…")
+	return oneLine(safeChatText(res))
 }
+
+func (t *ToolCallItem) overflowRows() []chatOverflowRow { return t.overflow }
 
 func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 	align := GetChatAlignment()
@@ -601,54 +636,75 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 		icon = sty.ToolPending.Render("●")
 	}
 
-	agTag := lipgloss.NewStyle().Foreground(lipgloss.Color(safeColor(t.AgentColor))).Render(t.AgentName)
-	nameStr := sty.ToolName.Render(t.PrettyName)
-	paramStr := ""
-	if p := t.formatParams(maxInt(16, cw-lipgloss.Width(t.PrettyName)-lipgloss.Width(t.AgentName)-16)); p != "" {
-		paramStr = " " + sty.ToolParam.Render(p)
-	}
-
-	durStr := ""
+	agTag := lipgloss.NewStyle().Foreground(lipgloss.Color(safeColor(t.AgentColor))).Render(oneLine(safeChatText(t.AgentName)))
+	nameStr := sty.ToolName.Render(oneLine(safeChatText(t.PrettyName)))
+	heading := fmt.Sprintf("%s %s %s %s", icon, agTag, sty.ToolTree.Render("→"), nameStr)
+	duration := ""
 	if !t.FinishedAt.IsZero() {
-		durStr = " " + sty.AIFooter.Render(formatDur(t.FinishedAt.Sub(t.StartedAt)))
+		duration = " " + sty.AIFooter.Render(formatDur(t.FinishedAt.Sub(t.StartedAt)))
 	}
 
-	header := fmt.Sprintf("%s %s %s %s%s%s", icon, agTag, sty.ToolTree.Render("→"), nameStr, paramStr, durStr)
-	bodyW := maxInt(16, cw-4)
+	header := []chatLine{{text: heading + duration}}
+	if ansi.StringWidth(heading+duration) > cw {
+		lead := icon + " "
+		header[0] = chatLine{
+			prefix: lead, text: strings.TrimPrefix(heading, lead), suffix: duration,
+			width: max(1, cw-ansi.StringWidth(lead+duration)),
+		}
+	}
+	if t.params != "" {
+		available := cw - ansi.StringWidth(heading+duration) - 1
+		if available >= min(8, ansi.StringWidth(t.params)) {
+			header[0] = chatLine{prefix: heading + " ", text: t.params, suffix: duration, style: sty.ToolParam, width: available}
+		} else {
+			header = append(header, chatLine{prefix: "    ", text: t.params, style: sty.ToolParam, width: max(1, cw-4)})
+		}
+	}
 
-	var body string
+	summary, exitError := t.Summary, ""
+	if finalized && (t.ToolName == "run_terminal_command" || t.ToolName == "resume_terminal_command") {
+		// The terminal tool appends the exit status after the command output.
+		trimmed := strings.TrimRight(summary, "\r\n")
+		last := strings.LastIndexByte(trimmed, '\n') + 1
+		if value, ok := strings.CutPrefix(trimmed[last:], "EXIT_ERROR:"); ok {
+			summary = strings.TrimRight(trimmed[:last], "\r\n")
+			exitError = oneLine(safeChatText(value))
+		}
+	}
+	bodyW := max(16, cw-4)
+	var body []chatLine
 	switch t.Status {
 	case ToolStatusQueued:
-		body = sty.ToolCanceled.Render("Queued (waiting for previous tool)…")
+		body = append(body, chatLine{text: sty.ToolCanceled.Render("Queued (waiting for previous tool)…")})
 	case ToolStatusAwaitingPermission:
 		if t.WaitLabel != "" {
-			body = sty.ToolWarnTag.Render("INPUT") + " " + t.Anim.Render()
+			body = append(body, chatLine{text: sty.ToolWarnTag.Render("INPUT") + " " + t.Anim.Render()})
 		} else {
-			body = sty.ToolWarnTag.Render("PENDING") + " " + sty.DialogHint.Render("Awaiting approval…") + " " + t.Anim.Render()
+			body = append(body, chatLine{text: sty.ToolWarnTag.Render("PENDING") + " " + sty.DialogHint.Render("Awaiting approval…") + " " + t.Anim.Render()})
 		}
 	case ToolStatusRunning:
-		body = t.Anim.Render()
-		if strings.TrimSpace(t.Summary) != "" {
-			if t.cachedBodyOut == "" || t.cachedBodyStatus != t.Status || t.cachedBodySummary != t.Summary || t.cachedBodyW != bodyW || t.cachedBodyTheme != sty.ThemeName {
-				t.cachedBodyOut = RenderToolOutput(sty, t.Summary, bodyW, false)
-				t.cachedBodyStatus = t.Status
-				t.cachedBodySummary = t.Summary
-				t.cachedBodyW = bodyW
-				t.cachedBodyTheme = sty.ThemeName
-				t.cachedBodyExp = false
-			}
-			body += "\n" + t.cachedBodyOut
+		body = append(body, chatLine{text: t.Anim.Render()})
+		if t.cachedBodyStatus != t.Status || t.cachedBodySummary != t.Summary || t.cachedBodyW != bodyW || t.cachedBodyTheme != sty.ThemeName {
+			t.cachedBodyOut = appendToolOutput(nil, sty, t.Summary, bodyW, false)
+			t.cachedBodyStatus = t.Status
+			t.cachedBodySummary = t.Summary
+			t.cachedBodyW = bodyW
+			t.cachedBodyTheme = sty.ThemeName
 		}
+		body = append(body, t.cachedBodyOut...)
 	case ToolStatusCanceled:
-		body = sty.ToolCanceled.Render("Canceled.")
+		body = append(body, chatLine{text: sty.ToolCanceled.Render("Canceled.")})
 	case ToolStatusError:
-		if expanded && strings.Contains(strings.TrimSpace(t.Summary), "\n") {
-			body = sty.ToolErrTag.Render("ERROR") + "\n" + RenderToolOutput(sty, t.Summary, bodyW, true)
+		summary := strings.TrimSpace(safeChatText(summary))
+		tag := sty.ToolErrTag.Render("ERROR")
+		style := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
+		if strings.Contains(summary, "\n") {
+			body = append(body, chatLine{text: tag})
+			body = appendToolOutput(body, sty, summary, bodyW, expanded)
 		} else if expanded {
-			body = sty.ToolErrTag.Render("ERROR") + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle)).Width(maxInt(10, bodyW-10)).Render(strings.TrimSpace(t.Summary))
+			body = appendStaticToolLines(body, tag+" "+style.Width(max(10, bodyW-10)).Render(summary))
 		} else {
-			errTxt := strings.ReplaceAll(strings.TrimSpace(t.Summary), "\n", " ")
-			body = sty.ToolErrTag.Render("ERROR") + " " + lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle)).Render(TruncateANSI(errTxt, bodyW-10, "…"))
+			body = append(body, chatLine{prefix: tag + " ", text: oneLine(summary), style: style, width: max(1, bodyW-10)})
 		}
 	case ToolStatusSuccess:
 		switch t.ToolName {
@@ -657,47 +713,73 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 			s, _ := t.Args["search"].(string)
 			r, _ := t.Args["replace"].(string)
 			if s != "" || r != "" {
-				body = RenderDiffWithPath(sty, fp, s, r, bodyW, expanded)
-			} else if strings.TrimSpace(t.Summary) != "" {
-				body = RenderToolOutput(sty, t.Summary, bodyW, expanded)
+				body = append(body, diffPreviewLines(sty, fp, s, r, bodyW, expanded)...)
+			} else {
+				body = appendToolOutput(body, sty, summary, bodyW, expanded)
 			}
 		case "save_file":
 			fp, _ := t.Args["filepath"].(string)
 			c, _ := t.Args["content"].(string)
 			if c != "" {
-				body = FormatNewFileDiffHeader(sty, fp, c, bodyW) + "\n" + RenderCodePreview(sty, fp, c, bodyW, 8, expanded)
-			} else if strings.TrimSpace(t.Summary) != "" {
-				body = RenderToolOutput(sty, t.Summary, bodyW, expanded)
+				body = append(body, chatLine{text: FormatNewFileDiffHeader(sty, fp, c, bodyW)})
+				body = append(body, codePreviewLines(sty, c, bodyW, 8, expanded)...)
+			} else {
+				body = appendToolOutput(body, sty, summary, bodyW, expanded)
 			}
 		default:
-			if strings.TrimSpace(t.Summary) != "" {
-				body = RenderToolOutput(sty, t.Summary, bodyW, expanded)
-			}
+			body = appendToolOutput(body, sty, summary, bodyW, expanded)
 		}
 	}
+	body = appendToolOutput(body, sty, t.fileChanges, bodyW, expanded)
 
-	if t.fileChanges != "" {
-		if body != "" {
-			body += "\n"
+	for i, line := range body {
+		conn := "  │ "
+		if i == len(body)-1 {
+			conn = "  ╰ "
 		}
-		body += RenderToolOutput(sty, t.fileChanges, bodyW, expanded)
+		line.prefix = sty.ToolTree.Render(conn) + line.prefix
+		body[i] = line
 	}
-
-	out := header
-	if body != "" {
-		bLines := strings.Split(body, "\n")
-		for i, l := range bLines {
-			conn := "  │ "
-			if i == len(bLines)-1 {
-				conn = "  ╰ "
-			}
-			bLines[i] = sty.ToolTree.Render(conn) + l
+	lines := append(header, body...)
+	footerStart := len(lines)
+	if exitError != "" {
+		const padding = "    "
+		label := sty.ToolError.Render("EXIT_ERROR:")
+		prefix := padding + label + " "
+		if cw-ansi.StringWidth(prefix) < 4 {
+			lines = append(lines, chatLine{text: padding + label})
+			prefix = padding
 		}
-		out += "\n" + strings.Join(bLines, "\n")
+		lines = append(lines, chatLine{
+			prefix: prefix, text: exitError, style: sty.ToolParam,
+			width: max(1, cw-ansi.StringWidth(prefix)),
+		})
 	}
+	indent := ""
 	if isAgentRightAligned() {
-		out = shiftBlockRight(out, cw, width)
+		indent = strings.Repeat(" ", max(0, width-cw))
 	}
+
+	clear(t.overflow)
+	t.overflow = t.overflow[:0]
+	rendered := make([]string, len(lines))
+	for i, line := range lines {
+		line.prefix = indent + line.prefix
+		if line.width > 0 {
+			line.width = max(1, min(line.width, width-ansi.StringWidth(line.prefix+line.suffix)))
+			scroll := line.scroll || i < len(header) || i >= footerStart
+			if (scroll || iphoneMode.Load() && finalized) && ansi.StringWidth(line.text) > line.width {
+				if scroll {
+					t.overflow = append(t.overflow, line.overflowAt(i, t.Anim.settings.ID+"-"+strconv.Itoa(i)))
+				} else {
+					// iPhone scrollback can wrap the body once it is printed.
+					t.overflow = append(t.overflow, chatOverflowRow{chatLine: line, offset: i})
+				}
+			}
+		}
+		rendered[i] = line.preview()
+	}
+	out := strings.Join(rendered, "\n")
 	if finalized {
 		t.cachedBodyStatus = t.Status
 		t.cachedBodySummary = t.Summary
@@ -733,16 +815,13 @@ func (s *SystemLogItem) Render(sty Styles, width int, _ bool) string {
 		return s.cachedOut
 	}
 	cw := capChatWidth(width)
-	hdr := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Info)).Bold(true).Render(s.Source)
+	hdr := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Info)).Bold(true).Render(oneLine(safeChatText(s.Source)))
 	if strings.EqualFold(s.Source, "SECURITY") {
 		hdr = sty.ToastError.Render("SECURITY")
 	}
-	if strings.Contains(s.Text, "\n") {
-		body := lipgloss.NewStyle().
-			Foreground(lipgloss.Color(sty.Palette.FgSubtle)).
-			Width(maxInt(16, cw-2)).
-			Render(s.Text)
-		return hdr + "\n" + linkifyRenderedText(sty, body)
+	text := safeChatText(s.Text)
+	if _, pair := splitLogField(text); pair || strings.Contains(text, "\n") {
+		return hdr + "\n" + renderLogBody(sty, text, max(1, cw-2))
 	}
 	txt := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).

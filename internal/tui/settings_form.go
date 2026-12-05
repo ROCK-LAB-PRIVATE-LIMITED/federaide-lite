@@ -33,11 +33,14 @@ import (
 )
 
 type settingsFormState struct {
-	form *huh.Form
+	form            *huh.Form
+	animationOnly   bool
+	animationValues []string
 
 	userName             string
 	userColor            string
 	inputBorder          string
+	inputHighlight       bool
 	chatWidthPctStr      string
 	chatAlignment        string
 	embeddingProvider    string
@@ -48,6 +51,9 @@ type settingsFormState struct {
 	precompressMode      string
 	keepVerbatimStr      string
 	useOSKeychain        bool
+
+	userMessageHighlightColor  string
+	agentMessageHighlightColor string
 
 	searchProvider    string
 	searxngURL        string
@@ -139,6 +145,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 		userName:             gs.UserName,
 		userColor:            gs.UserColor,
 		inputBorder:          gs.InputBorder,
+		inputHighlight:       gs.InputHighlight,
 		chatWidthPctStr:      strconv.Itoa(gs.ChatWidthPercent),
 		chatAlignment:        gs.ChatAlignment,
 		embeddingProvider:    gs.EmbeddingProvider,
@@ -149,6 +156,9 @@ func (m *Model) startSettingsForm() tea.Cmd {
 		precompressMode:      gs.PrecompressMode,
 		keepVerbatimStr:      strconv.Itoa(gs.KeepVerbatimCount),
 		useOSKeychain:        gs.UseOSKeychain,
+
+		userMessageHighlightColor:  gs.UserMessageHighlightColor,
+		agentMessageHighlightColor: gs.AgentMessageHighlightColor,
 
 		searchProvider:    gs.SearchProvider,
 		searxngURL:        gs.SearXNGURL,
@@ -186,7 +196,6 @@ func (m *Model) startSettingsForm() tea.Cmd {
 	fPos := 0.001
 	fOne := 1.0
 	fTen := 10.0
-	_, innerW, innerH := m.huhModalBoxSize()
 
 	sf.form = huh.NewForm(
 		huh.NewGroup(
@@ -198,8 +207,17 @@ func (m *Model) startSettingsForm() tea.Cmd {
 					huh.NewOption("Double", config.InputBorderDouble),
 					huh.NewOption("Bold", config.InputBorderBold),
 					huh.NewOption("Thin Rounded", config.InputBorderRounded),
+					huh.NewOption("None", config.InputBorderNone),
 				).
 				Value(&sf.inputBorder),
+			huh.NewConfirm().
+				Title("Input Highlight").
+				Description("Use the theme background behind the input. Always on with no border.").
+				Affirmative("On").
+				Negative("Off").
+				Value(&sf.inputHighlight),
+			sf.highlightSelect(userHighlightTarget, m.sty.Palette.BgLessVisible),
+			sf.highlightSelect(agentHighlightTarget, m.sty.Palette.BgLessVisible),
 			huh.NewInput().
 				Title("Chat Width (%)").
 				Description("Percentage of terminal width for chat blocks (20–100, default 80).").
@@ -268,7 +286,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Affirmative("Yes").
 				Negative("Encrypted File").
 				Value(&sf.useOSKeychain),
-		).Title("Page 1/4 · Identity, Memory & Context"),
+		).Title("Page 1/5 · Identity, Memory & Context"),
 
 		huh.NewGroup(
 			huh.NewSelect[string]().
@@ -301,7 +319,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Title("Scraper Max Tokens").
 				Value(&sf.scraperMaxTokStr).
 				Validate(intValidator(100)),
-		).Title("Page 2/4 · Web Search & Scraper"),
+		).Title("Page 2/5 · Web Search & Scraper"),
 
 		huh.NewGroup(
 			huh.NewInput().
@@ -332,7 +350,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Title("Mesh Dispatch Wait (Seconds)").
 				Value(&sf.meshDispatchStr).
 				Validate(intValidator(10)),
-		).Title("Page 3/4 · API Retries & Team Mesh"),
+		).Title("Page 3/5 · API Retries & Team Mesh"),
 
 		huh.NewGroup(
 			huh.NewInput().Title("Max Acute Delta / Turn").Value(&sf.affMaxAcuteStr).Validate(floatValidator(&fPos, &fOne)),
@@ -349,9 +367,15 @@ func (m *Model) startSettingsForm() tea.Cmd {
 			huh.NewInput().Title("Loneliness Sadness Pull / Hr").Value(&sf.affLonelyPullStr).Validate(floatValidator(&fZero, &fOne)),
 			huh.NewInput().Title("Low-Purpose Sadness Pull / Hr").Value(&sf.affPurpPullStr).Validate(floatValidator(&fZero, &fOne)),
 			huh.NewInput().Title("Sentiment Bond Bias Cap").Value(&sf.affSentBiasStr).Validate(floatValidator(&fZero, &fOne)),
-		).Title("Page 4/4 · 4-Timescale Affect & Decay Limits"),
-	).
-		WithTheme(newHuhTheme(&m.sty)).
+		).Title("Page 4/5 · 4-Timescale Affect & Decay Limits"),
+		sf.animationGroup(gs.Animation, "Page 5/5 · Animation Parameters"),
+	)
+	return m.openSettingsForm(sf)
+}
+
+func (m *Model) openSettingsForm(sf *settingsFormState) tea.Cmd {
+	_, innerW, innerH := m.huhModalBoxSize()
+	sf.form.WithTheme(newHuhTheme(&m.sty)).
 		WithWidth(innerW).
 		WithHeight(innerH).
 		WithShowHelp(true).
@@ -372,6 +396,12 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	}
 
 	gs := config.LoadGlobalSettings()
+	if err := sf.applyAnimationValues(&gs.Animation); err != nil {
+		return m.showToast(toastError, err.Error())
+	}
+	if sf.animationOnly {
+		return m.saveAnimationSettings(gs, "Saved animation parameters")
+	}
 	if u := strings.TrimSpace(sf.userName); u != "" {
 		gs.UserName = u
 	}
@@ -379,6 +409,9 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 		gs.UserColor = c
 	}
 	gs.InputBorder = sf.inputBorder
+	gs.InputHighlight = sf.inputHighlight || gs.InputBorder == config.InputBorderNone
+	gs.UserMessageHighlightColor = sf.userMessageHighlightColor
+	gs.AgentMessageHighlightColor = sf.agentMessageHighlightColor
 	if n, err := strconv.Atoi(strings.TrimSpace(sf.chatWidthPctStr)); err == nil && n >= 20 && n <= 100 {
 		gs.ChatWidthPercent = n
 	}
@@ -485,7 +518,8 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 		m.syncLayout()
 		return m.showToast(toastError, "Failed to save settings")
 	}
-	m.inputBorder = gs.InputBorder
+	m.applyChatAppearance(gs)
+	m.applyAnimationSettings(gs.Animation)
 	if m.orch.Keystore != nil {
 		_ = m.orch.Keystore.SetEmbeddingAPIKey(sf.embeddingAPIKey)
 	}
@@ -514,7 +548,11 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 		return ""
 	}
 	modalW, innerW, _ := m.huhModalBoxSize()
-	hdr := RenderGradient("Global Harness Settings", m.sty.Palette.Primary, m.sty.Palette.Secondary) + " " +
+	title := "Global Harness Settings"
+	if m.settingsForm.animationOnly {
+		title = "Animation Parameters"
+	}
+	hdr := RenderGradient(title, m.sty.Palette.Primary, m.sty.Palette.Secondary) + " " +
 		RenderGradient("╱╱╱", m.sty.Palette.Secondary, m.sty.Palette.Accent)
 	rule := m.sty.Divider.Render(strings.Repeat("─", innerW))
 	footer := m.sty.DialogHint.Render("enter / tab next  •  shift+tab prev  •  esc cancel")

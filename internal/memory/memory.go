@@ -557,6 +557,9 @@ func (e *Engine) getEncoder(ctx context.Context, modelName string) (textencoding
 	if err := e.downloadEmbeddingModel(ctx, modelName); err != nil {
 		return nil, err
 	}
+	if err := prepareEmbeddingConversion(ctx, filepath.Join(e.modelsDir, modelName)); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -564,7 +567,7 @@ func (e *Engine) getEncoder(ctx context.Context, modelName string) (textencoding
 		ModelsDir:        e.modelsDir,
 		ModelName:        modelName,
 		DownloadPolicy:   tasks.DownloadNever,
-		ConversionPolicy: tasks.ConvertMissing,
+		ConversionPolicy: tasks.ConvertNever,
 	}
 	obj, err := tasks.Load[textencoding.Interface](conf)
 	if err != nil {

@@ -52,7 +52,7 @@ type onboardingState struct {
 	apiKey       string
 	authorized   bool
 	auth         *onboardingAuth
-	colorPicker  *onboardingColorPicker
+	colorPicker  *rgbColorPicker
 	saving       bool
 }
 
@@ -157,7 +157,7 @@ func (m *Model) showOnboardingStep(step onboardingStep) {
 	m.refreshPromptAndSuggestions()
 	if step == onbStepColor {
 		if o.colorPicker == nil {
-			o.colorPicker = newOnboardingColorPicker(o.draft.Color)
+			o.colorPicker = newRGBColorPicker(o.draft.Color)
 		}
 		m.syncLayout()
 		return

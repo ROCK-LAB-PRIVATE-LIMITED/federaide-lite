@@ -62,7 +62,10 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 	rows := []struct{ k, v string }{
 		{"user_name", gs.UserName},
 		{"user_color", gs.UserColor},
+		{string(userHighlightTarget), gs.UserMessageHighlightColor},
+		{string(agentHighlightTarget), gs.AgentMessageHighlightColor},
 		{"input_border", gs.InputBorder},
+		{"input_highlight", boolString(gs.InputHighlight)},
 		{"chat_width_percent", strconv.Itoa(gs.ChatWidthPercent)},
 		{"chat_alignment", gs.ChatAlignment},
 		{"embedding_provider", gs.EmbeddingProvider},
@@ -112,6 +115,7 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 	for _, r := range rows {
 		sb.WriteString(fmt.Sprintf("\n  %-32s = %s", r.k, r.v))
 	}
+	sb.WriteString("\n\n" + formatAnimationSettings(gs.Animation))
 	if mem != nil {
 		sb.WriteString("\n\n")
 		sb.WriteString(mem.DiagnosticStatus().Format())
@@ -157,16 +161,20 @@ func formatAgentSettingsSummary(ag config.AgentConfig, hasKey, hasBackupKey bool
 	return sb.String()
 }
 
+func (m *Model) editAgentConfiguration(name string) tea.Cmd {
+	agent, ok := m.orch.Agents.GetAgent(name)
+	if !ok {
+		return m.showToast(toastWarn, "Agent not found "+name)
+	}
+	if iphoneMode.Load() {
+		return m.startGuidedOnboarding(agent.Name, false)
+	}
+	return m.startAgentForm(agent.Name, true, false)
+}
+
 func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	if len(args) == 0 {
-		if iphoneMode.Load() {
-			target := m.orch.ActiveAgent()
-			hasK := m.orch.Keystore.GetAgentAPIKey(target.Name, false) != ""
-			hasBK := m.orch.Keystore.GetAgentAPIKey(target.Name, true) != ""
-			m.appendLog("Agent", formatAgentSettingsSummary(target, hasK, hasBK))
-			return nil, false
-		}
-		return m.startAgentForm(m.orch.ActiveAgent().Name, true, false), false
+		return m.editAgentConfiguration(m.orch.ActiveAgent().Name), false
 	}
 
 	target := m.orch.ActiveAgent()
@@ -186,16 +194,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 			m.appendLog("Agent", formatAgentSettingsSummary(target, hasK, hasBK)+"\n\nUsage: /edit_agent "+a0+" <value>")
 			return nil, false
 		}
-		if iphoneMode.Load() {
-			if ag, ok := m.orch.Agents.GetAgent(args[0]); ok {
-				hasK := m.orch.Keystore.GetAgentAPIKey(ag.Name, false) != ""
-				hasBK := m.orch.Keystore.GetAgentAPIKey(ag.Name, true) != ""
-				m.appendLog("Agent", formatAgentSettingsSummary(ag, hasK, hasBK))
-				return nil, false
-			}
-			return m.showToast(toastWarn, "Agent not found: "+args[0]), false
-		}
-		return m.startAgentForm(args[0], true, false), false
+		return m.editAgentConfiguration(args[0]), false
 	}
 
 	if ag, ok := m.orch.Agents.GetAgent(args[0]); ok && (strings.EqualFold(args[1], "list") || isAgentSettingKey(args[1])) {
@@ -205,7 +204,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 		// Check multi-word agent name if opening modal
 		joined := strings.Join(args, " ")
 		if _, ok := m.orch.Agents.GetAgent(joined); ok {
-			return m.startAgentForm(joined, true, false), false
+			return m.editAgentConfiguration(joined), false
 		}
 		return m.showToast(toastWarn, "Unknown agent or setting key: "+args[0]), false
 	}

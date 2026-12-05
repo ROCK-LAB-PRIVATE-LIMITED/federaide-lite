@@ -2,13 +2,17 @@ package tests
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
+	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
 
@@ -42,16 +46,63 @@ func (c *terminalCapture) waitFor(t *testing.T, marker string) string {
 
 func (c *terminalCapture) waitForAfter(t *testing.T, marker string, offset int) string {
 	t.Helper()
+	return c.waitForOutput(t, func(output string) bool { return strings.Contains(output, marker) }, offset)
+}
+
+func (c *terminalCapture) waitForOutput(t *testing.T, matches func(string) bool, offset int) string {
+	t.Helper()
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()
 	for {
-		if output := c.contents(); strings.Contains(ansi.Strip(output[offset:]), marker) {
+		if output := c.contents(); matches(ansi.Strip(output[offset:])) {
 			return output
 		}
 		select {
 		case <-c.changed:
 		case <-timeout.C:
-			t.Fatalf("terminal output did not contain %q", marker)
+			tail := c.contents()[offset:]
+			t.Fatalf("terminal output did not match (last output %q)", tail[max(0, len(tail)-1200):])
+		}
+	}
+}
+
+func TestLogFieldsKeepSeparatorsWithKeys(t *testing.T) {
+	profile, widthPercent := lipgloss.ColorProfile(), tui.GetChatWidthPercent()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	tui.SetChatWidthPercent(100)
+	t.Cleanup(func() {
+		lipgloss.SetColorProfile(profile)
+		tui.SetChatWidthPercent(widthPercent)
+	})
+
+	sty := tui.LoadTheme("tokyo-night")
+	const url = "https://example.com/models/another-long-path"
+	log := tui.SystemLogItem{
+		Source: "Settings",
+		Text: "  model                           = a long model identifier\n" +
+			"  Provider (config -> resolved)   : local model running on device\n" +
+			"  Endpoint: " + url,
+	}
+	const width = 27
+	rendered := log.Render(sty, width, false)
+	plain := ansi.Strip(rendered)
+	for _, want := range []string{"model =\n    a long model", "resolved):\n    local model", "Endpoint:\n    https://"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected a wrap after %q in:\n%s", want, plain)
+		}
+	}
+	key := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Keyword)).Bold(true).Render("model =")
+	valuePrefix, _, _ := strings.Cut(lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase)).Render("value"), "value")
+	if !strings.Contains(rendered, key+"\n    "+valuePrefix) ||
+		!strings.Contains(rendered, "\n    "+valuePrefix+"identifier") {
+		t.Fatalf("expected different theme colors for keys and values: %q", rendered)
+	}
+	if !strings.Contains(rendered, "\x1b]8;;"+url+"\x07") {
+		t.Fatalf("wrapped URL lost its full link target: %q", rendered)
+	}
+	for _, line := range strings.Split(plain, "\n") {
+		if ansi.StringWidth(line) > width {
+			t.Fatalf("log line exceeded its width: %q", line)
 		}
 	}
 }
@@ -99,4 +150,189 @@ func TestIPhoneTerminalResultsDoNotRedrawScrollback(t *testing.T) {
 		t.Fatalf("terminal tool completion cleared or reprinted the chat (clears %d, repeated results %d)",
 			strings.Count(tail, ansi.EraseEntireScreen), strings.Count(ansi.Strip(tail), "PDF attachment finished"))
 	}
+}
+
+func startChatRenderer(t *testing.T, m *tui.Model, hooks *tui.Hooks, phone bool, width int) (*tea.Program, *terminalCapture) {
+	t.Helper()
+	capture := &terminalCapture{changed: make(chan struct{}, 1)}
+	opts := []tea.ProgramOption{tea.WithInput(nil), tea.WithOutput(capture), tea.WithoutSignalHandler(), tea.WithFPS(60)}
+	if !phone {
+		opts = append(opts, tea.WithAltScreen())
+	}
+	p := tea.NewProgram(m, opts...)
+	hooks.SetProgram(p)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+	t.Cleanup(func() {
+		p.Quit()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	p.Send(tea.WindowSizeMsg{Width: width, Height: 28})
+	return p, capture
+}
+
+func sendChatCommand(p *tea.Program, text string) {
+	p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+	p.Send(tea.KeyMsg{Type: tea.KeyEnter})
+}
+
+func TestChatRedrawKeepsTranscript(t *testing.T) {
+	for name, phone := range map[string]bool{"viewport": false, "inline": true} {
+		t.Run(name, func(t *testing.T) {
+			tui.SetIPhoneMode(phone)
+			t.Cleanup(func() { tui.SetIPhoneMode(false) })
+			m, orch, hooks := newChatTestModel(t)
+			p, capture := startChatRenderer(t, &m, hooks, phone, 70)
+			if phone {
+				p.Send(tea.KeyMsg{Type: tea.KeyEsc}) // Close setup for the unconfigured test agent.
+			}
+			agent := orch.ActiveAgent()
+			hooks.OnToolCall(agent.Name, agent.Color, "read", nil)
+			hooks.OnToolResult(agent.Name, agent.Color, "read", "Keep this result")
+			first := capture.waitFor(t, "Keep this result")
+
+			sendChatCommand(p, "/redraw")
+			second := capture.waitForAfter(t, "Keep this result", len(first))
+			if tail := second[len(first):]; !strings.Contains(tail, ansi.EraseEntireScreen) {
+				t.Fatalf("chat was repainted without clearing the screen: %q", tail)
+			}
+		})
+	}
+}
+
+func TestChatOutputDoesNotPassTerminalControls(t *testing.T) {
+	sty := tui.LoadTheme("tokyo-night")
+	const output = "output\x1b[2J continues\rnext line\x1b]0;external title\a"
+	log := &tui.SystemLogItem{Source: "Test", Text: output}
+	for _, rendered := range []string{
+		tui.RenderToolOutput(sty, output, 80, false),
+		tui.RenderMarkdown(sty, output, 80),
+		log.Render(sty, 80, false),
+	} {
+		if strings.Contains(rendered, ansi.EraseEntireScreen) || strings.ContainsAny(rendered, "\r\a") ||
+			strings.Contains(rendered, "external title") {
+			t.Fatalf("terminal controls survived in %q", rendered)
+		}
+		if plain := ansi.Strip(rendered); !strings.Contains(plain, "output continues") || !strings.Contains(plain, "next line") {
+			t.Fatalf("visible text was lost: %q", plain)
+		}
+	}
+}
+
+func TestAgentFooterWrapsAtSecondDiamond(t *testing.T) {
+	width, align := tui.GetChatWidthPercent(), tui.GetChatAlignment()
+	tui.SetChatWidthPercent(100)
+	tui.SetChatAlignment("both_left")
+	t.Cleanup(func() {
+		tui.SetChatWidthPercent(width)
+		tui.SetChatAlignment(align)
+	})
+
+	sty := tui.LoadTheme("tokyo-night")
+	item := tui.NewAIMsgItem(sty, "Rita", "#8844aa", "test-model")
+	item.Streaming = false
+	item.Content = "Tool result"
+	item.FinishedAt = item.StartedAt.Add(3200 * time.Millisecond)
+	item.ToolCount = 2
+	item.ToolDuration = 1400 * time.Millisecond
+
+	wide := ansi.Strip(item.Render(sty, 70, false))
+	if !strings.Contains(wide, "◇ done in 3.2s  ◇ 2 tools in 1.4s") {
+		t.Fatalf("wide response footer should stay on one row:\n%s", wide)
+	}
+	narrow := ansi.Strip(item.Render(sty, 31, false))
+	if !strings.Contains(narrow, "◇ done in 3.2s\n┃ ◇ 2 tools in 1.4s") {
+		t.Fatalf("response footer should break at the second diamond:\n%s", narrow)
+	}
+}
+
+func TestAgentFooterScrollsIfWrappedLineStillOverflows(t *testing.T) {
+	_, orch, hooks := newChatTestModel(t)
+	gs := config.LoadGlobalSettings()
+	gs.Animation.StartDelayMS = 0
+	gs.Animation.StepMS = 10
+	gs.Animation.RepeatDelayMS = 200
+	if err := config.SaveGlobalSettings(gs); err != nil {
+		t.Fatal(err)
+	}
+	m := tui.NewModel(orch, hooks)
+	_, capture := startChatRenderer(t, &m, hooks, false, 17)
+	agent := orch.ActiveAgent()
+
+	hooks.OnTurnStart(agent.Name)
+	for range 12 {
+		hooks.OnToolCall(agent.Name, agent.Color, "clarify", nil)
+		hooks.OnToolResult(agent.Name, agent.Color, "clarify", "Selected")
+	}
+	hooks.OnAIMessageStart(agent.Name, agent.Color)
+	hooks.OnAIMessageDelta(agent.Name, "Finished")
+	hooks.OnAIMessageEnd(agent.Name)
+	hooks.OnTurnEnd(agent.Name)
+
+	capture.waitFor(t, "◇ 12 tools in")
+	scrolled := regexp.MustCompile(`◇ +(?:tools|ools|ols|ls|s) in [0-9]+(?:ms|\.[0-9]s)`)
+	capture.waitForOutput(t, scrolled.MatchString, 0)
+}
+
+func TestToolArgumentsExitErrorAndExpandHintScroll(t *testing.T) {
+	_, orch, hooks := newChatTestModel(t)
+	gs := config.LoadGlobalSettings()
+	gs.Animation.StartDelayMS = 0
+	gs.Animation.StepMS = 10
+	gs.Animation.RepeatDelayMS = 200
+	if err := config.SaveGlobalSettings(gs); err != nil {
+		t.Fatal(err)
+	}
+	m := tui.NewModel(orch, hooks)
+	_, capture := startChatRenderer(t, &m, hooks, false, 44)
+	agent := orch.ActiveAgent()
+
+	hooks.OnToolCall(agent.Name, agent.Color, "clarify", map[string]any{
+		"options": []string{"Check the first candidate and inspect its status", "OPTION_TAIL"},
+	})
+	hooks.OnToolResult(agent.Name, agent.Color, "clarify", "Selected first option")
+	capture.waitFor(t, "options=")
+	capture.waitFor(t, "OPTION_TAIL")
+
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{"command": "git status"})
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command",
+		"OUTPUT:\noutput body stays static BODY_TAIL\n"+strings.Repeat("another output line\n", 14)+"EXIT_ERROR: exit details end with ERROR_TAIL")
+	capture.waitFor(t, "EXIT_ERROR:")
+	capture.waitFor(t, "ERROR_TAIL")
+	frame := capture.waitFor(t, "ctrl+e to expand)")
+	plain := ansi.Strip(frame)
+	if !strings.Contains(plain, "EXIT_ERROR: ") {
+		t.Fatal("terminal error label disappeared")
+	}
+	if strings.Contains(plain, "BODY_TAIL") {
+		t.Fatal("the clipped output body scrolled")
+	}
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, "EXIT_ERROR: ") && strings.Contains(line, "ERROR_TAIL") &&
+			!strings.ContainsAny(line, "│╰") {
+			return
+		}
+	}
+	t.Fatal("exit error suffix did not scroll outside the output bracket")
+}
+
+func TestIPhoneScrollbackWrapsToolArgumentsAndExitError(t *testing.T) {
+	tui.SetIPhoneMode(true)
+	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	m, orch, hooks := newChatTestModel(t)
+	_, capture := startChatRenderer(t, &m, hooks, true, 44)
+	agent := orch.ActiveAgent()
+
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", map[string]any{
+		"options": []string{strings.Repeat("long parameter text ", 4), strings.Repeat("ARG_TAIL ", 4)},
+	})
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command",
+		"OUTPUT:\n"+strings.Repeat("another output line\n", 14)+"EXIT_ERROR: "+strings.Repeat("EXIT_TAIL ", 5))
+	capture.waitFor(t, "ARG_TAIL")
+	capture.waitFor(t, "EXIT_TAIL")
 }

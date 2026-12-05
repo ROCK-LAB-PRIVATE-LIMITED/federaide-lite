@@ -91,13 +91,29 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 		return []cmdNode{{Name: placeholder, Desc: fmt.Sprintf("Current: %s", cur), HintOnly: true}}
 	}
 
+	animationNodes := []cmdNode{{Name: "list", Desc: "Show current animation timings", AutoGo: true}}
+	for _, p := range animationParameters(&gs.Animation) {
+		cur := fmt.Sprintf("%d ms", *p.value)
+		animationNodes = append(animationNodes, cmdNode{Name: p.key, Desc: p.title + " (cur: " + cur + ")", NeedsArg: true, Children: valHint("<ms>", cur)})
+	}
+
+	highlightValues := []string{"true"}
+	if gs.InputBorder != config.InputBorderNone {
+		highlightValues = append(highlightValues, "false")
+	}
 	nodes := []cmdNode{
 		listNode,
+		{Name: "animation", Desc: "Scrolling text timings", AutoGo: true, Children: []cmdNode{
+			{Name: "parameters", Desc: "Inspect or edit animation parameters", AutoGo: true, Children: animationNodes},
+		}},
 		{Name: "user_name", Desc: fmt.Sprintf("Display name (cur: %s)", gs.UserName), NeedsArg: true, Children: valHint("<name>", gs.UserName)},
 		{Name: "user_color", Desc: fmt.Sprintf("User badge color (cur: %s)", gs.UserColor), NeedsArg: true, Children: valHint("<hex_or_color>", gs.UserColor)},
 		{Name: "input_border", Desc: fmt.Sprintf("Input box border (cur: %s)", gs.InputBorder), NeedsArg: true, Children: makeOpts([]string{
-			config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded,
+			config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded, config.InputBorderNone,
 		}, "Input border style")},
+		{Name: "input_highlight", Desc: fmt.Sprintf("Theme background behind input (cur: %s)", boolString(gs.InputHighlight)), NeedsArg: true, Children: makeOpts(highlightValues, "Always on with no border")},
+		{Name: string(userHighlightTarget), Desc: "User message highlight (cur: " + gs.UserMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(userHighlightTarget)},
+		{Name: string(agentHighlightTarget), Desc: "Agent response highlight (cur: " + gs.AgentMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(agentHighlightTarget)},
 		{Name: "chat_width_percent", Desc: fmt.Sprintf("Chat width 20..100%% (cur: %d)", gs.ChatWidthPercent), NeedsArg: true, Children: makeOpts([]string{"60", "70", "80", "90", "100"}, "Chat block width percentage")},
 		{Name: "chat_alignment", Desc: fmt.Sprintf("Block alignment (cur: %s)", gs.ChatAlignment), NeedsArg: true, Children: makeOpts([]string{"user_right", "agents_right", "both_left", "both_right"}, "Chat alignment mode")},
 		{Name: "embedding_provider", Desc: fmt.Sprintf("Embedding backend (cur: %s)", gs.EmbeddingProvider), NeedsArg: true, Children: makeOpts([]string{"disabled", "auto", "local", "gemini", "openai"}, "Embedding provider")},
@@ -259,14 +275,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 			{Name: "/runsettings", Desc: "Configure IDE executables and flags"},
 			{Name: "<path>", Desc: "File or directory to open", HintOnly: true, NeedsArg: true},
 		}},
-		{Name: "/setup", Desc: "Create or configure an agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
-			out := []cmdNode{{Name: "<new_agent_name>", Desc: "Create a new specialist agent", HintOnly: true}}
-			for _, a := range c.Agents {
-				out = append(out, cmdNode{Name: a.Name, Desc: "Configure " + a.Name, AutoGo: true})
-			}
-			return out
-		}},
-		{Name: "/edit_agent", Desc: "Open agent modal or edit single setting (/edit_agent [agent] <key> <val>)", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/edit_agent", Desc: "Configure an existing agent or edit a single setting", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			for _, a := range c.Agents {
 				agCopy := a
@@ -368,6 +377,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 		{Name: "/consolidate", Desc: "Consolidate & prune core memorylets", AutoGo: true},
 		{Name: "/inner_life", Desc: "Inspect & tune 4-timescale emotions, drives & sentiments", AutoGo: true},
 		{Name: "/mood", Desc: "Open Inner Life & Affect Inspector", AutoGo: true},
+		{Name: "/redraw", Desc: "Repaint the terminal and keep the current chat", AutoGo: true},
 		{Name: "/reindex_memory", Desc: "Re-index episodic memory (resumes automatically)", AutoGo: true, Children: []cmdNode{
 			{Name: "fresh", Desc: "Wipe all embeddings and rebuild from scratch", AutoGo: true},
 		}},
@@ -851,10 +861,71 @@ func ComputeCompletions(raw string, ctx CompletionContext) (tokenStart int, item
 	return st, mItems
 }
 
+// Keep each command and description together so only the description can roll.
+func renderSlashCompletionsPopup(sty Styles, items []CompletionCandidate, selected, width, height int, rollDescription func(string, int) string) string {
+	compact := iphoneMode.Load()
+	maxEntries := 4
+	if compact {
+		maxEntries = 3
+	}
+	boxed := !compact && height >= 4 && width >= 8
+	if boxed {
+		frameWidth, frameHeight := sty.PopupBox.GetFrameSize()
+		width, height = min(92, width-frameWidth), height-frameHeight
+	}
+	count := min(maxEntries, height/2, len(items))
+	if count < 1 || width < 3 {
+		return ""
+	}
+	start := min(len(items)-count, max(0, selected-count+1))
+	rows := make([]string, 0, 2*count)
+	for i := start; i < start+count; i++ {
+		item := items[i]
+		bg := sty.Palette.BgBase
+		if i%2 != 0 {
+			bg = sty.Palette.BgLeastVisible
+		}
+		row := filledStyle(bg)
+		labelStyle := row.Foreground(lipgloss.Color(sty.Palette.FgBase)).Bold(true)
+		descStyle := row.Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle))
+		marker := "  "
+		if item.HintOnly {
+			labelStyle = labelStyle.Foreground(lipgloss.Color(sty.Palette.Accent))
+		} else if i == selected {
+			marker = "› "
+			if compact {
+				marker = "> "
+			}
+			labelStyle = sty.PopupSelected.Padding(0)
+			descStyle = labelStyle.Bold(false)
+		}
+		label := marker + TruncateANSI(oneLine(item.Label), width-2, "…")
+		description := oneLine(item.Desc)
+		if i == selected {
+			description = rollDescription(description, width-2)
+		} else {
+			description = TruncateANSI(description, width-2, "…")
+		}
+		rows = append(rows,
+			labelStyle.Render(label+strings.Repeat(" ", max(0, width-lipgloss.Width(label)))),
+			descStyle.Render("  "+description+strings.Repeat(" ", max(0, width-2-lipgloss.Width(description)))),
+		)
+	}
+	popup := strings.Join(rows, "\n")
+	if boxed {
+		return sty.PopupBox.Render(popup)
+	}
+	return popup
+}
+
 func RenderCompletionsPopup(sty Styles, items []CompletionCandidate, selected int, maxWidth int) string {
-	return renderCompletionsPopup(sty, items, selected, maxWidth, func(text string, width int) string {
+	clip := func(text string, width int) string {
 		return TruncateANSI(text, width, "…")
-	})
+	}
+	if len(items) > 0 && strings.HasPrefix(items[0].Label, "/") {
+		return renderSlashCompletionsPopup(sty, items, selected, maxWidth, 10, clip)
+	}
+	return renderCompletionsPopup(sty, items, selected, maxWidth, clip)
 }
 
 func renderCompletionsPopup(sty Styles, items []CompletionCandidate, selected int, maxWidth int, rollSelected func(string, int) string) string {

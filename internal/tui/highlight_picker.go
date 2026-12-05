@@ -1,0 +1,228 @@
+package tui
+
+import (
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/rock-lab/fedlite/internal/config"
+)
+
+type highlightTarget string
+
+const (
+	userHighlightTarget  highlightTarget = "user_message_highlight_color"
+	agentHighlightTarget highlightTarget = "agent_message_highlight_color"
+)
+
+func (t highlightTarget) title() string {
+	if t == userHighlightTarget {
+		return "User Message Highlight"
+	}
+	return "Agent Response Highlight"
+}
+
+func (t highlightTarget) value(gs *config.GlobalSettings) *string {
+	if t == userHighlightTarget {
+		return &gs.UserMessageHighlightColor
+	}
+	return &gs.AgentMessageHighlightColor
+}
+
+func (t highlightTarget) colorHint() string {
+	if t == userHighlightTarget {
+		return "Choose off, theme, rgb, or a hex color such as #224466"
+	}
+	return "Choose off, rgb, or a hex color such as #224466"
+}
+
+type highlightChoice struct{ label, color string }
+
+func (t highlightTarget) choices(color, themeSeed string) []highlightChoice {
+	choices := []highlightChoice{{"Off", config.HighlightColorOff}}
+	if t == userHighlightTarget {
+		choices = append(choices, highlightChoice{"Theme", config.HighlightColorTheme})
+	}
+	if !strings.HasPrefix(color, "#") {
+		color = themeSeed
+	}
+	return append(choices, highlightChoice{"RGB picker · " + color, color})
+}
+
+func highlightCompletionNodes(t highlightTarget) []cmdNode {
+	options := []cmdNode{{Name: config.HighlightColorOff, Desc: "Disable highlight", AutoGo: true}}
+	if t == userHighlightTarget {
+		options = append(options, cmdNode{Name: config.HighlightColorTheme, Desc: "Use the active theme", AutoGo: true})
+	}
+	return append(options,
+		cmdNode{Name: "rgb", Desc: "Open the RGB picker", AutoGo: true},
+		cmdNode{Name: "<#RRGGBB>", Desc: "Use a custom hex color", HintOnly: true},
+	)
+}
+
+func highlightSelectOptions(choices []highlightChoice) []huh.Option[string] {
+	options := make([]huh.Option[string], 0, len(choices))
+	for _, choice := range choices {
+		options = append(options, huh.NewOption(choice.label, choice.color))
+	}
+	return options
+}
+
+func (sf *settingsFormState) highlightSelect(t highlightTarget, seed string) *huh.Select[string] {
+	value := sf.highlightValue(t)
+	return huh.NewSelect[string]().Title(t.title()).Key(string(t)).
+		Description("Enter edits RGB. Tab moves to the next setting.").
+		Options(highlightSelectOptions(t.choices(*value, seed))...).Value(value)
+}
+
+func (sf *settingsFormState) highlightValue(t highlightTarget) *string {
+	if t == userHighlightTarget {
+		return &sf.userMessageHighlightColor
+	}
+	return &sf.agentMessageHighlightColor
+}
+
+type highlightEditor struct {
+	target  highlightTarget
+	choices []highlightChoice
+	index   int
+	rgb     *rgbColorPicker
+	field   *huh.Select[string]
+}
+
+func (m *Model) openHighlightEditor(t highlightTarget, current string, editRGB bool, field *huh.Select[string]) {
+	editor := &highlightEditor{target: t, choices: t.choices(current, m.sty.Palette.BgLessVisible), field: field}
+	for i, choice := range editor.choices {
+		if choice.color == current {
+			editor.index = i
+		}
+	}
+	if editRGB {
+		editor.index = len(editor.choices) - 1
+		editor.startRGB()
+	}
+	m.highlightEditor = editor
+	m.overlay = overlayHighlight
+	m.compOpen = false
+}
+
+func (e *highlightEditor) startRGB() {
+	e.rgb = newRGBColorPicker(e.choices[e.index].color)
+	e.rgb.channel = 0
+}
+
+func (m *Model) editFocusedHighlight() bool {
+	if m.settingsForm == nil {
+		return false
+	}
+	field, ok := m.settingsForm.form.GetFocusedField().(*huh.Select[string])
+	if !ok || field.GetFiltering() {
+		return false
+	}
+	target := highlightTarget(field.GetKey())
+	if target != userHighlightTarget && target != agentHighlightTarget {
+		return false
+	}
+	color, _ := field.GetValue().(string)
+	if !strings.HasPrefix(color, "#") {
+		return false
+	}
+	m.openHighlightEditor(target, color, true, field)
+	return true
+}
+
+func (m *Model) closeHighlightEditor() {
+	editor := m.highlightEditor
+	m.highlightEditor = nil
+	m.overlay = overlayNone
+	if editor.field != nil {
+		m.overlay = overlaySettingsForm
+	}
+}
+
+func (m *Model) saveHighlightChoice(color string) tea.Cmd {
+	editor := m.highlightEditor
+	m.closeHighlightEditor()
+	if editor.field != nil {
+		color, _ = config.NormalizeHighlightColor(color, editor.target == userHighlightTarget)
+		*m.settingsForm.highlightValue(editor.target) = color
+		editor.field.Options(highlightSelectOptions(editor.target.choices(color, m.sty.Palette.BgLessVisible))...)
+		_, cmd := m.updateActiveHuhForm(huh.NextField())
+		return cmd
+	}
+	message, ok := applyGlobalSettingKV(string(editor.target), color, m.orch.Keystore)
+	if !ok {
+		return m.showToast(toastError, message)
+	}
+	m.applyChatAppearance(config.LoadGlobalSettings())
+	m.syncLayout()
+	return m.showToast(toastSuccess, message)
+}
+
+func (m *Model) handleHighlightKey(key tea.KeyMsg) tea.Cmd {
+	e := m.highlightEditor
+	action := key.String()
+	if e.rgb != nil {
+		switch action {
+		case "esc":
+			if e.field != nil {
+				m.closeHighlightEditor()
+			} else {
+				e.rgb = nil
+			}
+		case "enter":
+			return m.saveHighlightChoice(e.rgb.value)
+		default:
+			e.rgb.handleRGBKey(action)
+		}
+		return nil
+	}
+	switch action {
+	case "esc":
+		m.closeHighlightEditor()
+	case "up":
+		e.index = (e.index + len(e.choices) - 1) % len(e.choices)
+	case "down":
+		e.index = (e.index + 1) % len(e.choices)
+	case "enter":
+		choice := e.choices[e.index]
+		if strings.HasPrefix(choice.color, "#") {
+			e.startRGB()
+		} else {
+			return m.saveHighlightChoice(choice.color)
+		}
+	}
+	return nil
+}
+
+func (m *Model) renderHighlightEditor(w, h int) string {
+	e := m.highlightEditor
+	width := min(w, 52)
+	boxed := !iphoneMode.Load() && w >= 28 && h >= 12
+	if boxed {
+		width -= m.sty.DialogBox.GetHorizontalFrameSize()
+	}
+	rows := []string{m.sty.DialogTitle.Render(TruncateANSI(e.target.title(), width, "…"))}
+	hint := "↑/↓ Select · Enter Apply · Esc Close"
+	if e.rgb != nil {
+		preview, _ := messageHighlightStyle(m.sty.Palette, e.rgb.value)
+		rows = append(rows, preview.Padding(0, 1).Render("Preview")+" "+m.sty.DialogHint.Render(e.rgb.value))
+		rows = append(rows, renderRGBSliders(m.sty, e.rgb, width)...)
+		hint = "↑/↓ Channel · ←/→ Adjust · +/- Fine\nEnter Apply · Esc Back"
+	} else {
+		for i, choice := range e.choices {
+			line := "  " + choice.label
+			if i == e.index {
+				line = m.sty.DialogTitle.Render("› " + choice.label)
+			}
+			rows = append(rows, line)
+		}
+	}
+	rows = append(rows, m.sty.DialogHint.Width(max(1, width)).Render(hint))
+	body := strings.Join(rows, "\n")
+	if boxed {
+		body = m.sty.DialogBox.Width(width).Render(body)
+	}
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, body)
+}

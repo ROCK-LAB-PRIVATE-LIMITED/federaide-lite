@@ -11,9 +11,8 @@ import (
 )
 
 const (
-	rollHeadPause = 650 * time.Millisecond
-	rollTailPause = 750 * time.Millisecond
-	toastMinTime  = 3 * time.Second
+	toastMinTime   = 3 * time.Second
+	toastTailPause = time.Second
 )
 
 type rollTickMsg struct{}
@@ -47,10 +46,14 @@ func (m *Model) rollLine(slot, text string, width int, once bool) string {
 	}
 	track.frame = m.rollFrame
 	elapsed := m.rollNow.Sub(track.started)
+	start := time.Duration(m.animation.StartDelayMS) * time.Millisecond
+	step := m.rollInterval()
 	if !once {
-		elapsed %= rollDuration(track)
+		// Keep the final columns visible for one redraw even with no repeat pause.
+		repeat := max(time.Duration(m.animation.RepeatDelayMS)*time.Millisecond, m.rollRedrawInterval())
+		elapsed %= rollPassDuration(track.steps, start, step, repeat) + repeat
 	}
-	left := min(track.steps, int(max(0, elapsed-rollHeadPause)/rollInterval()))
+	left := int(min(time.Duration(track.steps), max(0, elapsed-start)/step))
 	if once && left == track.steps && track.tailShown.IsZero() {
 		track.tailShown = m.rollNow
 	}
@@ -61,15 +64,36 @@ func (m *Model) rollLine(slot, text string, width int, once bool) string {
 	return view + strings.Repeat(" ", max(0, width-ansi.StringWidth(view)))
 }
 
-func rollInterval() time.Duration {
+func (m *Model) rollInterval() time.Duration {
+	step := m.animation.StepMS
+	if iphoneMode.Load() {
+		step = m.animation.IPhoneStepMS
+	}
+	return time.Duration(step) * time.Millisecond
+}
+
+func (m *Model) rollRedrawInterval() time.Duration {
+	interval := min(m.rollInterval(), 500*time.Millisecond)
+	if iphoneMode.Load() {
+		return max(interval, AnimFrameInterval)
+	}
+	return max(interval, time.Second/60)
+}
+
+func rollPassDuration(steps int, start, step, repeat time.Duration) time.Duration {
+	const longest = time.Duration(1<<63 - 1)
+	// A large column delay and a long label can exceed the duration range.
+	if time.Duration(steps) > (longest-start-repeat)/step {
+		return longest - repeat
+	}
+	return start + time.Duration(steps)*step
+}
+
+func downloadFrameInterval() time.Duration {
 	if iphoneMode.Load() {
 		return 250 * time.Millisecond
 	}
 	return 120 * time.Millisecond
-}
-
-func rollDuration(track rollingLine) time.Duration {
-	return rollHeadPause + time.Duration(track.steps)*rollInterval() + rollTailPause
 }
 
 func (m *Model) ensureRollTick(probe bool) tea.Cmd {
@@ -77,8 +101,12 @@ func (m *Model) ensureRollTick(probe bool) tea.Cmd {
 	if m.rollTickPending || m.animRunning || !m.sizeReady || (!probe && !m.rollVisible) {
 		return nil
 	}
+	interval := m.rollRedrawInterval()
+	if m.embeddingDownload.Model != "" {
+		interval = downloadFrameInterval()
+	}
 	m.rollTickPending = true
-	return tea.Tick(rollInterval(), func(time.Time) tea.Msg { return rollTickMsg{} })
+	return tea.Tick(interval, func(time.Time) tea.Msg { return rollTickMsg{} })
 }
 
 type toastNotice struct {
@@ -87,7 +115,7 @@ type toastNotice struct {
 }
 
 func (m *Model) showToast(kind toastKind, text string) tea.Cmd {
-	text = oneLine(text)
+	text = oneLine(safeChatText(text))
 	if text == "" {
 		return nil
 	}
@@ -123,14 +151,16 @@ func (m *Model) advanceToast(seq uint64) tea.Cmd {
 		return nil
 	}
 	if m.toastShownAt.IsZero() {
-		return toastTimer(seq, rollInterval())
+		return toastTimer(seq, AnimFrameInterval)
 	}
 	deadline := m.toastShownAt.Add(toastMinTime)
 	if track, ok := m.rollingLines["toast"]; ok {
 		if track.tailShown.IsZero() {
-			return toastTimer(seq, max(rollInterval(), time.Until(track.started.Add(rollDuration(track)))))
+			// Recheck while scrolling so a timing edit can take effect without
+			// waiting for a timer based on the previous speed.
+			return toastTimer(seq, time.Second)
 		}
-		if end := track.tailShown.Add(rollTailPause); end.After(deadline) {
+		if end := track.tailShown.Add(toastTailPause); end.After(deadline) {
 			deadline = end
 		}
 	}
@@ -219,7 +249,7 @@ func (m *Model) bottomWithActivity(parts []string, width int) string {
 func (m *Model) renderOverlayWithActivity(width, height int) string {
 	count := min(m.activityRows(), max(0, height-1))
 	bodyRows := height - count
-	body := desktopLines(m.renderActiveOverlay(width, bodyRows), width)
+	body := fitLines(m.renderActiveOverlay(width, bodyRows), width)
 	body = body[:min(len(body), bodyRows)]
 	return strings.Join(m.appendActivity(body, width, count), "\n")
 }
@@ -227,7 +257,7 @@ func (m *Model) renderOverlayWithActivity(width, height int) string {
 func (m *Model) renderEmbeddingDownload(width int) string {
 	p := m.embeddingDownload
 	m.rollVisible = true
-	frame := int(m.rollNow.Sub(m.downloadStarted) / rollInterval())
+	frame := int(m.rollNow.Sub(m.downloadStarted) / downloadFrameInterval())
 	spinner := m.sty.DialogTitle.Render(brailleFrames[frame%len(brailleFrames)])
 	byteCount := formatDownloadBytes(p.Bytes)
 	var numbers string

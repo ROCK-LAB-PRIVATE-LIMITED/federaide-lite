@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,13 +60,22 @@ const (
 	InputBorderDouble  = "double"
 	InputBorderBold    = "bold"
 	InputBorderRounded = "rounded"
+	InputBorderNone    = "none"
+
+	HighlightColorTheme = "theme"
+	HighlightColorOff   = "off"
 )
 
 type GlobalSettings struct {
+	Animation AnimationSettings `json:"animation"`
+
 	ActiveTeamDir                string      `json:"active_team_dir"`
 	RegisteredTeams              []TeamEntry `json:"registered_teams"`
 	UserName                     string      `json:"user_name"`
 	UserColor                    string      `json:"user_color"`
+	UserMessageHighlightColor    string      `json:"user_message_highlight_color"`
+	AgentMessageHighlightColor   string      `json:"agent_message_highlight_color"`
+	InputHighlight               bool        `json:"input_highlight"`
 	InputBorder                  string      `json:"input_border"`
 	ChatWidthPercent             int         `json:"chat_width_percent"`
 	ChatAlignment                string      `json:"chat_alignment"`
@@ -179,11 +189,14 @@ func DefaultAgentConfig(name string) AgentConfig {
 func DefaultGlobalSettings() GlobalSettings {
 	defTeam := DefaultTeamDir()
 	return GlobalSettings{
+		Animation:                    defaultAnimationSettings(),
 		ActiveTeamDir:                defTeam,
 		RegisteredTeams:              []TeamEntry{{Name: "Default", Path: defTeam}},
 		UserName:                     "User",
 		UserColor:                    "#dda0dd",
-		InputBorder:                  InputBorderDouble,
+		UserMessageHighlightColor:    HighlightColorOff,
+		AgentMessageHighlightColor:   HighlightColorOff,
+		InputBorder:                  InputBorderRounded,
 		ChatWidthPercent:             80,
 		ChatAlignment:                "user_right",
 		SearchPacingDelay:            65.0,
@@ -412,13 +425,21 @@ func LoadGlobalSettings() GlobalSettings {
 	gs := DefaultGlobalSettings()
 	data, err := os.ReadFile(GlobalSettingsFile())
 	if err == nil {
-		_ = json.Unmarshal(data, &gs)
+		saved := struct {
+			*GlobalSettings
+			LegacyUserHighlight *bool `json:"user_message_highlight"`
+		}{GlobalSettings: &gs}
+		_ = json.Unmarshal(data, &saved)
+		if old := saved.LegacyUserHighlight; old != nil {
+			if !*old {
+				gs.UserMessageHighlightColor = HighlightColorOff
+			} else if gs.UserMessageHighlightColor == HighlightColorOff {
+				gs.UserMessageHighlightColor = HighlightColorTheme
+			}
+		}
 	}
-	switch gs.InputBorder {
-	case InputBorderDouble, InputBorderBold, InputBorderRounded:
-	default:
-		gs.InputBorder = InputBorderDouble
-	}
+	gs.Animation.normalize()
+	gs.normalizeAppearance()
 	switch strings.ToLower(strings.TrimSpace(gs.ChatAlignment)) {
 	case "user_right", "agents_right", "both_left", "both_right":
 		gs.ChatAlignment = strings.ToLower(strings.TrimSpace(gs.ChatAlignment))
@@ -504,7 +525,50 @@ func LoadGlobalSettings() GlobalSettings {
 	return gs
 }
 
+// NormalizeHighlightColor accepts off, a three- or six-digit RGB hex color, and theme when allowed.
+func NormalizeHighlightColor(value string, allowTheme bool) (string, bool) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" || value == HighlightColorOff {
+		return HighlightColorOff, true
+	}
+	if value == HighlightColorTheme && allowTheme {
+		return HighlightColorTheme, true
+	}
+	hex := strings.TrimPrefix(value, "#")
+	if len(hex) != 3 && len(hex) != 6 {
+		return "", false
+	}
+	if _, err := strconv.ParseUint(hex, 16, 24); err != nil {
+		return "", false
+	}
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	return "#" + hex, true
+}
+
+func (gs *GlobalSettings) normalizeAppearance() {
+	if color, ok := NormalizeHighlightColor(gs.UserMessageHighlightColor, true); ok {
+		gs.UserMessageHighlightColor = color
+	} else {
+		gs.UserMessageHighlightColor = HighlightColorOff
+	}
+	if color, ok := NormalizeHighlightColor(gs.AgentMessageHighlightColor, false); ok {
+		gs.AgentMessageHighlightColor = color
+	} else {
+		gs.AgentMessageHighlightColor = HighlightColorOff
+	}
+	switch gs.InputBorder {
+	case InputBorderNone:
+		gs.InputHighlight = true
+	case InputBorderDouble, InputBorderBold, InputBorderRounded:
+	default:
+		gs.InputBorder = InputBorderRounded
+	}
+}
+
 func SaveGlobalSettings(gs GlobalSettings) error {
+	gs.normalizeAppearance()
 	if err := os.MkdirAll(filepath.Dir(GlobalSettingsFile()), 0o755); err != nil {
 		return err
 	}

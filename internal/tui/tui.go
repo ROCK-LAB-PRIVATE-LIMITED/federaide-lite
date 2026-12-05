@@ -211,22 +211,6 @@ type clearToastMsg struct {
 	seq uint64
 }
 
-type reindexProgressMsg struct {
-	done     int
-	total    int
-	embedded int
-	skipped  int
-	waitSecs int
-	waitNote string
-}
-
-type reindexDoneMsg struct {
-	embedded int
-	skipped  int
-	total    int
-	err      error
-}
-
 type cmdOutputMsg struct {
 	title string
 	text  string
@@ -506,11 +490,13 @@ type Model struct {
 	ideMouseCapture         bool
 	chatViewport            *chatViewport
 
-	input       textarea.Model
-	passInput   textinput.Model
-	inputBorder string
-	inputWidth  int
-	mode        inputMode
+	input      textarea.Model
+	passInput  textinput.Model
+	inputWidth int
+	mode       inputMode
+
+	inputBorder    string
+	inputHighlight bool
 
 	width     int
 	height    int
@@ -536,6 +522,7 @@ type Model struct {
 	clarifyCursor          int
 	agentForm              *agentFormState
 	settingsForm           *settingsFormState
+	highlightEditor        *highlightEditor
 	mcpPanel               *mcpPanel
 	toolPicker             *toolPicker
 	ideRunSetup            *ideRunSetup
@@ -570,9 +557,7 @@ type Model struct {
 
 	statusAnim      *Anim
 	animRunning     bool
-	bgBusy          bool
-	bgCancel        context.CancelFunc
-	bgLabel         string
+	reindex         *reindexJob
 	onb             *onboardingState
 	shownPersonas   map[string]map[string]bool
 	pendingFocusCmd tea.Cmd
@@ -591,6 +576,7 @@ type Model struct {
 	toastQueue   []toastNotice
 	startupToast tea.Cmd
 
+	animation       config.AnimationSettings
 	rollFrame       uint64
 	rollNow         time.Time
 	rollVisible     bool
@@ -609,6 +595,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	ts := orch.Paths.LoadTeamSettings()
 	customThemes, _ := readCustomThemes()
 	sty := buildStyles(themePalette(ts.Theme, customThemes))
+	sty.setMessageHighlights(initGS.UserMessageHighlightColor, initGS.AgentMessageHighlightColor)
 
 	ta := textarea.New()
 	ta.ShowLineNumbers = false
@@ -629,6 +616,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	styleComposerInputs(sty.Palette, &ta, &pi)
 
 	m := Model{
+		animation:    initGS.Animation,
 		orch:         orch,
 		hooks:        hooks,
 		sty:          sty,
@@ -637,7 +625,6 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		mouseOn:      false,
 		input:        ta,
 		passInput:    pi,
-		inputBorder:  initGS.InputBorder,
 		inputWidth:   80,
 		mode:         modeChat,
 		width:        100,
@@ -647,6 +634,9 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		activeTools:  map[string][]*ToolCallItem{},
 		agentTurns:   map[string]*agentTurnState{},
 		gitBranch:    readGitBranch(orch.Paths.WorkspaceDir()),
+
+		inputBorder:    initGS.InputBorder,
+		inputHighlight: initGS.InputHighlight,
 	}
 
 	m.statusAnim = NewAnim(AnimSettings{
@@ -776,7 +766,7 @@ func (m *Model) maybeStartOnboarding() tea.Cmd {
 		if iphoneMode.Load() {
 			return m.startGuidedOnboarding(active.Name, false)
 		}
-		m.appendLog("Setup", fmt.Sprintf("Welcome to FED-LITE! Active agent '%s' needs an API key.\n  Guided wizard: /onboarding\n  Full modal:    /setup %s\n  Quick CLI:     /edit_agent %s api_key <your-api-key>", active.Name, active.Name, active.Name))
+		m.appendLog("Setup", fmt.Sprintf("Welcome to FED-LITE! Active agent '%s' needs an API key.\n  Configure agent: /edit_agent %s\n  Quick CLI: /edit_agent %s api_key <your-api-key>", active.Name, active.Name, active.Name))
 		m.syncLayout()
 	}
 	return nil
@@ -848,7 +838,7 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) hasSpinning() bool {
-	if m.orch.IsBusy() || m.bgBusy {
+	if m.orch.IsBusy() || m.reindex != nil {
 		return true
 	}
 	for _, it := range m.items {
@@ -987,9 +977,10 @@ func (m *Model) syncLayout() {
 		return
 	}
 	inputW := m.width - 10
-	if inputW < 8 {
-		inputW = 8
+	if m.inputBorder == config.InputBorderNone {
+		inputW += 2
 	}
+	inputW = max(8, inputW)
 	m.inputWidth = inputW
 	m.input.SetHeight(5)
 	m.input.SetWidth(inputW)
@@ -1059,7 +1050,10 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 			}
 			rendered := it.Render(m.sty, m.width, m.expanded)
 			if strings.TrimSpace(rendered) != "" {
-				chunks = append(chunks, rendered)
+				if item, ok := it.(chatOverflowItem); ok {
+					rendered = wrapChatRows(rendered, item.overflowRows())
+				}
+				chunks = append(chunks, strings.Join(fitLines(rendered, max(1, m.width)), "\n"))
 			}
 			m.flushedCount++
 		}
@@ -1097,7 +1091,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			msg = openIDEShortcutMsg{}
 		}
 	}
-	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE || colorPicker)
+	msg = normalizeTerminalKey(msg, m.overlay == overlayIDE || m.overlay == overlayHighlight || colorPicker)
 	if msg == nil {
 		return m, nil
 	}
@@ -1108,8 +1102,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.onb != nil {
 			m.onb.cancelAuth()
 		}
-		if m.bgCancel != nil {
-			m.bgCancel()
+		if m.reindex != nil {
+			m.reindex.cancel()
 		}
 		m.quitting = true
 		return m, tea.Quit
@@ -1134,7 +1128,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg, tea.MouseMsg, tea.WindowSizeMsg, openIDEShortcutMsg,
 		altScreenEnteredMsg, altScreenExitedMsg, logMsg, clearToastMsg, embeddingDownloadMsg,
 		ideOpenedMsg, ideBrowserExpandMsg, ideClipboardMsg, ideExternalMsg, ideSearchMsg, mcpPanelDoneMsg,
-		confirmReqMsg, clarifyReqMsg:
+		confirmReqMsg, clarifyReqMsg, toolResultMsg, toolErrorMsg, reindexDoneMsg, aiEndMsg, turnEndMsg:
 		probe = true
 	}
 	rollCmd := m.ensureRollTick(probe)
@@ -1508,13 +1502,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.statusAnim.SetLabel(statusLabel)
 			changed = m.statusAnim.Advance()
-		} else if m.bgBusy {
-			lbl := m.bgLabel
-			if lbl == "" {
-				lbl = "Working"
-			}
-			m.statusAnim.SetLabel(lbl)
-			changed = m.statusAnim.Advance()
 		}
 		for _, it := range m.items {
 			if it.IsSpinning() {
@@ -1591,55 +1578,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case reindexProgressMsg:
-		if tc := m.activeToolForAgent("Memory", "reindex_memory"); tc != nil {
-			rem := msg.total - msg.done
-			if rem < 0 {
-				rem = 0
-			}
-			tc.Summary = fmt.Sprintf("Progress: %d/%d messages (%d new, %d skipped/resumed, %d remaining)", msg.done, msg.total, msg.embedded, msg.skipped, rem)
-			if msg.waitSecs > 0 {
-				tc.WaitLabel = msg.waitNote + ":"
-				tc.WaitUntil = time.Now().Add(time.Duration(msg.waitSecs) * time.Second)
-				m.bgLabel = fmt.Sprintf("Re-indexing %d/%d · %s", msg.done, msg.total, msg.waitNote)
-			} else {
-				tc.WaitUntil = time.Time{}
-				tc.WaitLabel = ""
-				m.bgLabel = fmt.Sprintf("Re-indexing %d/%d (%d new, %d skipped)", msg.done, msg.total, msg.embedded, msg.skipped)
-			}
-		}
-		m.syncLayout()
-		return m, nil
-
 	case reindexDoneMsg:
-		m.bgBusy = false
-		m.bgCancel = nil
-		m.bgLabel = ""
-		if tc := m.popTool("Memory", "reindex_memory"); tc != nil {
-			tc.WaitUntil = time.Time{}
-			tc.WaitLabel = ""
-			tc.FinishedAt = time.Now()
-			switch {
-			case msg.err == nil:
-				tc.Status = ToolStatusSuccess
-				tc.Summary = fmt.Sprintf("Complete: %d/%d messages indexed (%d newly embedded, %d skipped/resumed).", msg.embedded+msg.skipped, msg.total, msg.embedded, msg.skipped)
-			case errors.Is(msg.err, context.Canceled):
-				tc.Status = ToolStatusCanceled
-				tc.Summary = fmt.Sprintf("Canceled at %d/%d (%d newly embedded, %d skipped). Run /reindex_memory again to resume.", msg.embedded+msg.skipped, msg.total, msg.embedded, msg.skipped)
-			default:
-				debuglog.Log("reindex failed done=%d total=%d err=%s", msg.embedded+msg.skipped, msg.total, debuglog.CompactErr(msg.err))
-				tc.Status = ToolStatusError
-				tc.Summary = fmt.Sprintf("Stopped at %d/%d (%d newly embedded, %d skipped saved — re-run /reindex_memory to resume).\nError: %v", msg.embedded+msg.skipped, msg.total, msg.embedded, msg.skipped, msg.err)
-			}
-		}
-		m.syncLayout()
-		if msg.err == nil {
-			return m, m.showToast(toastSuccess, fmt.Sprintf("Indexed %d new (%d resumed)", msg.embedded, msg.skipped))
-		}
-		if errors.Is(msg.err, context.Canceled) {
-			return m, m.showToast(toastWarn, "Re-index canceled (progress saved)")
-		}
-		return m, m.showToast(toastError, "Re-index stopped — re-run /reindex_memory to resume")
+		return m, m.finishReindex(msg)
 
 	case cmdOutputMsg:
 		m.appendLog(msg.title, msg.text)
@@ -1975,6 +1915,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.handleToolPickerKey(msg)
 		}
 		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
+			if m.overlay == overlaySettingsForm && msg.Type == tea.KeyEnter && m.editFocusedHighlight() {
+				return m, nil
+			}
 			if msg.String() == "ctrl+c" {
 				return m, nil
 			}
@@ -2039,20 +1982,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.syncLayout()
 				return m, m.showToast(toastWarn, "Aborted active tasks")
 			}
-			if m.bgBusy && m.bgCancel != nil {
-				m.bgCancel()
-				m.bgCancel = nil
-				m.bgBusy = false
-				m.bgLabel = ""
-				if tc := m.popTool("Memory", "reindex_memory"); tc != nil {
-					tc.WaitUntil = time.Time{}
-					tc.WaitLabel = ""
-					tc.Status = ToolStatusCanceled
-					tc.FinishedAt = time.Now()
-					tc.Summary = "Canceled by user. Progress saved — run /reindex_memory to resume."
-				}
-				m.syncLayout()
-				return m, m.showToast(toastWarn, "Aborted re-index (progress saved)")
+			if m.reindex != nil {
+				m.reindex.canceling = true
+				m.reindex.cancel()
+				return m, nil
 			}
 			if m.mode == modeChat {
 				m.resetActiveInput()
@@ -2195,17 +2128,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if m.mode == modeChat && m.compOpen && len(m.compItems) > 0 {
 			switch msg.String() {
-			case "up":
-				if m.compCursor > 0 {
-					m.compCursor--
-				} else {
-					m.compCursor = len(m.compItems) - 1
+			case "up", "down":
+				step := 1
+				if msg.String() == "up" {
+					step = -1
 				}
-				m.compNavigated = true
-				m.syncLayout()
-				return m, nil
-			case "down":
-				m.compCursor = (m.compCursor + 1) % len(m.compItems)
+				count := len(m.compItems)
+				m.compCursor = (m.compCursor + step + count) % count
+				delete(m.rollingLines, "slash-description")
 				m.compNavigated = true
 				m.syncLayout()
 				return m, nil
@@ -2496,6 +2426,7 @@ func (m *Model) updateCompletions() {
 		m.compCursor = 0
 		m.compNavigated = false
 		m.compLastQuery = val
+		delete(m.rollingLines, "slash-description")
 	}
 	m.compOpen = true
 	m.compStart = start
@@ -2525,6 +2456,9 @@ func (m *Model) acceptCompletion(exact bool) {
 
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.overlay {
+	case overlayHighlight:
+		return m, m.handleHighlightKey(msg)
+
 	case overlayTheme:
 		switch msg.Type {
 		case tea.KeyEsc:
@@ -2608,22 +2542,13 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.overlayCursor >= 0 && m.overlayCursor < len(m.agentList) {
 				chosen := m.agentList[m.overlayCursor]
 				m.overlay = overlayNone
-				if iphoneMode.Load() {
-					hasK := m.orch.Keystore.GetAgentAPIKey(chosen.Name, false) != ""
-					hasBK := m.orch.Keystore.GetAgentAPIKey(chosen.Name, true) != ""
-					m.appendLog("Agent", formatAgentSettingsSummary(chosen, hasK, hasBK))
-					m.syncLayout()
-					return m, m.showToast(toastInfo, "Use /edit_agent "+chosen.Name+" <key> <val>")
-				}
-				cmd := m.startAgentForm(chosen.Name, true, false)
+				cmd := m.editAgentConfiguration(chosen.Name)
 				m.syncLayout()
 				return m, cmd
 			}
 		case "n":
 			m.overlay = overlayNone
-			cmd, _ := m.handleSlashCommand("/setup")
-			m.syncLayout()
-			return m, cmd
+			return m, m.startGuidedOnboarding("", true)
 		}
 
 	case overlayInnerLife:
@@ -2671,7 +2596,9 @@ func (m *Model) applyTheme(name string) {
 }
 
 func (m *Model) applyThemePalette(palette ThemePalette) {
+	userHighlight, agentHighlight := m.sty.userMessageHighlight, m.sty.agentMessageHighlight
 	m.sty = buildStyles(palette)
+	m.sty.setMessageHighlights(userHighlight, agentHighlight)
 	styleComposerInputs(m.sty.Palette, &m.input, &m.passInput)
 	if m.input.Focused() {
 		m.pendingFocusCmd = tea.Batch(m.pendingFocusCmd, m.input.Focus())
@@ -2681,6 +2608,18 @@ func (m *Model) applyThemePalette(palette ThemePalette) {
 	}
 	for _, it := range m.items {
 		it.Restyle(m.sty)
+	}
+}
+
+func (m *Model) applyChatAppearance(gs config.GlobalSettings) {
+	m.inputBorder, m.inputHighlight = gs.InputBorder, gs.InputHighlight
+	if m.sty.setMessageHighlights(gs.UserMessageHighlightColor, gs.AgentMessageHighlightColor) {
+		if m.chatViewport != nil {
+			m.chatViewport.dirty = true
+		} else if m.flushedCount > 0 {
+			m.flushedCount = 0
+			m.pendingClearBeforeFlush = true
+		}
 	}
 }
 
@@ -2994,14 +2933,31 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		gs.UserName = v
 	case "user_color":
 		gs.UserColor = v
+	case string(userHighlightTarget), string(agentHighlightTarget):
+		target := highlightTarget(strings.ToLower(k))
+		color, ok := config.NormalizeHighlightColor(v, target == userHighlightTarget)
+		if !ok {
+			return target.colorHint(), false
+		}
+		*target.value(&gs) = color
+		v = color
 	case "input_border":
 		v = strings.ToLower(strings.TrimSpace(v))
 		switch v {
-		case config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded:
+		case config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded, config.InputBorderNone:
 			gs.InputBorder = v
 		default:
-			return "input_border must be double, bold, or rounded", false
+			return "input_border must be double, bold, rounded, or none", false
 		}
+	case "input_highlight":
+		enabled, ok := parseBoolFlag(v)
+		if !ok {
+			return "input_highlight must be true or false", false
+		}
+		if gs.InputBorder == config.InputBorderNone && !enabled {
+			return "The input highlight stays on while the border is disabled", false
+		}
+		gs.InputHighlight = enabled
 	case "chat_width_percent":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 20 || n > 100 {
@@ -3304,31 +3260,6 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		return m.openIDE(path), false
 
-	case "/setup", "/new_agent":
-		if iphoneMode.Load() && len(args) == 0 {
-			return m.startGuidedOnboarding("", true), false
-		}
-		target := "Rita"
-		edit := false
-		if len(args) > 0 {
-			target = strings.Join(args, " ")
-			_, edit = m.orch.Agents.GetAgent(target)
-		} else {
-			i := 1
-			for {
-				candidate := fmt.Sprintf("Agent%d", i)
-				if _, exists := m.orch.Agents.GetAgent(candidate); !exists {
-					target = candidate
-					break
-				}
-				i++
-			}
-		}
-		if iphoneMode.Load() {
-			return m.startGuidedOnboarding(target, !edit), false
-		}
-		return m.startAgentForm(target, edit, false), false
-
 	case "/edit_agent":
 		return m.handleEditAgentCmd(args)
 
@@ -3355,6 +3286,20 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return m.showToast(toastSuccess, "Deleted "+a.Name), false
 
 	case "/settings":
+		if len(args) > 0 {
+			if strings.EqualFold(args[0], "animation") {
+				return m.handleAnimationSettings(args[1:]), false
+			}
+			target := highlightTarget(strings.ToLower(args[0]))
+			if target == userHighlightTarget || target == agentHighlightTarget {
+				editRGB := len(args) == 2 && strings.EqualFold(args[1], "rgb")
+				if len(args) == 1 || editRGB {
+					gs := config.LoadGlobalSettings()
+					m.openHighlightEditor(target, *target.value(&gs), editRGB, nil)
+					return nil, false
+				}
+			}
+		}
 		if len(args) == 1 {
 			if strings.EqualFold(args[0], "list") {
 				m.appendLog("Settings", formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
@@ -3368,8 +3313,8 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			msg, ok := applyGlobalSettingKV(args[0], value, m.orch.Keystore)
 			if ok {
 				switch strings.ToLower(args[0]) {
-				case "input_border":
-					m.inputBorder = strings.ToLower(value)
+				case "input_border", "input_highlight", string(userHighlightTarget), string(agentHighlightTarget):
+					m.applyChatAppearance(config.LoadGlobalSettings())
 				case "use_os_keychain":
 					m.orch.Keystore.SetUseOSKeychain(config.LoadGlobalSettings().UseOSKeychain)
 					if m.orch.Keystore.NeedsUnlock() {
@@ -3489,6 +3434,15 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return nil
 		}, false
 
+	case "/redraw":
+		if m.chatViewport != nil {
+			m.chatViewport.dirty = true
+			return tea.ClearScreen, false
+		}
+		m.flushedCount = 0
+		m.pendingClearBeforeFlush = true
+		return nil, false
+
 	case "/new", "/clear", "/clear_all":
 		return m.startFreshChat(false), false
 
@@ -3586,38 +3540,8 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return m.showToast(toastInfo, "Consolidating memory..."), false
 
 	case "/reindex_memory", "/reindex_memories":
-		if m.bgBusy {
-			return m.showToast(toastWarn, "Re-indexing is already running"), false
-		}
 		forceFresh := len(args) > 0 && (strings.EqualFold(args[0], "fresh") || strings.EqualFold(args[0], "reset") || strings.EqualFold(args[0], "--fresh"))
-		st := m.orch.Memory.DiagnosticStatus()
-		if !st.Ready {
-			m.appendLog("Memory", st.Format())
-			return m.showToast(toastError, st.MissingReason), false
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		m.bgBusy = true
-		m.bgCancel = cancel
-		m.bgLabel = "Re-indexing · " + st.Model
-		tc := NewToolCallItem(m.sty, "Memory", m.sty.Palette.Info, "reindex_memory", map[string]any{"model": st.Model, "provider": st.ResolvedProvider, "fresh": forceFresh}, false)
-		tc.Summary = "Scanning sessions…"
-		m.activeTools["Memory::reindex_memory"] = []*ToolCallItem{tc}
-		m.items = append(m.items, tc)
-		m.syncLayout()
-		return func() tea.Msg {
-			defer cancel()
-			res, err := m.orch.Memory.ReindexAllSessionsProgress(ctx, m.orch.Paths.SessionsDir(), st.Model, forceFresh, func(p memory.ReindexProgress) {
-				m.hooks.send(reindexProgressMsg{
-					done:     p.Done,
-					total:    p.Total,
-					embedded: p.Embedded,
-					skipped:  p.Skipped,
-					waitSecs: p.WaitSecs,
-					waitNote: p.WaitNote,
-				})
-			})
-			return reindexDoneMsg{embedded: res.Embedded, skipped: res.Skipped, total: res.Total, err: err}
-		}, false
+		return m.startReindex(forceFresh), false
 	case "/oauth":
 		mode := ""
 		if len(args) > 0 {
@@ -3633,11 +3557,11 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /onboarding [name]     Add an agent with guided provider, sign-in, and profile setup
   /ide [path]            Open a file or browse a directory (Ctrl+I opens the workspace)
   /runsettings [lang]    Configure IDE executables and flags
-  /setup [name]          Create or configure an agent inline
-  /edit_agent [name]     Open full agent modal (or /edit_agent [agent] <key> <val> directly)
+  /edit_agent [name]     Configure an existing agent (or /edit_agent [agent] <key> <val>)
   /delete_agent <name>   Delete an agent
   /select <name>         Switch active agent (or press Ctrl+G)
   /settings [list|k v]   Open global settings modal or inspect/set <key> <value> directly
+  /settings animation parameters [key ms]  Inspect or set text animation timings
   /width [20-100]        Set chat block width percentage (default 80%)
   /align [mode]          Cycle or set alignment (user_right|agents_right|both_left|both_right)
   /secrets <list|add|del>Manage %mnemonic% secrets in keystore
@@ -3650,6 +3574,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /consolidate           Consolidate and prune core memorylets
   /reindex_memory        Re-index episodic memory DB (resumes automatically; pass fresh to reset)
   /compress              Compress active agent conversation history
+  /redraw                Repaint the terminal and keep the current chat
   /new                   Start a fresh chat (Ctrl+K)
   /new_nomem             Start a no-memory chat (Ctrl+Shift+K)
   /load [path]           Open the saved-chat picker (Ctrl+L) or load a path
@@ -3716,7 +3641,7 @@ func (m *Model) handleSecretsCmd(args []string) string {
 		var sb strings.Builder
 		sb.WriteString("Team Secrets:")
 		for _, p := range pairs {
-			sb.WriteString(fmt.Sprintf("\n  %%%s%% (len=%d)", p.Mnemonic, len(p.Secret)))
+			sb.WriteString(fmt.Sprintf("\n  %%%s%%: length %d", p.Mnemonic, len(p.Secret)))
 		}
 		return sb.String()
 	}
@@ -3780,7 +3705,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 		var sb strings.Builder
 		sb.WriteString("Loaded MCP Tools:")
 		for _, t := range tools {
-			sb.WriteString(fmt.Sprintf("\n  %s / %s — %s", t.ServerName, t.RemoteName, t.Name))
+			sb.WriteString(fmt.Sprintf("\n  %s / %s: %s", t.ServerName, t.RemoteName, t.Name))
 		}
 		m.appendLog("MCP", sb.String())
 		return nil
@@ -3919,11 +3844,10 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 				mark = "*"
 			}
 			remote, _, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, abs)
-			rInfo := ""
+			fmt.Fprintf(&sb, "\n %s %s: %s", mark, t.Name, abs)
 			if remote != "" {
-				rInfo = " | remote: " + remote
+				fmt.Fprintf(&sb, "\n     Remote: %s", remote)
 			}
-			sb.WriteString(fmt.Sprintf("\n %s %s (%s%s)", mark, t.Name, abs, rInfo))
 		}
 		sb.WriteString("\nSubcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] | readme [text] | git <url> <user> <pat> | pull | push | sync | auto_merge | force_push | reset_remote | relay <url> <user> <pat> | psk [phrase] | peers | poll")
 		m.appendLog("Team", sb.String())
@@ -4045,7 +3969,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 	case "git":
 		if len(rest) < 3 {
 			u, usr, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog("Git", fmt.Sprintf("Current remote: %s (user: %s)\nUsage: /team git <remote_url> <username> <pat>", u, usr))
+			m.appendLog("Git", fmt.Sprintf("Current remote: %s\nUser: %s\nUsage: /team git <remote_url> <username> <pat>", u, usr))
 			return nil
 		}
 		if err := teamgit.SaveTeamGitCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
@@ -4076,7 +4000,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 	case "relay":
 		if len(rest) < 3 {
 			u, usr, _ := mesh.GetRelayCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog("Mesh", fmt.Sprintf("Current relay: %s (user: %s)\nUsage: /team relay <relay_url> <username> <pat>", u, usr))
+			m.appendLog("Mesh", fmt.Sprintf("Current relay: %s\nUser: %s\nUsage: /team relay <relay_url> <username> <pat>", u, usr))
 			return nil
 		}
 		if err := mesh.SaveRelayCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
@@ -4263,7 +4187,7 @@ func (m *Model) renderBottomArea() string {
 	}
 	var parts []string
 
-	if (m.orch.IsBusy() || m.bgBusy) && m.mode == modeChat {
+	if m.orch.IsBusy() && m.mode == modeChat {
 		const hint = "ctrl+a to abort"
 		status := m.statusAnim.Render() + "  " + m.sty.DialogHint.Render(hint)
 		if ansi.StringWidth(status) > w {
@@ -4272,6 +4196,10 @@ func (m *Model) renderBottomArea() string {
 			status = prefix + m.rollLine("active-status", line, w-2, false)
 		}
 		parts = append(parts, status)
+	}
+
+	if m.reindex != nil && m.mode == modeChat {
+		parts = append(parts, m.renderReindexProgress(max(1, m.width)))
 	}
 
 	switch m.mode {
@@ -4304,12 +4232,7 @@ func (m *Model) renderBottomArea() string {
 		}
 	}
 
-	if m.mode == modeChat && m.compOpen && len(m.compItems) > 0 {
-		parts = append(parts, renderCompletionsPopup(m.sty, m.compItems, m.compCursor, w, func(line string, width int) string {
-			return m.rollLine("completion", line, width, false)
-		}))
-	}
-
+	popupAt := len(parts)
 	ag := m.orch.ActiveAgent()
 	agColor := safeColor(ag.Color)
 	if agColor == "39" {
@@ -4341,12 +4264,15 @@ func (m *Model) renderBottomArea() string {
 	}
 	composerBody := lipgloss.JoinHorizontal(lipgloss.Top, strings.Join(promptCol, "\n"), inputView)
 
-	composer := m.sty.ComposerBox.
-		Border(composerBorder(m.inputBorder)).
-		BorderForeground(lipgloss.Color(agColor)).
-		Width(maxInt(10, w-2)).
-		Render(composerBody)
-	parts = append(parts, composer)
+	composerStyle := m.sty.ComposerBox
+	borderless := m.inputBorder == config.InputBorderNone
+	if m.inputHighlight || borderless {
+		composerStyle = m.sty.ComposerFill
+	}
+	if !borderless {
+		composerStyle = composerStyle.Border(composerBorder(m.inputBorder)).BorderForeground(lipgloss.Color(agColor))
+	}
+	parts = append(parts, composerStyle.Width(maxInt(10, w-composerStyle.GetHorizontalBorderSize())).Render(composerBody))
 
 	var modeBadge string
 	switch m.orch.Mode() {
@@ -4381,7 +4307,34 @@ func (m *Model) renderBottomArea() string {
 		parts = append(parts, m.renderHeader())
 	}
 
+	if m.mode == modeChat && m.compOpen && len(m.compItems) > 0 {
+		popup := m.renderChatCompletions(min(w, m.width), parts)
+		if popup != "" {
+			parts = slices.Insert(parts, popupAt, popup)
+		}
+	}
+
 	return m.bottomWithActivity(parts, w)
+}
+
+func (m *Model) renderChatCompletions(width int, bottom []string) string {
+	if !strings.HasPrefix(strings.TrimLeft(m.activeInputValue(), " \t"), "/") {
+		return renderCompletionsPopup(m.sty, m.compItems, m.compCursor, width, func(text string, width int) string {
+			return m.rollLine("completion", text, width, false)
+		})
+	}
+	height := m.height - m.activityRows()
+	for _, part := range bottom {
+		height -= 1 + strings.Count(part, "\n")
+	}
+	if m.chatViewport == nil {
+		height--
+	} else if height >= 4 {
+		height -= 2 // Leave room for the chat while keeping a complete command pair.
+	}
+	return renderSlashCompletionsPopup(m.sty, m.compItems, m.compCursor, width, height, func(text string, width int) string {
+		return m.rollLine("slash-description", text, width, false)
+	})
 }
 
 func (m *Model) renderActiveOverlay(w, h int) string {
@@ -4437,6 +4390,9 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 	case overlaySettingsForm:
 		return m.renderSettingsFormOverlay(w, h)
 
+	case overlayHighlight:
+		return m.renderHighlightEditor(w, h)
+
 	case overlaySessions:
 		var rows []string
 		for i, s := range m.sessionList {
@@ -4464,6 +4420,11 @@ func (m *Model) View() string {
 		return ""
 	}
 	m.rollFrame++
+	for slot, track := range m.rollingLines {
+		if track.frame+1 < m.rollFrame && strings.HasPrefix(slot, "chat-row-") {
+			delete(m.rollingLines, slot)
+		}
+	}
 	m.rollNow = time.Now()
 	m.rollVisible = false
 	if m.chatViewport != nil {
@@ -4503,41 +4464,49 @@ func (m *Model) View() string {
 		return strings.Join(botLines, "\n")
 	}
 
-	var liveBlocks []string
+	var liveLines []string
+	overflow := make(map[int]chatOverflowRow)
 	for i := m.flushedCount; i < len(m.items); i++ {
-		rendered := m.items[i].Render(m.sty, w, m.expanded)
-		if strings.TrimSpace(rendered) != "" {
-			liveBlocks = append(liveBlocks, rendered)
+		it := m.items[i]
+		rendered := it.Render(m.sty, w, m.expanded)
+		if strings.TrimSpace(rendered) == "" {
+			continue
 		}
+		if len(liveLines) > 0 {
+			liveLines = append(liveLines, "")
+		}
+		if item, ok := it.(chatOverflowItem); ok {
+			for _, row := range item.overflowRows() {
+				if row.id != "" {
+					overflow[len(liveLines)+row.offset] = row
+				}
+			}
+		}
+		liveLines = append(liveLines, fitLines(rendered, w)...)
 	}
-	if len(liveBlocks) == 0 {
+	if len(liveLines) == 0 {
 		return strings.Join(botLines, "\n")
 	}
 
-	liveStr := strings.Join(liveBlocks, "\n\n")
-	liveLines := strings.Split(liveStr, "\n")
-	for i, l := range liveLines {
-		if lipgloss.Width(l) > w {
-			liveLines[i] = TruncateANSI(l, w, "…")
-		}
+	maxLive := max(1, availH-1)
+	first := max(0, len(liveLines)-maxLive)
+	var visible []string
+	if first > 0 && maxLive >= 2 {
+		first++
+		notice := m.sty.ThinkingLabel.Render(fmt.Sprintf("… (%d earlier lines streaming — full output prints when done)", first))
+		visible = append(visible, TruncateANSI(notice, w, "…"))
 	}
-	maxLive := availH - 1
-	if maxLive <= 0 {
-		if len(liveLines) > availH {
-			liveLines = liveLines[len(liveLines)-availH:]
+	for i := first; i < len(liveLines); i++ {
+		line := liveLines[i]
+		if row, ok := overflow[i]; ok {
+			line = m.rollChatRow(row)
 		}
-		return strings.Join(liveLines, "\n") + "\n" + strings.Join(botLines, "\n")
+		visible = append(visible, line)
 	}
-	if len(liveLines) > maxLive {
-		if maxLive >= 2 {
-			hidden := len(liveLines) - (maxLive - 1)
-			notice := m.sty.ThinkingLabel.Render(fmt.Sprintf("… (%d earlier lines streaming — full output prints when done)", hidden))
-			liveLines = append([]string{TruncateANSI(notice, w, "…")}, liveLines[len(liveLines)-(maxLive-1):]...)
-		} else {
-			liveLines = liveLines[len(liveLines)-maxLive:]
-		}
+	if availH > 1 {
+		visible = append(visible, "")
 	}
-	return strings.Join(liveLines, "\n") + "\n\n" + strings.Join(botLines, "\n")
+	return strings.Join(append(visible, botLines...), "\n")
 }
 
 func cleanReplayUserAttachments(s string) string {

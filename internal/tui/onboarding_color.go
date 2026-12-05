@@ -23,20 +23,20 @@ var agentColorPresets = [...]struct{ Name, Hex string }{
 	{"White", "#F8F8F2"},
 }
 
-type onboardingColorPicker struct {
+type rgbColorPicker struct {
 	value   string
 	preset  int
 	rgb     [3]int
 	channel int // -1 when choosing a named color
 }
 
-func newOnboardingColorPicker(color string) *onboardingColorPicker {
-	p := &onboardingColorPicker{value: color, rgb: onboardingRGB(color), channel: -1}
+func newRGBColorPicker(color string) *rgbColorPicker {
+	p := &rgbColorPicker{value: color, rgb: onboardingRGB(color), channel: -1}
 	p.findPreset()
 	return p
 }
 
-func (p *onboardingColorPicker) findPreset() {
+func (p *rgbColorPicker) findPreset() {
 	p.preset = -1
 	for i, preset := range agentColorPresets {
 		if strings.EqualFold(p.value, preset.Hex) {
@@ -46,7 +46,7 @@ func (p *onboardingColorPicker) findPreset() {
 	}
 }
 
-func (p *onboardingColorPicker) stepPreset(delta int) {
+func (p *rgbColorPicker) stepPreset(delta int) {
 	count := len(agentColorPresets)
 	index := p.preset + delta
 	if p.preset < 0 && delta < 0 {
@@ -57,7 +57,7 @@ func (p *onboardingColorPicker) stepPreset(delta int) {
 	p.rgb = onboardingRGB(p.value)
 }
 
-func (p *onboardingColorPicker) adjust(delta int) {
+func (p *rgbColorPicker) adjust(delta int) {
 	next := min(255, max(0, p.rgb[p.channel]+delta))
 	if p.rgb[p.channel] == next {
 		return
@@ -120,27 +120,31 @@ func (m *Model) handleOnboardingColorKey(key tea.KeyMsg) tea.Cmd {
 				p.stepPreset(1)
 			}
 		} else {
-			switch action {
-			case "up":
-				p.channel = (p.channel + 2) % 3
-			case "down":
-				p.channel = (p.channel + 1) % 3
-			case "left":
-				p.adjust(-8)
-			case "right":
-				p.adjust(8)
-			case "shift+left", "-":
-				p.adjust(-1)
-			case "shift+right", "+":
-				p.adjust(1)
-			}
+			p.handleRGBKey(action)
 		}
 	}
 	m.syncLayout()
 	return nil
 }
 
-func renderOnboardingColor(sty Styles, picker *onboardingColorPicker, name string, width, height int) []string {
+func (p *rgbColorPicker) handleRGBKey(action string) {
+	switch action {
+	case "up":
+		p.channel = (p.channel + 2) % 3
+	case "down":
+		p.channel = (p.channel + 1) % 3
+	case "left":
+		p.adjust(-8)
+	case "right":
+		p.adjust(8)
+	case "shift+left", "-":
+		p.adjust(-1)
+	case "shift+right", "+":
+		p.adjust(1)
+	}
+}
+
+func renderOnboardingColor(sty Styles, picker *rgbColorPicker, name string, width, height int) []string {
 	ink := lipgloss.NewStyle().Foreground(lipgloss.Color(picker.value))
 	label := strings.ReplaceAll(cleanMCPText(picker.value), "\n", "")
 	if picker.preset >= 0 {
@@ -165,7 +169,13 @@ func renderOnboardingColor(sty Styles, picker *onboardingColorPicker, name strin
 		return rows
 	}
 
-	const barWidth = 12
+	return append(rows, renderRGBSliders(sty, picker, width)...)
+}
+
+func renderRGBSliders(sty Styles, picker *rgbColorPicker, width int) []string {
+	ink := lipgloss.NewStyle().Foreground(lipgloss.Color(picker.value))
+	barWidth := min(12, max(0, width-8))
+	var rows []string
 	for i, value := range picker.rgb {
 		cells := (value*barWidth + 127) / 255
 		marker := " "

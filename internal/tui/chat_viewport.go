@@ -18,6 +18,7 @@ type chatViewport struct {
 	alignment  string
 	screenTop  int
 	visible    []string
+	overflow   map[int]chatOverflowRow
 }
 
 func newChatViewport() *chatViewport {
@@ -39,7 +40,7 @@ func (m *Model) updateChatViewport(msg tea.Msg, previousCount int, previousExpan
 	}
 	switch msg.(type) {
 	case aiStartMsg, aiDeltaMsg, thoughtMsg, aiEndMsg, turnEndMsg,
-		toolCallMsg, terminalFileChangesMsg, ideExternalMsg, toolResultMsg, toolErrorMsg, logMsg, reindexProgressMsg, reindexDoneMsg,
+		toolCallMsg, terminalFileChangesMsg, ideExternalMsg, toolResultMsg, toolErrorMsg, logMsg, reindexDoneMsg,
 		confirmReqMsg, termInputReqMsg:
 		vp.dirty = true
 	case tea.KeyMsg:
@@ -82,11 +83,11 @@ func (m *Model) renderChatViewport() string {
 		return m.renderOverlayWithActivity(w, h)
 	}
 
-	bottom := desktopLines(m.renderBottomArea(), w)
+	bottom := fitLines(m.renderBottomArea(), w)
 	if len(bottom) >= h {
 		return strings.Join(bottom[len(bottom)-h:], "\n")
 	}
-	top := desktopLines(m.renderHeader(), w)
+	top := fitLines(m.renderHeader(), w)
 	headerRows := max(0, h-len(bottom)-3)
 	if len(top) > headerRows {
 		switch headerRows {
@@ -104,13 +105,24 @@ func (m *Model) renderChatViewport() string {
 	chatWidth, alignment := GetChatWidthPercent(), GetChatAlignment()
 	if vp.dirty || vp.width != w || vp.chatWidth != chatWidth || vp.alignment != alignment {
 		var blocks []string
+		rowIndex := 0
+		clear(vp.overflow)
 		for _, it := range m.items {
 			if _, banner := it.(*BannerItem); banner {
 				continue
 			}
 			rendered := it.Render(m.sty, w, m.expanded)
 			if strings.TrimSpace(rendered) != "" {
+				if item, ok := it.(chatOverflowItem); ok {
+					for _, row := range item.overflowRows() {
+						if vp.overflow == nil {
+							vp.overflow = make(map[int]chatOverflowRow)
+						}
+						vp.overflow[rowIndex+row.offset] = row
+					}
+				}
 				blocks = append(blocks, rendered)
+				rowIndex += strings.Count(rendered, "\n") + 2
 			}
 		}
 		vp.model.SetContent(strings.Join(blocks, "\n\n"))
@@ -138,12 +150,17 @@ func (m *Model) renderChatViewport() string {
 	}
 
 	vp.screenTop = len(top)
-	vp.visible = desktopLines(vp.model.View(), w)
+	vp.visible = fitLines(vp.model.View(), w)
+	for i := range vp.visible {
+		if row, ok := vp.overflow[vp.model.YOffset+i]; ok {
+			vp.visible[i] = m.rollChatRow(row)
+		}
+	}
 	lines := append(top, vp.visible...)
 	return strings.Join(append(lines, bottom...), "\n")
 }
 
-func desktopLines(s string, width int) []string {
+func fitLines(s string, width int) []string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		if lipgloss.Width(line) > width {

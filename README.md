@@ -60,16 +60,21 @@ unlocked. To add another agent later, run:
 each with its own color and backstory. Use `/onboarding <name>` to prefill a
 custom name. **Ctrl+P** goes back and **Ctrl+N** or **Enter** advances.
 On the **Agent Color** step, use the arrow keys to browse named colors and Tab
-to fine-tune RGB. Enter saves the agent. You can also configure an agent directly:
+to fine-tune RGB. Enter saves the agent. To configure an existing agent, run:
 ```text
-/setup Rita
+/edit_agent Rita
 ```
 
 Type `/help` anytime inside the terminal to explore all commands, shortcuts, and capabilities.
 
-Choose **Input Border** in `/settings`, or run
-`/settings input_border double`, `/settings input_border bold`, or
-`/settings input_border rounded`.
+Choose **Input Border** in `/settings` or run `/settings input_border <style>`
+with `rounded`, `double`, `bold`, or `none`. Toggle the theme background with
+**Input Highlight** or `/settings input_highlight true|false`. The borderless
+style keeps the highlight on.
+
+Choose **User Message Highlight** or **Agent Response Highlight** in `/settings`.
+Each has an **Off** option and an **RGB picker**. User messages can also use the
+active theme. Open either picker directly with `/settings user_message_highlight_color` or `/settings agent_message_highlight_color`.
 
 ### Themes
 
