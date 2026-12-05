@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -498,6 +499,11 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	p.Send(tea.WindowSizeMsg{Width: 90, Height: 25})
 	press(tea.KeyTab) // Legacy Ctrl+I arrives as a Tab byte.
 	capture.waitFor(t, "bundle/")
+	press(tea.KeyCtrlC)
+	capture.waitFor(t, "Mark files or folders with M before copying")
+	if _, err := os.Stat(copied); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("copy with no marks should leave the clipboard untouched, stat error = %v", err)
+	}
 	typeText("m")
 	press(tea.KeySpace)
 	output := capture.waitFor(t, "drop.txt")

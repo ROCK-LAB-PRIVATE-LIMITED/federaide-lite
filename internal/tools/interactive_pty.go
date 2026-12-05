@@ -1,7 +1,15 @@
 package tools
 
 import (
+	"debug/elf"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
 
 	gopty "github.com/aymanbagabas/go-pty"
@@ -28,11 +36,9 @@ func StartInteractivePTY(args, env []string, dir, teamDir string, width, height 
 		_ = terminal.Close()
 		return nil, err
 	}
-	cmd := terminal.Command(args[0], args[1:]...)
-	cmd.Dir = dir
-	cmd.Env = append(buildTerminalEnv(teamDir), "TERM=vt100", "PYTHONUNBUFFERED=1")
-	cmd.Env = append(cmd.Env, env...)
-	if err := cmd.Start(); err != nil {
+	runnerEnv := append(buildTerminalEnv(teamDir), "TERM=vt100", "PYTHONUNBUFFERED=1")
+	cmd, err := startPTYCommand(terminal, args, dir, append(runnerEnv, env...))
+	if err != nil {
 		_ = terminal.Close()
 		return nil, err
 	}
@@ -40,6 +46,84 @@ func StartInteractivePTY(args, env []string, dir, teamDir string, width, height 
 		_ = unix.Slave().Close()
 	}
 	return &InteractivePTY{Pty: terminal, cmd: cmd}, nil
+}
+
+func startPTYCommand(terminal gopty.Pty, args []string, dir string, env []string) (*gopty.Cmd, error) {
+	cmd := terminal.Command(args[0], args[1:]...)
+	cmd.Dir = dir
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		if runtime.GOOS == "android" {
+			return retryTermuxCommand(terminal, cmd, args[1:], err)
+		}
+		return nil, err
+	}
+	return cmd, nil
+}
+
+func retryTermuxCommand(terminal gopty.Pty, cmd *gopty.Cmd, args []string, startErr error) (*gopty.Cmd, error) {
+	var pathErr *os.PathError
+	if !errors.As(startErr, &pathErr) || pathErr.Op != "fork/exec" || !errors.Is(startErr, os.ErrPermission) {
+		return nil, startErr
+	}
+	prefix := os.Getenv("TERMUX__PREFIX")
+	if prefix == "" {
+		prefix = os.Getenv("PREFIX")
+	}
+	if prefix == "" {
+		prefix = "/data/data/com.termux/files/usr"
+	}
+	linker := termuxLinker(pathErr.Path, prefix)
+	if linker == "" {
+		return nil, startErr
+	}
+
+	// Go uses a raw exec syscall, so Termux's LD_PRELOAD hook cannot route
+	// the launch through the Android linker. Keep the original shell name
+	// (including symlinks such as sh) and the inherited environment.
+	retry := terminal.Command(linker, append([]string{pathErr.Path}, args...)...)
+	retry.Dir = cmd.Dir
+	retry.Env = append(slices.Clone(cmd.Env), "TERMUX_EXEC__PROC_SELF_EXE="+pathErr.Path)
+	if err := retry.Start(); err != nil {
+		return nil, fmt.Errorf("%w (Termux linker launch: %v)", startErr, err)
+	}
+	return retry, nil
+}
+
+func termuxLinker(path, prefix string) string {
+	if !filepath.IsAbs(path) || !filepath.IsAbs(prefix) {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Join(prefix, "bin"), path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return ""
+	}
+	file, err := elf.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	for _, prog := range file.Progs {
+		if prog.Type != elf.PT_INTERP {
+			continue
+		}
+		interp, err := io.ReadAll(io.LimitReader(prog.Open(), 128))
+		if err != nil {
+			return ""
+		}
+		switch strings.TrimSuffix(string(interp), "\x00") {
+		case "/system/bin/linker", "/apex/com.android.runtime/bin/linker":
+			return "/system/bin/linker"
+		case "/system/bin/linker64", "/apex/com.android.runtime/bin/linker64":
+			return "/system/bin/linker64"
+		}
+		return ""
+	}
+	return ""
 }
 
 func (p *InteractivePTY) Wait() error {

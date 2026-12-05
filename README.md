@@ -97,11 +97,11 @@ You can unmark individual descendants. After opening a file, **Esc** returns
 to the same browser listing with its marks and expanded folders. **Esc** in
 the browser returns to chat.
 
-**Ctrl+C** copies selected files with `--- relative/path ---` headers based on
+**Ctrl+C** copies marked files with `--- relative/path ---` headers based on
 the selection's common directory. PDFs, images, and other binary files contribute
 only their headers. **Ctrl+F** forwards text and supported media to the active
 agent. PDFs, images, and GIF frames use the same PNG attachment pipeline as
-`&file`. With no marks, both shortcuts use the highlighted item.
+`&file`. With no marks, **Ctrl+F** forwards the highlighted item.
 
 The editor shows line numbers and syntax highlighting, with one file open at a time.
 

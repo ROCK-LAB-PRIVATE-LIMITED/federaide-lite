@@ -281,7 +281,7 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 			roots = append(roots, path)
 		}
 	}
-	if len(roots) == 0 && browser.cursor < len(browser.dir.entries) {
+	if forward && len(roots) == 0 && browser.cursor < len(browser.dir.entries) {
 		entry := browser.dir.entries[browser.cursor]
 		if !entry.parent {
 			roots = append(roots, entry.path)
@@ -289,7 +289,11 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 		}
 	}
 	if len(roots) == 0 {
-		screen.message = "Select or mark files to include"
+		if forward {
+			screen.message = "Select or mark files to include"
+		} else {
+			screen.message = "Mark files or folders with M before copying"
+		}
 		return nil
 	}
 

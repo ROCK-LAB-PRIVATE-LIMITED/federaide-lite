@@ -172,16 +172,12 @@ func startTerminalSession(workspaceDir, teamDir, command string) (*terminalSessi
 	}
 	_ = p.Resize(120, 36)
 
-	var cmd *gopty.Cmd
+	args := []string{"sh", "-c", command}
 	if runtime.GOOS == "windows" {
-		cmd = p.Command("cmd", "/C", command)
-	} else {
-		cmd = p.Command("sh", "-c", command)
+		args = []string{"cmd", "/C", command}
 	}
-	cmd.Dir = workspaceDir
-	cmd.Env = buildTerminalEnv(teamDir)
-
-	if err := cmd.Start(); err != nil {
+	cmd, err := startPTYCommand(p, args, workspaceDir, buildTerminalEnv(teamDir))
+	if err != nil {
 		_ = p.Close()
 		return nil, err
 	}
