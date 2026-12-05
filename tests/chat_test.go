@@ -3,6 +3,7 @@ package tests
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -235,5 +236,46 @@ func TestDisplayLanguageSwitchAndPersistence(t *testing.T) {
 		if !strings.Contains(ansi.Strip(reopened.View()), lang.placeholder) {
 			t.Fatalf("language %q was lost on reopen", lang.code)
 		}
+	}
+}
+
+func TestUninstallRequiresRequestedModeAndConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		mode            string
+		data, workspace bool
+	}{
+		{"", false, false},
+		{" thorough", true, false},
+		{" extreme", true, true},
+	} {
+		t.Run(strings.TrimSpace(tc.mode), func(t *testing.T) {
+			m, _, _ := newChatTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+			submit := func(command string) {
+				m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
+				m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			}
+			submit("/uninstall confirm")
+			if m.View() == "" {
+				t.Fatal("confirmation without a preview quit the app")
+			}
+			submit("/uninstall" + tc.mode)
+			frame := ansi.Strip(m.View())
+			if !strings.Contains(frame, "These paths will be deleted") ||
+				strings.Contains(frame, strconv.Quote(config.SysDir())) != tc.data ||
+				strings.Contains(frame, "FedLiteWorkspace\"") != tc.workspace {
+				t.Fatalf("wrong uninstall preview:\n%s", frame)
+			}
+			submit("/uninstall cancel")
+			submit("/uninstall confirm")
+			if m.View() == "" {
+				t.Fatal("confirmation after cancellation quit the app")
+			}
+			submit("/uninstall" + tc.mode)
+			submit("/uninstall confirm")
+			if m.View() != "" {
+				t.Fatal("confirmed uninstall did not quit")
+			}
+		})
 	}
 }

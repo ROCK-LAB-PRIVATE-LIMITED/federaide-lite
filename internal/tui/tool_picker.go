@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"fmt"
+	"errors"
 	"slices"
 	"strings"
 
@@ -12,29 +12,29 @@ import (
 )
 
 type manageableTool struct {
-	id, label, description string
-	alwaysSafe             bool
+	id, label  string
+	alwaysSafe bool
 }
 
 var externalBuiltinTools = []manageableTool{
-	{id: "dispatch_subagent", label: "dispatch_subagent", description: "Run a task in a private context and return its report", alwaysSafe: true},
-	{id: "read", label: "read", description: "Read workspace files, folders, and media"},
-	{id: "search_web", label: "search_web", description: "Search the web", alwaysSafe: true},
-	{id: "fetch_url", label: "fetch_url", description: "Fetch web pages"},
-	{id: "save_file", label: "save_file", description: "Create or overwrite workspace files"},
-	{id: "edit_file", label: "edit_file", description: "Edit workspace files"},
-	{id: "renderpdf", label: "renderpdf", description: "Render Markdown to PDF"},
-	{id: "run_terminal_command", label: "run_terminal_command", description: "Run and resume terminal commands"},
+	{id: "dispatch_subagent", label: "dispatch_subagent", alwaysSafe: true},
+	{id: "read", label: "read"},
+	{id: "search_web", label: "search_web", alwaysSafe: true},
+	{id: "fetch_url", label: "fetch_url"},
+	{id: "save_file", label: "save_file"},
+	{id: "edit_file", label: "edit_file"},
+	{id: "renderpdf", label: "renderpdf"},
+	{id: "run_terminal_command", label: "run_terminal_command"},
 }
 
 func (m *Model) manageableTools() []manageableTool {
 	items := slices.Clone(externalBuiltinTools)
 	if len(mesh.PeerTeamNames(m.orch.Paths, "")) > 0 {
-		items = append(items, manageableTool{id: "send_team_dispatch", label: "send_team_dispatch", description: "Send a message to another team on the relay", alwaysSafe: true})
+		items = append(items, manageableTool{id: "send_team_dispatch", label: "send_team_dispatch", alwaysSafe: true})
 	}
 	for _, tool := range m.orch.MCP.AllTools() {
 		items = append(items, manageableTool{
-			id: tool.Name, label: cleanMCPText(tool.ServerName + " / " + tool.RemoteName), description: tool.ServerName + " MCP",
+			id: tool.Name, label: cleanMCPText(tool.ServerName + " / " + tool.RemoteName),
 		})
 	}
 	return items
@@ -123,7 +123,7 @@ func (m *Model) saveToolPicker() tea.Cmd {
 	return func() tea.Msg {
 		agent, ok := orch.Agents.GetAgent(p.agent)
 		if !ok || p.team != orch.Paths.TeamDir() {
-			return toolPickerSavedMsg{picker: p, err: fmt.Errorf("agent or team changed. Reopen /tools")}
+			return toolPickerSavedMsg{picker: p, err: errors.New(uiText("agent_or_team_changed_reopen_tools"))}
 		}
 		if p.allChanged {
 			agent.DisableAllTools = p.draft.DisableAllTools
@@ -155,7 +155,7 @@ func (m *Model) finishToolPickerSave(msg toolPickerSavedMsg) tea.Cmd {
 
 func (m *Model) renderToolPicker(w, h int) string {
 	p := m.toolPicker
-	global := "Disable all tools [A]: off"
+	global := uiText("disable_all_tools_a_off")
 	if p.draft.DisableAllTools {
 		global = m.sty.ToolError.Render(uiText("disable_all_tools_a_on"))
 	}
@@ -164,7 +164,7 @@ func (m *Model) renderToolPicker(w, h int) string {
 	if p.cursor >= start+rows {
 		start = p.cursor - rows + 1
 	}
-	lines := []string{"Tools · " + cleanMCPText(p.agent), global, ""}
+	lines := []string{uiText("tool_picker_title") + cleanMCPText(p.agent), global, ""}
 	for index, item := range p.items[start:min(len(p.items), start+rows)] {
 		pointer := "  "
 		if index+start == p.cursor {
@@ -184,11 +184,11 @@ func (m *Model) renderToolPicker(w, h int) string {
 		}
 		lines = append(lines, prefix+label)
 	}
-	saveHint := "Ctrl+S Save   Esc Cancel"
+	saveHint := uiText("ctrl_s_save_esc_cancel")
 	if p.saving {
-		saveHint = "Saving…"
+		saveHint = uiText("saving")
 	}
-	lines = append(lines, "", "✓ Safe   · Armed modes   ✗ Disabled",
+	lines = append(lines, "", uiText("tool_picker_legend"),
 		m.rollLine("tools.shortcuts", uiText("move_space_safe_d_disable"), w, false), saveHint)
 	for i, line := range lines {
 		lines[i] = TruncateANSI(line, w, "…")

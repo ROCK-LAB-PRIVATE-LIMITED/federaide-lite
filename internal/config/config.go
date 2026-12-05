@@ -254,13 +254,15 @@ func DefaultTeamDir() string {
 	return filepath.Join(HomeDir(), ".fedlite", "teams", "default")
 }
 
-func SafeStartingDir() string {
-	var ws string
+func DefaultWorkspaceDir(home string) string {
 	if runtime.GOOS == "darwin" {
-		ws = filepath.Join(HomeDir(), "Documents", "FedLiteWorkspace")
-	} else {
-		ws = filepath.Join(HomeDir(), "FedLiteWorkspace")
+		return filepath.Join(home, "Documents", "FedLiteWorkspace")
 	}
+	return filepath.Join(home, "FedLiteWorkspace")
+}
+
+func SafeStartingDir() string {
+	ws := DefaultWorkspaceDir(HomeDir())
 	_ = os.MkdirAll(ws, 0o755)
 	if abs, err := filepath.Abs(ws); err == nil {
 		return abs

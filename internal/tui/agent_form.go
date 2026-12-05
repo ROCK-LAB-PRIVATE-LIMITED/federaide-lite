@@ -306,7 +306,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 					if !af.isEdit || !strings.EqualFold(trimmed, af.origName) {
 						for _, existing := range allAgents {
 							if strings.EqualFold(existing.Name, trimmed) {
-								return fmt.Errorf("agent '%s' already exists", existing.Name)
+								return fmt.Errorf(uiText("agent_s_already_exists"), existing.Name)
 							}
 						}
 					}
@@ -327,10 +327,10 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				DescriptionFunc(func() string {
 					for _, p := range providerPresets {
 						if p.id == af.presetChoice {
-							return "Leave blank to use preset default: " + p.baseURL
+							return uiText("leave_blank_to_use_preset_default") + p.baseURL
 						}
 					}
-					return "OpenAI-compatible base URL."
+					return uiText("openai_compatible_base_url")
 				}, &af.presetChoice).
 				PlaceholderFunc(func() string {
 					for _, p := range providerPresets {
@@ -347,10 +347,10 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				DescriptionFunc(func() string {
 					for _, p := range providerPresets {
 						if p.id == af.presetChoice {
-							return "Leave blank for preset default: " + p.model
+							return uiText("leave_blank_for_preset_default") + p.model
 						}
 					}
-					return "Model name passed to the provider API."
+					return uiText("model_name_passed_to_the_provider_api")
 				}, &af.presetChoice).
 				PlaceholderFunc(func() string {
 					for _, p := range providerPresets {
@@ -368,9 +368,9 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Title(uiText("api_key")).
 				Description(func() string {
 					if af.isEdit {
-						return "Hidden input. Pre-populated from keystore; clear to remove or enter a new key."
+						return uiText("hidden_input_pre_populated_from_keystore_clear")
 					}
-					return "Hidden input. Stored securely in your OS keychain / encrypted keystore."
+					return uiText("hidden_input_stored_securely_in_your_os")
 				}()).
 				EchoMode(huh.EchoModePassword).
 				Value(&af.apiKey),

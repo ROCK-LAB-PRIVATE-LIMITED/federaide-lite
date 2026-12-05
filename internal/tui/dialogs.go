@@ -271,7 +271,7 @@ func renderDispatchCard(sty Styles, req dispatchReqMsg, width int) string {
 	hdr := sty.ToastInfo.Render(uiText("incoming_team_dispatch")) + " " + sty.DialogTitle.Render(uiText("from_team")+req.sender)
 	att := uiText("no_attachments")
 	if len(req.attachments) > 0 {
-		att = fmt.Sprintf("Attachments (%d): %s", len(req.attachments), strings.Join(req.attachments, ", "))
+		att = fmt.Sprintf(uiText("attachments_d_s"), len(req.attachments), strings.Join(req.attachments, ", "))
 	}
 	hint := sty.DialogHint.Render(uiText("press_enter_or_y_to"))
 	return sty.DialogBox.
@@ -302,7 +302,7 @@ func renderUnlockCard(sty Styles, width int) string {
 	w := minInt(maxInt(24, width-4), 84)
 	innerW := maxInt(16, w-6)
 	hdr := TruncateANSI(sty.ToastWarn.Render(uiText("keystore_locked"))+" "+sty.DialogTitle.Render(uiText("master_password_required")), innerW, "…")
-	msg := "Enter your master password to unlock saved credentials.\nOr type 'reset:<new_password>' to initialize a fresh encrypted keystore."
+	msg := uiText("enter_your_master_password_to_unlock_saved")
 	return sty.DialogBox.
 		BorderForeground(lipgloss.Color(sty.Palette.Warning)).
 		Width(w).

@@ -158,7 +158,7 @@ func diffIDETables(before, after *ideTable) *ideCSVChanges {
 }
 
 func (change *ideCSVChanges) summary() string {
-	return fmt.Sprintf("Columns +%d / −%d · Rows +%d / −%d", change.addedColumns, change.removedColumns, change.addedRows, change.removedRows)
+	return fmt.Sprintf(uiText("columns_d_d_rows_d_d"), change.addedColumns, change.removedColumns, change.addedRows, change.removedRows)
 }
 
 func ideCSVSide(table *ideTable, row, col int) string {

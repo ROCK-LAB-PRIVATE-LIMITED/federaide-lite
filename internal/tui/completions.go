@@ -92,7 +92,7 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 
 	animationNodes := []cmdNode{{Name: "list", Desc: uiText("show_current_animation_timings"), AutoGo: true}}
 	for _, p := range animationParameters(&gs.Animation) {
-		cur := fmt.Sprintf("%d ms", *p.value)
+		cur := fmt.Sprintf(uiText("d_ms"), *p.value)
 		animationNodes = append(animationNodes, cmdNode{Name: p.key, Desc: p.title + " (cur: " + cur + ")", NeedsArg: true, Children: valHint("<ms>", cur)})
 	}
 
@@ -109,13 +109,13 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 		{Name: "user_color", Desc: fmt.Sprintf(uiText("user_badge_color_cur_s"), gs.UserColor), NeedsArg: true, Children: valHint("<hex_or_color>", gs.UserColor)},
 		{Name: "input_border", Desc: fmt.Sprintf(uiText("input_box_border_cur_s"), gs.InputBorder), NeedsArg: true, Children: makeOpts([]string{
 			config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded, config.InputBorderNone,
-		}, "Input border style")},
-		{Name: "input_highlight", Desc: fmt.Sprintf(uiText("theme_background_behind_input_cur"), boolString(gs.InputHighlight)), NeedsArg: true, Children: makeOpts(highlightValues, "Always on with no border")},
+		}, uiText("input_border_style"))},
+		{Name: "input_highlight", Desc: fmt.Sprintf(uiText("theme_background_behind_input_cur"), boolString(gs.InputHighlight)), NeedsArg: true, Children: makeOpts(highlightValues, uiText("always_on_with_no_border"))},
 		{Name: string(userHighlightTarget), Desc: uiText("user_message_highlight_cur") + gs.UserMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(userHighlightTarget)},
 		{Name: string(agentHighlightTarget), Desc: uiText("agent_response_highlight_cur") + gs.AgentMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(agentHighlightTarget)},
-		{Name: "chat_width_percent", Desc: fmt.Sprintf(uiText("chat_width_20_100_cur"), gs.ChatWidthPercent), NeedsArg: true, Children: makeOpts([]string{"60", "70", "80", "90", "100"}, "Chat block width percentage")},
-		{Name: "chat_alignment", Desc: fmt.Sprintf(uiText("block_alignment_cur_s"), gs.ChatAlignment), NeedsArg: true, Children: makeOpts([]string{"user_right", "agents_right", "both_left", "both_right"}, "Chat alignment mode")},
-		{Name: "embedding_provider", Desc: fmt.Sprintf(uiText("embedding_backend_cur_s"), gs.EmbeddingProvider), NeedsArg: true, Children: makeOpts([]string{"disabled", "auto", "local", "gemini", "openai"}, "Embedding provider")},
+		{Name: "chat_width_percent", Desc: fmt.Sprintf(uiText("chat_width_20_100_cur"), gs.ChatWidthPercent), NeedsArg: true, Children: makeOpts([]string{"60", "70", "80", "90", "100"}, uiText("chat_block_width_percentage"))},
+		{Name: "chat_alignment", Desc: fmt.Sprintf(uiText("block_alignment_cur_s"), gs.ChatAlignment), NeedsArg: true, Children: makeOpts([]string{"user_right", "agents_right", "both_left", "both_right"}, uiText("chat_alignment_mode"))},
+		{Name: "embedding_provider", Desc: fmt.Sprintf(uiText("embedding_backend_cur_s"), gs.EmbeddingProvider), NeedsArg: true, Children: makeOpts([]string{"disabled", "auto", "local", "gemini", "openai"}, uiText("embedding_provider_2"))},
 		{Name: "embedding_model", Desc: fmt.Sprintf(uiText("episodic_embeddings_cur_s"), gs.EmbeddingModel), NeedsArg: true, Children: makeOpts([]string{
 			"gemini-embedding-2",
 			"gemini-embedding-2-preview",
@@ -128,19 +128,19 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 			"setu4993/LEALLA-small",
 			"setu4993/LEALLA-base",
 			"setu4993/LEALLA-large",
-		}, "Embedding model")},
+		}, uiText("embedding_model"))},
 		{Name: "embedding_base_url", Desc: fmt.Sprintf(uiText("online_embedding_url_cur_s"), gs.EmbeddingBaseURL), NeedsArg: true, Children: makeOpts([]string{
 			"https://generativelanguage.googleapis.com/v1beta",
 			"https://api.openai.com/v1",
 			"https://openrouter.ai/api/v1",
 			"http://localhost:11434/v1",
-		}, "Embedding base URL")},
+		}, uiText("embedding_base_url"))},
 		{Name: "embedding_api_key", Desc: uiText("api_key_for_online_embedding"), NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: uiText("gemini_openai_openrouter_api_key"), HintOnly: true}}},
-		{Name: "tool_result_visibility", Desc: fmt.Sprintf(uiText("intercom_tool_visibility_cur_s"), gs.ToolResultVisibility), NeedsArg: true, Children: makeOpts([]string{"private", "public"}, "Intercom tool output visibility")},
-		{Name: "precompress_mode", Desc: fmt.Sprintf(uiText("pre_compress_model_cur_s"), gs.PrecompressMode), NeedsArg: true, Children: makeOpts([]string{"self", "borrow"}, "Pre-execution compression mode")},
+		{Name: "tool_result_visibility", Desc: fmt.Sprintf(uiText("intercom_tool_visibility_cur_s"), gs.ToolResultVisibility), NeedsArg: true, Children: makeOpts([]string{"private", "public"}, uiText("intercom_tool_output_visibility"))},
+		{Name: "precompress_mode", Desc: fmt.Sprintf(uiText("pre_compress_model_cur_s"), gs.PrecompressMode), NeedsArg: true, Children: makeOpts([]string{"self", "borrow"}, uiText("pre_execution_compression_mode"))},
 		{Name: "keep_verbatim_count", Desc: fmt.Sprintf(uiText("recent_turns_kept_verbatim_cur"), gs.KeepVerbatimCount), NeedsArg: true, Children: valHint("<int>=1", fmt.Sprintf("%d", gs.KeepVerbatimCount))},
-		{Name: "use_os_keychain", Desc: fmt.Sprintf(uiText("use_os_keychain_cur_s"), boolString(gs.UseOSKeychain)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle OS keychain vs encrypted file")},
-		{Name: "search_provider", Desc: fmt.Sprintf(uiText("web_search_backend_cur_s"), gs.SearchProvider), NeedsArg: true, Children: makeOpts([]string{"duckduckgo", "searxng"}, "Web search provider")},
+		{Name: "use_os_keychain", Desc: fmt.Sprintf(uiText("use_os_keychain_cur_s"), boolString(gs.UseOSKeychain)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("toggle_os_keychain_vs_encrypted_file"))},
+		{Name: "search_provider", Desc: fmt.Sprintf(uiText("web_search_backend_cur_s"), gs.SearchProvider), NeedsArg: true, Children: makeOpts([]string{"duckduckgo", "searxng"}, uiText("web_search_provider"))},
 		{Name: "searxng_url", Desc: fmt.Sprintf(uiText("searxng_url_cur_s"), gs.SearXNGURL), NeedsArg: true, Children: valHint("<url>", gs.SearXNGURL)},
 		{Name: "search_pacing_delay", Desc: fmt.Sprintf(uiText("search_delay_sec_cur_1f"), gs.SearchPacingDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.SearchPacingDelay))},
 		{Name: "max_search_results", Desc: fmt.Sprintf(uiText("max_search_results_cur_d"), gs.MaxSearchResults), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", gs.MaxSearchResults))},
@@ -225,27 +225,27 @@ func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNod
 			"https://generativelanguage.googleapis.com/v1beta/openai/",
 			"https://chatgpt.com/backend-api/codex",
 			"http://localhost:11434/v1",
-		}, "Provider base URL")},
-		{Name: "provider", Desc: uiText("quick_preset_for_base_url"), NeedsArg: true, Children: makeOpts([]string{"openrouter", "openai", "anthropic", "gemini", "gemini_openai", "oauth", "ollama"}, "Provider preset")},
+		}, uiText("provider_base_url"))},
+		{Name: "provider", Desc: uiText("quick_preset_for_base_url"), NeedsArg: true, Children: makeOpts([]string{"openrouter", "openai", "anthropic", "gemini", "gemini_openai", "oauth", "ollama"}, uiText("provider_preset"))},
 		{Name: "api_key", Desc: uiText("set_api_key_in_keystore"), NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: uiText("stored_securely_in_keystore"), HintOnly: true}}},
 		{Name: "backstory", Desc: uiText("persona_system_backstory"), NeedsArg: true, Children: []cmdNode{{Name: "<backstory_text...>", Desc: uiText("multi_word_backstory_allowed"), HintOnly: true, Variadic: true}}},
-		{Name: "pronouns", Desc: fmt.Sprintf(uiText("pronouns_cur_s"), ag.Pronouns), NeedsArg: true, Children: makeOpts([]string{"she/her", "he/him", "neither"}, "Persona pronouns")},
-		{Name: "color", Desc: fmt.Sprintf(uiText("accent_color_cur_s"), ag.Color), NeedsArg: true, Children: makeOpts([]string{"#00FFFF", "#FF00FF", "#FF69B4", "#BD93F9", "#87CEFA", "#50FA7B", "#F1FA8C", "#FFD700", "#FFB86C", "#FF5555", "#F8F8F2"}, "Color hex or name")},
-		{Name: "is_capable_vision", Desc: fmt.Sprintf(uiText("vision_support_cur_s"), boolString(ag.IsCapableVision)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle vision capability")},
-		{Name: "enable_streaming", Desc: fmt.Sprintf(uiText("stream_responses_cur_s"), boolString(ag.StreamingEnabled())), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle streaming vs Invoke")},
-		{Name: "reasoning_effort", Desc: fmt.Sprintf(uiText("reasoning_effort_cur_s"), ag.ReasoningEffort), NeedsArg: true, Children: makeOpts([]string{"none", "low", "medium", "high"}, "Reasoning effort level")},
-		{Name: "temperature", Desc: fmt.Sprintf(uiText("temperature_cur_2f"), ag.Temperature), NeedsArg: true, Children: makeOpts([]string{"0.0", "0.3", "0.7", "1.0"}, "Sampling temperature")},
-		{Name: "max_tokens", Desc: fmt.Sprintf(uiText("max_context_tokens_cur_d"), ag.MaxTokens), NeedsArg: true, Children: makeOpts([]string{"32000", "64000", "128000", "256000", "1000000"}, "Context limit")},
+		{Name: "pronouns", Desc: fmt.Sprintf(uiText("pronouns_cur_s"), ag.Pronouns), NeedsArg: true, Children: makeOpts([]string{"she/her", "he/him", "neither"}, uiText("persona_pronouns"))},
+		{Name: "color", Desc: fmt.Sprintf(uiText("accent_color_cur_s"), ag.Color), NeedsArg: true, Children: makeOpts([]string{"#00FFFF", "#FF00FF", "#FF69B4", "#BD93F9", "#87CEFA", "#50FA7B", "#F1FA8C", "#FFD700", "#FFB86C", "#FF5555", "#F8F8F2"}, uiText("color_hex_or_name"))},
+		{Name: "is_capable_vision", Desc: fmt.Sprintf(uiText("vision_support_cur_s"), boolString(ag.IsCapableVision)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("toggle_vision_capability"))},
+		{Name: "enable_streaming", Desc: fmt.Sprintf(uiText("stream_responses_cur_s"), boolString(ag.StreamingEnabled())), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("toggle_streaming_vs_invoke"))},
+		{Name: "reasoning_effort", Desc: fmt.Sprintf(uiText("reasoning_effort_cur_s"), ag.ReasoningEffort), NeedsArg: true, Children: makeOpts([]string{"none", "low", "medium", "high"}, uiText("reasoning_effort_level"))},
+		{Name: "temperature", Desc: fmt.Sprintf(uiText("temperature_cur_2f"), ag.Temperature), NeedsArg: true, Children: makeOpts([]string{"0.0", "0.3", "0.7", "1.0"}, uiText("sampling_temperature"))},
+		{Name: "max_tokens", Desc: fmt.Sprintf(uiText("max_context_tokens_cur_d"), ag.MaxTokens), NeedsArg: true, Children: makeOpts([]string{"32000", "64000", "128000", "256000", "1000000"}, uiText("context_limit"))},
 		{Name: "token_equivalent_char_number", Desc: fmt.Sprintf(uiText("chars_token_est_cur_2f"), ag.TokenEquivalentCharNumber), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.2f", ag.TokenEquivalentCharNumber))},
-		{Name: "enable_emotions", Desc: fmt.Sprintf(uiText("inner_life_enabled_cur_s"), boolString(ag.EnableEmotions)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle emotions/inner life")},
-		{Name: "enable_nsfw_affect", Desc: fmt.Sprintf(uiText("nsfw_affect_cur_s"), boolString(ag.EnableNSFWAffect)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle NSFW affect axes")},
-		{Name: "emotional_expressiveness", Desc: fmt.Sprintf(uiText("expressiveness_cur_s"), ag.EmotionalExpressiveness), NeedsArg: true, Children: makeOpts([]string{"subtle", "balanced", "expressive"}, "Emotional tone")},
+		{Name: "enable_emotions", Desc: fmt.Sprintf(uiText("inner_life_enabled_cur_s"), boolString(ag.EnableEmotions)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("toggle_emotions_inner_life"))},
+		{Name: "enable_nsfw_affect", Desc: fmt.Sprintf(uiText("nsfw_affect_cur_s"), boolString(ag.EnableNSFWAffect)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("toggle_nsfw_affect_axes"))},
+		{Name: "emotional_expressiveness", Desc: fmt.Sprintf(uiText("expressiveness_cur_s"), ag.EmotionalExpressiveness), NeedsArg: true, Children: makeOpts([]string{"subtle", "balanced", "expressive"}, uiText("emotional_tone"))},
 		{Name: "emotional_sensitivity", Desc: fmt.Sprintf(uiText("sensitivity_cur_2f"), ag.EmotionalSensitivity), NeedsArg: true, Children: valHint("<0.2..3.0>", fmt.Sprintf("%.2f", ag.EmotionalSensitivity))},
 		{Name: "mood_resilience", Desc: fmt.Sprintf(uiText("mood_resilience_cur_2f"), ag.MoodResilience), NeedsArg: true, Children: valHint("<0.25..4.0>", fmt.Sprintf("%.2f", ag.MoodResilience))},
-		{Name: "disable_all_tools", Desc: fmt.Sprintf(uiText("disable_external_tools_cur_s"), boolString(ag.DisableAllTools)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Lock external tools")},
+		{Name: "disable_all_tools", Desc: fmt.Sprintf(uiText("disable_external_tools_cur_s"), boolString(ag.DisableAllTools)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("lock_external_tools"))},
 		{Name: "enabled_tools", Desc: fmt.Sprintf(uiText("safe_mode_tools_d"), len(ag.EnabledTools)), NeedsArg: true, Children: toolListChildren()},
 		{Name: "disabled_tools", Desc: fmt.Sprintf(uiText("force_disabled_tools_d"), len(ag.DisabledTools)), NeedsArg: true, Children: toolListChildren()},
-		{Name: "use_backup", Desc: fmt.Sprintf(uiText("use_backup_model_cur_s"), boolString(ag.UseBackup)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle backup provider")},
+		{Name: "use_backup", Desc: fmt.Sprintf(uiText("use_backup_model_cur_s"), boolString(ag.UseBackup)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, uiText("toggle_backup_provider"))},
 		{Name: "backup_model", Desc: fmt.Sprintf(uiText("backup_model_cur_s"), ag.BackupModel), NeedsArg: true, Children: valHint("<model_id>", ag.BackupModel)},
 		{Name: "backup_base_url", Desc: fmt.Sprintf(uiText("backup_base_url_cur_s"), ag.BackupBaseURL), NeedsArg: true, Children: valHint("<url>", ag.BackupBaseURL)},
 		{Name: "backup_api_key", Desc: uiText("set_backup_api_key_in"), NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: uiText("stored_securely_in_keystore"), HintOnly: true}}},
@@ -482,6 +482,13 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 		{Name: "/expand", Desc: uiText("toggle_expanded_tool_thinking_blocks"), AutoGo: true},
 		{Name: "/copy", Desc: uiText("copy_last_ai_response_to"), AutoGo: true},
 		{Name: "/mouse", Desc: uiText("toggle_mouse_wheel_capture"), AutoGo: true},
+		{Name: "/uninstall", Desc: uiText("uninstall_title"), AutoGo: true, Children: []cmdNode{
+			{Name: "normal", Desc: uiText("uninstall_normal"), AutoGo: true},
+			{Name: "thorough", Desc: uiText("uninstall_thorough"), AutoGo: true},
+			{Name: "extreme", Desc: uiText("uninstall_extreme"), AutoGo: true},
+			{Name: "confirm", Desc: uiText("uninstall_confirm_hint"), AutoGo: true},
+			{Name: "cancel", Desc: uiText("uninstall_cancel_hint"), AutoGo: true},
+		}},
 		{Name: "/update", Desc: uiText("install_the_latest_release_for"), AutoGo: true},
 		{Name: "/quit", Desc: uiText("exit_fed_lite"), AutoGo: true},
 	}
@@ -711,19 +718,19 @@ func completeAmpersandOrMention(raw string, ctx CompletionContext) (int, []Compl
 					}
 					relSlash := filepath.ToSlash(rel)
 					ins := "&" + strings.ReplaceAll(relSlash, " ", `\ `)
-					desc := "File"
+					desc := uiText("file_2")
 					if ent.IsDir() {
 						relSlash += "/"
 						ins += "/"
-						desc = "Directory (attach text files)"
+						desc = uiText("directory_attach_text_files")
 					} else {
 						ext := strings.ToLower(filepath.Ext(name))
 						if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
-							desc = "Image attachment"
+							desc = uiText("image_attachment")
 						} else if ext == ".pdf" {
-							desc = "PDF attachment (renders pages as PNG)"
+							desc = uiText("pdf_attachment_renders_pages_as_png")
 						} else if info, iErr := ent.Info(); iErr == nil {
-							desc = fmt.Sprintf("File (%.1f KB)", float64(info.Size())/1024.0)
+							desc = fmt.Sprintf(uiText("file_1f_kb"), float64(info.Size())/1024.0)
 						}
 						ins += " "
 					}

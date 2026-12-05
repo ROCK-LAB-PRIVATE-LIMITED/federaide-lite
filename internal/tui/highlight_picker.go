@@ -18,9 +18,9 @@ const (
 
 func (t highlightTarget) title() string {
 	if t == userHighlightTarget {
-		return "User Message Highlight"
+		return uiText("user_message_highlight")
 	}
-	return "Agent Response Highlight"
+	return uiText("agent_response_highlight")
 }
 
 func (t highlightTarget) value(gs *config.GlobalSettings) *string {
@@ -32,22 +32,22 @@ func (t highlightTarget) value(gs *config.GlobalSettings) *string {
 
 func (t highlightTarget) colorHint() string {
 	if t == userHighlightTarget {
-		return "Choose off, theme, rgb, or a hex color such as #224466"
+		return uiText("choose_off_theme_rgb_or_a_hex")
 	}
-	return "Choose off, rgb, or a hex color such as #224466"
+	return uiText("choose_off_rgb_or_a_hex_color")
 }
 
 type highlightChoice struct{ label, color string }
 
 func (t highlightTarget) choices(color, themeSeed string) []highlightChoice {
-	choices := []highlightChoice{{"Off", config.HighlightColorOff}}
+	choices := []highlightChoice{{uiText("off"), config.HighlightColorOff}}
 	if t == userHighlightTarget {
-		choices = append(choices, highlightChoice{"Theme", config.HighlightColorTheme})
+		choices = append(choices, highlightChoice{uiText("highlight_theme"), config.HighlightColorTheme})
 	}
 	if !strings.HasPrefix(color, "#") {
 		color = themeSeed
 	}
-	return append(choices, highlightChoice{"RGB picker · " + color, color})
+	return append(choices, highlightChoice{uiText("highlight_rgb_picker") + color, color})
 }
 
 func highlightCompletionNodes(t highlightTarget) []cmdNode {

@@ -475,6 +475,7 @@ func IsIPhoneMode() bool {
 }
 
 type Model struct {
+	uninstall      *uninstallPlan
 	brand          brandLine
 	appUpdate      *updateJob
 	pendingVersion string
@@ -648,7 +649,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 
 	m.statusAnim = NewAnim(AnimSettings{
 		ID:          "global-status",
-		Label:       "Working",
+		Label:       uiText("working"),
 		LabelColor:  sty.Palette.FgSubtle,
 		GradColorA:  sty.Palette.Primary,
 		GradColorB:  sty.Palette.Secondary,
@@ -1509,7 +1510,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if lbl == "" {
 							lbl = "cooldown"
 						}
-						statusLabel = fmt.Sprintf("%s · %s (%s %ds)", ag, tc.PrettyName, lbl, int(time.Until(tc.WaitUntil).Seconds()+0.9))
+						statusLabel = fmt.Sprintf(uiText("s_s_s_ds"), ag, tc.PrettyName, lbl, int(time.Until(tc.WaitUntil).Seconds()+0.9))
 					} else {
 						statusLabel = fmt.Sprintf("%s · %s", ag, tc.PrettyName)
 					}
@@ -1563,7 +1564,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tc.Status == ToolStatusRunning {
 			if strings.HasPrefix(msg.text, "[TERM_WAIT] ") {
 				if secs, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(msg.text, "[TERM_WAIT] "))); err == nil && secs > 0 {
-					tc.WaitLabel = "Timeout in:"
+					tc.WaitLabel = uiText("timeout_in")
 					tc.WaitUntil = time.Now().Add(time.Duration(secs) * time.Second)
 					m.syncLayout()
 				}
@@ -1798,9 +1799,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tc.Status = ToolStatusAwaitingPermission
 			tc.WaitUntil = time.Time{}
 			if msg.isSecret {
-				tc.WaitLabel = "Awaiting hidden terminal password..."
+				tc.WaitLabel = uiText("awaiting_hidden_terminal_password")
 			} else {
-				tc.WaitLabel = "Awaiting terminal input..."
+				tc.WaitLabel = uiText("awaiting_terminal_input")
 			}
 		}
 		if turn, ok := m.agentTurns[msg.agent]; ok && turn != nil && turn.waitStarted.IsZero() {
@@ -1836,9 +1837,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case oauthPromptMsg:
 		_ = openBrowserURL(msg.url)
-		txt := fmt.Sprintf("Open in browser: %s", msg.url)
+		txt := fmt.Sprintf(uiText("open_in_browser_s"), msg.url)
 		if msg.code != "" {
-			txt = fmt.Sprintf("Open %s and enter code: %s", msg.url, msg.code)
+			txt = fmt.Sprintf(uiText("open_s_and_enter_code_s"), msg.url, msg.code)
 		}
 		m.appendLog(uiText("oauth"), txt)
 		m.syncLayout()
@@ -2347,7 +2348,7 @@ func (m *Model) handleToolLogHook(msg logMsg) bool {
 		if tc := m.activeToolForAgent(msg.agent, "search_web"); tc != nil {
 			tc.Status = ToolStatusRunning
 			tc.WaitUntil = time.Time{}
-			tc.WaitLabel = "Searching..."
+			tc.WaitLabel = uiText("searching_2")
 			tc.StartedAt = time.Now()
 			return true
 		}
@@ -2948,21 +2949,21 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		case config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded, config.InputBorderNone:
 			gs.InputBorder = v
 		default:
-			return "input_border must be double, bold, rounded, or none", false
+			return uiText("input_border_must_be_double_bold_rounded"), false
 		}
 	case "input_highlight":
 		enabled, ok := parseBoolFlag(v)
 		if !ok {
-			return "input_highlight must be true or false", false
+			return uiText("input_highlight_must_be_true_or_false"), false
 		}
 		if gs.InputBorder == config.InputBorderNone && !enabled {
-			return "The input highlight stays on while the border is disabled", false
+			return uiText("the_input_highlight_stays_on_while_the"), false
 		}
 		gs.InputHighlight = enabled
 	case "chat_width_percent":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 20 || n > 100 {
-			return "chat_width_percent must be between 20 and 100", false
+			return uiText("chat_width_percent_must_be_between_20"), false
 		}
 		gs.ChatWidthPercent = n
 		SetChatWidthPercent(n)
@@ -2978,14 +2979,14 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		case "both_right", "right", "br":
 			norm = "both_right"
 		default:
-			return "chat_alignment must be user_right, agents_right, both_left, or both_right", false
+			return uiText("chat_alignment_must_be_user_right_agents"), false
 		}
 		gs.ChatAlignment = norm
 		SetChatAlignment(norm)
 	case "embedding_provider":
 		l := strings.ToLower(strings.TrimSpace(v))
 		if l != "disabled" && l != "auto" && l != "local" && l != "gemini" && l != "openai" {
-			return "embedding_provider must be disabled, auto, local, gemini, or openai", false
+			return uiText("embedding_provider_must_be_disabled_auto_local"), false
 		}
 		gs.EmbeddingProvider = l
 	case "embedding_model":
@@ -2994,71 +2995,71 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		gs.EmbeddingBaseURL = strings.TrimSpace(v)
 	case "embedding_api_key":
 		if ks == nil {
-			return "keystore unavailable", false
+			return uiText("keystore_unavailable"), false
 		}
 		if err := ks.SetEmbeddingAPIKey(v); err != nil {
-			return fmt.Sprintf("keystore save failed: %v", err), false
+			return fmt.Sprintf(uiText("keystore_save_failed_v"), err), false
 		}
 		if strings.TrimSpace(v) == "" {
-			return "Cleared embedding_api_key from keystore", true
+			return uiText("cleared_embedding_api_key_from_keystore"), true
 		}
-		return "Updated embedding_api_key in keystore", true
+		return uiText("updated_embedding_api_key_in_keystore"), true
 	case "tool_result_visibility":
 		if v != "private" && v != "public" {
-			return "tool_result_visibility must be 'private' or 'public'", false
+			return uiText("tool_result_visibility_must_be_private_or"), false
 		}
 		gs.ToolResultVisibility = v
 	case "precompress_mode":
 		if v != "self" && v != "borrow" {
-			return "precompress_mode must be 'self' or 'borrow'", false
+			return uiText("precompress_mode_must_be_self_or_borrow"), false
 		}
 		gs.PrecompressMode = v
 	case "search_pacing_delay":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			return "invalid float: " + v, false
+			return uiText("invalid_float") + v, false
 		}
 		gs.SearchPacingDelay = f
 	case "keep_verbatim_count":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return "keep_verbatim_count must be >= 1", false
+			return uiText("keep_verbatim_count_must_be_1"), false
 		}
 		gs.KeepVerbatimCount = n
 	case "max_api_retries":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return "max_api_retries must be >= 1", false
+			return uiText("max_api_retries_must_be_1"), false
 		}
 		gs.MaxAPIRetries = n
 	case "api_retry_delay":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			return "invalid float: " + v, false
+			return uiText("invalid_float") + v, false
 		}
 		gs.APIRetryDelay = f
 	case "quota_retry_delay":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			return "invalid float: " + v, false
+			return uiText("invalid_float") + v, false
 		}
 		gs.QuotaRetryDelay = f
 	case "stream_retry_delay":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || f <= 0 {
-			return "stream_retry_delay must be > 0", false
+			return uiText("stream_retry_delay_must_be_0"), false
 		}
 		gs.StreamRetryDelay = f
 	case "use_os_keychain":
 		b, ok := parseBoolFlag(v)
 		if !ok {
-			return "use_os_keychain must be true or false", false
+			return uiText("use_os_keychain_must_be_true_or"), false
 		}
 		gs.UseOSKeychain = b
 	case "search_provider":
 		l := strings.ToLower(strings.TrimSpace(v))
 		if l != "duckduckgo" && l != "searxng" {
-			return "search_provider must be 'duckduckgo' or 'searxng'", false
+			return uiText("search_provider_must_be_duckduckgo_or_searxng"), false
 		}
 		gs.SearchProvider = l
 	case "searxng_url":
@@ -3066,25 +3067,25 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 	case "max_search_results":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return "max_search_results must be >= 1", false
+			return uiText("max_search_results_must_be_1"), false
 		}
 		gs.MaxSearchResults = n
 	case "scraper_max_bytes":
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n < 1024 {
-			return "scraper_max_bytes must be >= 1024", false
+			return uiText("scraper_max_bytes_must_be_1024"), false
 		}
 		gs.ScraperMaxBytes = n
 	case "scraper_timeout":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || f <= 0 {
-			return "scraper_timeout must be > 0", false
+			return uiText("scraper_timeout_must_be_0"), false
 		}
 		gs.ScraperTimeout = f
 	case "scraper_max_tokens":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 100 {
-			return "scraper_max_tokens must be >= 100", false
+			return uiText("scraper_max_tokens_must_be_100"), false
 		}
 		gs.ScraperMaxTokens = n
 	case "mesh_relay_url":
@@ -3092,13 +3093,13 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 	case "mesh_poll_interval":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || f < 10 {
-			return "mesh_poll_interval must be >= 10", false
+			return uiText("mesh_poll_interval_must_be_10"), false
 		}
 		gs.MeshPollInterval = f
 	case "mesh_dispatch_wait_seconds":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 10 {
-			return "mesh_dispatch_wait_seconds must be >= 10", false
+			return uiText("mesh_dispatch_wait_seconds_must_be_10"), false
 		}
 		gs.MeshDispatchWaitSeconds = n
 	case "affect_max_acute_delta_per_turn", "affect_max_drive_delta_per_turn", "affect_salience_core_threshold",
@@ -3107,7 +3108,7 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		"affect_low_purpose_sad_pull", "affect_sentiment_bias_cap", "affect_acute_effective_weight":
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			return "invalid float: " + v, false
+			return uiText("invalid_float") + v, false
 		}
 		schema := affect.LoadAffectSchema(false)
 		switch strings.ToLower(k) {
@@ -3152,7 +3153,7 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 	case "affect_max_active_desires", "affect_sentiment_prompt_limit":
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return k + " must be >= 1", false
+			return k + uiText("must_be_1"), false
 		}
 		schema := affect.LoadAffectSchema(false)
 		if strings.ToLower(k) == "affect_max_active_desires" {
@@ -3164,12 +3165,12 @@ func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
 		}
 		_ = affect.SaveAffectSchema(schema)
 	default:
-		return "unknown setting key: " + k, false
+		return uiText("unknown_setting_key") + k, false
 	}
 	if err := config.SaveGlobalSettings(gs); err != nil {
-		return fmt.Sprintf("save failed: %v", err), false
+		return fmt.Sprintf(uiText("save_failed_v"), err), false
 	}
-	return fmt.Sprintf("Updated %s = %s", k, v), true
+	return fmt.Sprintf(uiText("updated_s_s_2"), k, v), true
 }
 
 func (m *Model) toggleExpanded() tea.Cmd {
@@ -3194,6 +3195,8 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	args := parts[1:]
 
 	switch cmd {
+	case "/uninstall":
+		return m.uninstallCommand(args)
 	case "/update":
 		return m.startUpdate(), false
 	case "/quit", "/exit":
@@ -3569,7 +3572,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/help":
 		help := uiText("commands_theme_name_search_themes")
-		m.appendLog(uiText("help"), help)
+		m.appendLog(uiText("help"), help+"\n"+uiText("uninstall_help"))
 		return nil, false
 
 	default:
@@ -3622,7 +3625,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 			return nil
 		}
 		var sb strings.Builder
-		sb.WriteString("Loaded MCP Tools:")
+		sb.WriteString(uiText("loaded_mcp_tools"))
 		for _, t := range tools {
 			sb.WriteString(fmt.Sprintf("\n  %s / %s: %s", t.ServerName, t.RemoteName, t.Name))
 		}
@@ -3638,7 +3641,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 			if err := m.orch.InitMCP(ctx, true); err != nil {
 				return cmdOutputMsg{title: "MCP", text: "Reload error: " + err.Error()}
 			}
-			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf("Reloaded (%d tools).", len(m.orch.MCP.AllTools()))}
+			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf(uiText("reloaded_d_tools"), len(m.orch.MCP.AllTools()))}
 		}
 
 	case "add", "del":
@@ -3652,7 +3655,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 		team := orch.Paths.TeamDir()
 		return func() tea.Msg {
 			if team != orch.Paths.TeamDir() {
-				return cmdOutputMsg{title: "MCP", text: "Active team changed. Run the command again."}
+				return cmdOutputMsg{title: "MCP", text: uiText("active_team_changed_run_the_command_again")}
 			}
 			if err := editMCPServer(orch.MCP, args); err != nil {
 				return cmdOutputMsg{title: "MCP", text: "Save failed: " + err.Error()}
@@ -3662,7 +3665,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 			if err := orch.InitMCP(ctx, true); err != nil {
 				return cmdOutputMsg{title: "MCP", text: "Saved. Refresh issues: " + err.Error()}
 			}
-			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf("Saved and refreshed (%d tools).", len(orch.MCP.AllTools()))}
+			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf(uiText("saved_and_refreshed_d_tools"), len(orch.MCP.AllTools()))}
 		}
 
 	case "enable", "disable", "safe_allow", "safe_remove":
@@ -3713,7 +3716,7 @@ func editMCPServer(manager *mcp.Manager, args []string) error {
 		return err
 	}
 	if doc == nil {
-		return fmt.Errorf("MCP config must be a JSON object")
+		return errors.New(uiText("mcp_config_must_be_a_json_object"))
 	}
 	servers := make(map[string]json.RawMessage)
 	if data := doc["mcpServers"]; len(data) > 0 {
@@ -3765,7 +3768,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			remote, _, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, abs)
 			fmt.Fprintf(&sb, "\n %s %s: %s", mark, t.Name, abs)
 			if remote != "" {
-				fmt.Fprintf(&sb, "\n     Remote: %s", remote)
+				fmt.Fprintf(&sb, uiText("remote_s"), remote)
 			}
 		}
 		sb.WriteString("\nSubcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] | readme [text] | git <url> <user> <pat> | pull | push | sync | auto_merge | force_push | reset_remote | relay <url> <user> <pat> | psk [phrase] | peers | poll")
@@ -3911,7 +3914,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 				return cmdOutputMsg{title: "Git", text: act + ": " + msg}
 			}
 			if msg == "CONFLICT" {
-				return cmdOutputMsg{title: "Git", text: "CONFLICT detected! Resolve via: /team auto_merge | /team force_push | /team reset_remote"}
+				return cmdOutputMsg{title: "Git", text: uiText("conflict_detected_resolve_via_team_auto_merge")}
 			}
 			return cmdOutputMsg{title: "Git", text: act + " failed: " + msg}
 		}
@@ -3928,9 +3931,9 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		return func() tea.Msg {
 			ok := mesh.AutoPublishManifest(m.orch.Paths, m.orch.Keystore, "", alertFn)
 			if ok {
-				return cmdOutputMsg{title: "Mesh", text: "Relay configured and team manifest published."}
+				return cmdOutputMsg{title: "Mesh", text: uiText("relay_configured_and_team_manifest_published")}
 			}
-			return cmdOutputMsg{title: "Mesh", text: "Relay credentials saved, but sync/publish failed. Check URL/PAT."}
+			return cmdOutputMsg{title: "Mesh", text: uiText("relay_credentials_saved_but_sync_publish_failed")}
 		}
 
 	case "psk":
@@ -3953,7 +3956,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			_ = mesh.SyncRelayRepo(m.orch.Paths, m.orch.Keystore, "", alertFn)
 			peers := mesh.DiscoverPeerTeams(m.orch.Paths, "")
 			if len(peers) == 0 {
-				return cmdOutputMsg{title: "Mesh", text: "No peer teams detected on this channel yet."}
+				return cmdOutputMsg{title: "Mesh", text: uiText("no_peer_teams_detected_on_this_channel")}
 			}
 			var sb strings.Builder
 			sb.WriteString("Peer Teams:")

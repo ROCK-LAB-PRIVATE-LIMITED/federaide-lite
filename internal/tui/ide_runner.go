@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -115,7 +116,7 @@ func loadIDERunConfigs() (map[string]ideRunConfig, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(data, &configs); err != nil {
-		return nil, fmt.Errorf("read IDE run settings: %w", err)
+		return nil, fmt.Errorf(uiText("read_ide_run_settings_w"), err)
 	}
 	if configs == nil {
 		configs = make(map[string]ideRunConfig)
@@ -137,13 +138,13 @@ func ideShell() (args []string, powershell bool, err error) {
 			return []string{shell, "-i"}, false, nil
 		}
 	}
-	return nil, false, fmt.Errorf("no interactive shell found")
+	return nil, false, errors.New(uiText("no_interactive_shell_found"))
 }
 
 func ideRunCommand(path, team string, powershell bool) (command, temp string, env []string, err error) {
 	language := ideLanguages[strings.ToLower(filepath.Ext(path))]
 	if language == "" {
-		return "", "", nil, fmt.Errorf("no runner for %s", filepath.Base(path))
+		return "", "", nil, fmt.Errorf(uiText("no_runner_for_s"), filepath.Base(path))
 	}
 	configs, err := loadIDERunConfigs()
 	if err != nil {
@@ -154,7 +155,7 @@ func ideRunCommand(path, team string, powershell bool) (command, temp string, en
 		cfg = effectiveDefaultIDERunConfig(language, team)
 	}
 	if cfg.Executable == "" {
-		return "", "", nil, fmt.Errorf("set an executable with /runsettings %s", language)
+		return "", "", nil, fmt.Errorf(uiText("set_an_executable_with_runsettings_s"), language)
 	}
 	output := ""
 	if strings.Contains(cfg.Flags, "{output}") {

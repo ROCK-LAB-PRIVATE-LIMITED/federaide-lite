@@ -79,19 +79,19 @@ func (m *Model) finishReindex(msg reindexDoneMsg) tea.Cmd {
 	res := msg.result
 	done := res.Embedded + res.Skipped
 	level := toastSuccess
-	notice := fmt.Sprintf("Indexed %d new (%d resumed)", res.Embedded, res.Skipped)
+	notice := fmt.Sprintf(uiText("indexed_d_new_d_resumed"), res.Embedded, res.Skipped)
 	switch {
 	case msg.err == nil:
 		tool.Status = ToolStatusSuccess
-		tool.Summary = fmt.Sprintf("Complete: %d/%d indexed (%d new, %d resumed).", done, res.Total, res.Embedded, res.Skipped)
+		tool.Summary = fmt.Sprintf(uiText("complete_d_d_indexed_d_new_d"), done, res.Total, res.Embedded, res.Skipped)
 	case errors.Is(msg.err, context.Canceled):
 		tool.Status = ToolStatusCanceled
 		level = toastWarn
-		notice = fmt.Sprintf("Re-index canceled at %d/%d. Run /reindex_memory to resume.", done, res.Total)
+		notice = fmt.Sprintf(uiText("re_index_canceled_at_d_d_run"), done, res.Total)
 	default:
 		debuglog.Log("reindex failed done=%d total=%d err=%s", done, res.Total, debuglog.CompactErr(msg.err))
 		tool.Status = ToolStatusError
-		tool.Summary = fmt.Sprintf("Stopped at %d/%d. Error: %v", done, res.Total, msg.err)
+		tool.Summary = fmt.Sprintf(uiText("stopped_at_d_d_error_v"), done, res.Total, msg.err)
 		level = toastError
 		notice = "Re-index stopped. Run /reindex_memory to resume."
 	}
@@ -105,16 +105,16 @@ func (m *Model) renderReindexProgress(width int) string {
 	p, retryAt := job.progress, job.retryAt
 	job.mu.Unlock()
 
-	text := "Scanning sessions…"
+	text := uiText("scanning_sessions")
 	if p.Total > 0 {
-		label := "Re-index"
+		label := uiText("re_index")
 		if p.Preparing {
-			label = "Preparing model"
+			label = uiText("preparing_model")
 		}
 		text = fmt.Sprintf("%s %d/%d", label, p.Done, p.Total)
 	}
 	if job.canceling {
-		text = "Canceling re-index…"
+		text = uiText("canceling_re_index")
 	}
 	spinner := brailleFrames[int(job.tool.Anim.step.Load())%len(brailleFrames)]
 	line := m.sty.ToolPending.Render(spinner) + " " + m.sty.HeaderMeta.Render(text)

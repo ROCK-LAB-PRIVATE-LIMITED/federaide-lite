@@ -198,7 +198,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 				tag = " (sit.)"
 			}
 			bar := renderBar(it.eff, it.ax.Min, it.ax.Max, barW)
-			lines = append(lines, fmt.Sprintf("  %-*s [%s] eff=%+.2f (m=%+.2f a=%+.2f)", lblW+7, it.ax.Label+tag, bar, it.eff, it.mVal, it.aVal))
+			lines = append(lines, fmt.Sprintf(uiText("s_s_eff_2f_m_2f_a_2"), lblW+7, it.ax.Label+tag, bar, it.eff, it.mVal, it.aVal))
 			lines = append(lines, m.sty.DialogHint.Render("      "+affect.PickAnchor(it.eff, it.ax.Anchors)))
 		}
 		if len(dormant) > 0 {
@@ -243,7 +243,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 						eff = ax.Max
 					}
 					bar := renderBar(eff, ax.Min, ax.Max, barW)
-					lines = append(lines, fmt.Sprintf("    %-*s [%s] eff=%+.2f (m=%+.2f a=%+.2f)", lblW, ax.Label, bar, eff, mVal, aVal))
+					lines = append(lines, fmt.Sprintf(uiText("s_s_eff_2f_m_2f_a"), lblW, ax.Label, bar, eff, mVal, aVal))
 				}
 			}
 		}

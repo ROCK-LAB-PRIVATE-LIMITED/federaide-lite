@@ -908,7 +908,7 @@ func diffPreviewLines(sty Styles, filePath, oldText, newText string, width int, 
 
 func expandHintLine(sty Styles, hidden int, kind string, width int) chatLine {
 	return chatLine{
-		text:   fmt.Sprintf("… (%d more %s — ctrl+e to expand)", hidden, kind),
+		text:   fmt.Sprintf(uiText("d_more_s_ctrl_e_to_expand"), hidden, kind),
 		style:  lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle)).Italic(true),
 		width:  max(1, width),
 		scroll: true,
@@ -974,47 +974,47 @@ func appendToolOutput(out []chatLine, sty Styles, content string, width int, exp
 func PrettyToolName(raw string) string {
 	switch raw {
 	case "read":
-		return "Read"
+		return uiText("read")
 	case "run_terminal_command":
-		return "Bash"
+		return uiText("bash")
 	case "edit_file":
-		return "Edit"
+		return uiText("edit")
 	case "save_file":
-		return "Write"
+		return uiText("write")
 	case "renderpdf":
-		return "Render PDF"
+		return uiText("render_pdf")
 	case "fetch_url":
-		return "Fetch"
+		return uiText("fetch")
 	case "search_web":
-		return "Search"
+		return uiText("search")
 	case "dispatch_subagent":
-		return "Private Subagent"
+		return uiText("private_subagent")
 	case "send_team_dispatch":
-		return "Cross-team Dispatch"
+		return uiText("cross_team_dispatch")
 	case "update_core_memory":
-		return "Core Memory"
+		return uiText("core_memory")
 	case "search_episodic_memory":
-		return "Search Memory"
+		return uiText("search_memory")
 	case "retrieve_episodic_memory":
-		return "Recall Session"
+		return uiText("recall_session")
 	case "get_toolresult":
-		return "Read Tool Result"
+		return uiText("read_tool_result")
 	case "set_toolresult":
-		return "Toggle Visibility"
+		return uiText("toggle_visibility")
 	case "get_user_clarification":
-		return "Clarify"
+		return uiText("clarify")
 	case "save_skill":
-		return "Save Skill"
+		return uiText("save_skill")
 	case "read_skill":
-		return "Read Skill"
+		return uiText("read_skill")
 	case "list_skills":
-		return "List Skills"
+		return uiText("list_skills")
 	case "distill_journey":
-		return "Distill Skill"
+		return uiText("distill_skill")
 	case "delete_passive_skill":
-		return "Delete Skill"
+		return uiText("delete_skill")
 	case "mark_quagmire":
-		return "Log Quagmire"
+		return uiText("log_quagmire")
 	default:
 		clean := strings.ReplaceAll(strings.ReplaceAll(raw, "_", " "), "-", " ")
 		words := strings.Fields(clean)

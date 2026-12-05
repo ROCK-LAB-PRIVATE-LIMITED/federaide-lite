@@ -3,6 +3,7 @@ package tui
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -150,7 +151,7 @@ func loadCustomTheme(path, name string) (ThemePalette, error) {
 		return ThemePalette{}, err
 	}
 	if len(data) > limit {
-		return ThemePalette{}, fmt.Errorf("theme exceeds 16 KiB")
+		return ThemePalette{}, errors.New(uiText("theme_exceeds_16_kib"))
 	}
 	var spec customThemeFile
 	if err := json.Unmarshal(data, &spec); err != nil {
@@ -167,11 +168,11 @@ func loadCustomTheme(path, name string) (ThemePalette, error) {
 		{"primary", spec.Primary}, {"secondary", spec.Secondary},
 	} {
 		if _, _, _, ok := parseHexRGB(color.value); !ok || len(color.value) != 7 || color.value[0] != '#' {
-			return ThemePalette{}, fmt.Errorf("%s must be a #RRGGBB color", color.field)
+			return ThemePalette{}, fmt.Errorf(uiText("s_must_be_a_rrggbb_color"), color.field)
 		}
 	}
 	if strings.EqualFold(spec.Background, spec.Foreground) {
-		return ThemePalette{}, fmt.Errorf("background and foreground must differ")
+		return ThemePalette{}, errors.New(uiText("background_and_foreground_must_differ"))
 	}
 	bg, fg := spec.Background, spec.Foreground
 	red, orange, yellow, green := "#f7768e", "#ff9e64", "#e0af68", "#9ece6a"

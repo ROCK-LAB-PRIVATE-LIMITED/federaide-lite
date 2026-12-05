@@ -364,7 +364,7 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 			msg.forward = false
 			return msg
 		}
-		count := fmt.Sprintf("%d files", selection.Files)
+		count := fmt.Sprintf(uiText("d_files"), selection.Files)
 		if selection.Files == 1 {
 			count = "1 file"
 		}

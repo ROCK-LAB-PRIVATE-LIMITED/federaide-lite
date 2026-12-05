@@ -75,7 +75,7 @@ func (m *Model) openMCPPanel() tea.Cmd {
 	editor.FocusedStyle.CursorLine = editor.BlurredStyle.CursorLine
 	editor.Cursor.SetMode(cursor.CursorStatic)
 	editor.Focus()
-	panel := &mcpPanel{editor: editor, results: viewport.New(0, 0), status: "Loading configuration…"}
+	panel := &mcpPanel{editor: editor, results: viewport.New(0, 0), status: uiText("loading_configuration")}
 	m.mcpPanel = panel
 	m.overlay = overlayMCP
 	m.resizeMCPPanel(m.width, m.height)
@@ -211,7 +211,7 @@ func (m *Model) finishMCPSave(msg mcpPanelDoneMsg) {
 		panel.report = mcpToolReport(msg.tools)
 		panel.status = uiText("saved_and_refreshed")
 		if msg.err != nil {
-			panel.report = "Refresh issues\n" + msg.err.Error() + "\n\n" + panel.report
+			panel.report = uiText("refresh_issues") + msg.err.Error() + "\n\n" + panel.report
 			panel.status = uiText("saved_see_refresh_issues_under")
 		}
 		panel.report = cleanMCPText(panel.report)
@@ -235,19 +235,19 @@ func (m *Model) renderMCPPanel(w int) string {
 		title += " · " + panel.team
 	}
 	if panel.loaded && panel.editor.Value() != panel.saved {
-		title += " (unsaved)"
+		title += uiText("mcp_unsaved")
 	}
 	return strings.Join([]string{
 		m.rollLine("mcp.title", oneLine(cleanMCPText(title)), w, false), "", body,
 		m.rollLine("mcp.status", oneLine(cleanMCPText(panel.status)), w, false),
-		"Tab JSON / tools   Esc Close",
-		"Ctrl+S Save   Ctrl+R Save + refresh",
+		uiText("mcp_tab_keys"),
+		uiText("mcp_save_keys"),
 	}, "\n")
 }
 
 func mcpToolReport(tools []mcp.BoundTool) string {
 	if len(tools) == 0 {
-		return "No MCP tools loaded. Add a server in JSON, then use Ctrl+R."
+		return uiText("mcp_no_tools")
 	}
 	slices.SortFunc(tools, func(a, b mcp.BoundTool) int {
 		if a.ServerName != b.ServerName {
@@ -256,7 +256,7 @@ func mcpToolReport(tools []mcp.BoundTool) string {
 		return strings.Compare(a.RemoteName, b.RemoteName)
 	})
 	var report strings.Builder
-	fmt.Fprintf(&report, "%d tools\n", len(tools))
+	fmt.Fprintf(&report, uiText("d_tools"), len(tools))
 	var server string
 	for _, tool := range tools {
 		if server != tool.ServerName {

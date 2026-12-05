@@ -40,7 +40,7 @@ func parseIDETable(ctx context.Context, text string) (*ideTable, error) {
 		maxCells, maxRows = 24000, 8192
 		// Limit CSV reader allocations even when the first record alone is huge.
 		if strings.Count(text, ",") > 4*maxCells {
-			return nil, fmt.Errorf("CSV exceeds the iPhone viewer's cell budget")
+			return nil, errors.New(uiText("csv_exceeds_the_iphone_viewer_s_cell"))
 		}
 	}
 	cells := 0
@@ -56,11 +56,11 @@ func parseIDETable(ctx context.Context, text string) (*ideTable, error) {
 			return table, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("invalid CSV: %w", err)
+			return nil, fmt.Errorf(uiText("invalid_csv_w"), err)
 		}
 		cells += len(record)
 		if cells > maxCells || len(table.rows) >= maxRows {
-			return nil, fmt.Errorf("CSV exceeds the viewer's %d-row or %d-cell limit", maxRows, maxCells)
+			return nil, fmt.Errorf(uiText("csv_exceeds_the_viewer_s_d_row"), maxRows, maxCells)
 		}
 		table.rows = append(table.rows, append([]string(nil), record...))
 		table.columns = max(table.columns, len(record))
@@ -185,7 +185,7 @@ func (t *ideTable) copyCells(ctx context.Context, top, left, bottom, right int) 
 	writer := csv.NewWriter(&out)
 	width := right - left + 1
 	if bottom-top+1 > ideFileLimit()/width {
-		return "", fmt.Errorf("selection is too large to copy")
+		return "", errors.New(uiText("selection_is_too_large_to_copy"))
 	}
 	record := make([]string, width)
 	for row := top; row <= bottom; row++ {
@@ -200,7 +200,7 @@ func (t *ideTable) copyCells(ctx context.Context, top, left, bottom, right int) 
 			return "", err
 		}
 		if out.Len() > 2*ideFileLimit() {
-			return "", fmt.Errorf("selection is too large to copy")
+			return "", errors.New(uiText("selection_is_too_large_to_copy"))
 		}
 		if row%128 == 0 {
 			writer.Flush()

@@ -112,7 +112,7 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 		{"affect_sentiment_bias_cap", fmt.Sprintf("%.3g", schema.Limits.SentimentBiasCap)},
 	}
 	var sb strings.Builder
-	sb.WriteString("Global Settings (change directly via `/settings <key> <value>` or run `/settings` for modal):")
+	sb.WriteString(uiText("global_settings_change_directly_via_settings_key"))
 	for _, r := range rows {
 		sb.WriteString(fmt.Sprintf("\n  %-32s = %s", r.k, r.v))
 	}
@@ -126,7 +126,7 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 
 func formatAgentSettingsSummary(ag config.AgentConfig, hasKey, hasBackupKey bool) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Agent Settings for %s (`/edit_agent [%s] <key> <value>` or `/edit_agent` for modal):", ag.Name, ag.Name))
+	sb.WriteString(fmt.Sprintf(uiText("agent_settings_for_s_edit_agent_s"), ag.Name, ag.Name))
 	keyState := "missing"
 	if hasKey {
 		keyState = "set"
@@ -256,7 +256,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 			m.refreshPromptAndSuggestions()
 			return m.showToast(toastSuccess, fmt.Sprintf(uiText("renamed_s_s"), origName, val)), false
 		}
-		msg = fmt.Sprintf("%s name unchanged (%s)", target.Name, val)
+		msg = fmt.Sprintf(uiText("s_name_unchanged_s"), target.Name, val)
 
 	case "model":
 		target.Model = val
@@ -301,7 +301,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 
 	case "backstory":
 		target.Backstory = val
-		msg = fmt.Sprintf("Updated %s backstory", target.Name)
+		msg = fmt.Sprintf(uiText("updated_s_backstory"), target.Name)
 
 	case "pronouns":
 		p := strings.ToLower(val)

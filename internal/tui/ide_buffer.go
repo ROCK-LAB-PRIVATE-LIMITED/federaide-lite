@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -97,7 +98,7 @@ func readIDEDiskFile(path string, limit int) (ideDiskFile, error) {
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			return ideDiskFile{}, fmt.Errorf("cannot edit a broken symlink")
+			return ideDiskFile{}, errors.New(uiText("cannot_edit_a_broken_symlink"))
 		}
 		return disk, nil
 	}
@@ -105,10 +106,10 @@ func readIDEDiskFile(path string, limit int) (ideDiskFile, error) {
 		return ideDiskFile{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return ideDiskFile{}, fmt.Errorf("open a regular text file")
+		return ideDiskFile{}, errors.New(uiText("open_a_regular_text_file"))
 	}
 	if info.Size() > int64(limit) {
-		return ideDiskFile{}, fmt.Errorf("file exceeds the editor's %d KiB limit", limit/1024)
+		return ideDiskFile{}, fmt.Errorf(uiText("file_exceeds_the_editor_s_d_kib"), limit/1024)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -120,14 +121,14 @@ func readIDEDiskFile(path string, limit int) (ideDiskFile, error) {
 		return ideDiskFile{}, err
 	}
 	if len(data) > limit {
-		return ideDiskFile{}, fmt.Errorf("file exceeds the editor's %d KiB limit", limit/1024)
+		return ideDiskFile{}, fmt.Errorf(uiText("file_exceeds_the_editor_s_d_kib"), limit/1024)
 	}
 	latest, err := os.Stat(path)
 	if err != nil || !os.SameFile(info, latest) || latest.Size() != int64(len(data)) || !latest.ModTime().Equal(info.ModTime()) {
-		return ideDiskFile{}, fmt.Errorf("file changed while it was being read")
+		return ideDiskFile{}, errors.New(uiText("file_changed_while_it_was_being_read"))
 	}
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return ideDiskFile{}, fmt.Errorf("file is not UTF-8 text")
+		return ideDiskFile{}, errors.New(uiText("file_is_not_utf_8_text"))
 	}
 	disk.exists, disk.perm, disk.text, disk.mod = true, info.Mode().Perm(), string(data), info.ModTime()
 	return disk, nil
@@ -135,7 +136,7 @@ func readIDEDiskFile(path string, limit int) (ideDiskFile, error) {
 
 func (disk ideDiskFile) openBuffer(limit int) (*ideBuffer, error) {
 	if iphoneMode.Load() && strings.Count(disk.text, "\n") >= ideIPhoneMaxLines {
-		return nil, fmt.Errorf("file exceeds the iPhone editor's %d-line limit", ideIPhoneMaxLines)
+		return nil, fmt.Errorf(uiText("file_exceeds_the_iphone_editor_s_d"), ideIPhoneMaxLines)
 	}
 	buffer := &ideBuffer{path: disk.path, perm: disk.perm, newline: disk.lineEnding(), limit: limit}
 	buffer.dirty, buffer.newFile = !disk.exists, !disk.exists

@@ -303,7 +303,7 @@ func (m *Model) renderOverlayWithActivity(width, height int) string {
 
 func (m *Model) renderEmbeddingDownload(width int) string {
 	p := m.embeddingDownload
-	label := fmt.Sprintf("Embedding model %d/%d · %s · %s", p.Index, p.Files, p.Model, p.File)
+	label := fmt.Sprintf(uiText("embedding_model_d_d_s_s"), p.Index, p.Files, p.Model, p.File)
 	return m.renderDownload(width, "embedding", label, m.downloadStarted, p.Bytes, p.Total)
 }
 
@@ -367,7 +367,7 @@ func formatDownloadBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 	if n < mib {
-		return fmt.Sprintf("%d KiB", n/1024)
+		return fmt.Sprintf(uiText("d_kib"), n/1024)
 	}
-	return fmt.Sprintf("%d.%d MiB", n/mib, n%mib*10/mib)
+	return fmt.Sprintf(uiText("d_d_mib"), n/mib, n%mib*10/mib)
 }

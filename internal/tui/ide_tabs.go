@@ -46,7 +46,7 @@ func (m *Model) ideTabs(width int) (tabs []ideTabLabel, leading, trailing bool) 
 		available--
 	}
 	for _, s := range m.ideScreens[start:end] {
-		label := "Files"
+		label := uiText("files_2")
 		if path := s.disk.path; path != "" {
 			label = filepath.Base(path)
 			for _, other := range m.ideScreens {

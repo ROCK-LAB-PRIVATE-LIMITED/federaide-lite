@@ -499,7 +499,7 @@ func (m *Model) finishGuidedOnboarding() tea.Cmd {
 		if existingName == "" {
 			msg.err = agents.AddAgent(draft, saveCredentials)
 		} else if _, ok := agents.GetAgent(existingName); !ok {
-			msg.err = fmt.Errorf("agent no longer exists: %s", existingName)
+			msg.err = fmt.Errorf(uiText("agent_no_longer_exists_s"), existingName)
 		} else if err := agents.SaveAgent(draft); err != nil {
 			msg.err = err
 		} else {

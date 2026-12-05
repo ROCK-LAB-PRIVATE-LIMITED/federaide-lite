@@ -284,7 +284,7 @@ func NewAIMsgItem(sty Styles, agentName, agentColor, modelName string) *AIMsgIte
 	}
 	item.ThinkAnim = NewAnim(AnimSettings{
 		ID:          "think-" + agentName + "-" + fmt.Sprintf("%d", item.StartedAt.UnixNano()),
-		Label:       "Thinking",
+		Label:       uiText("thinking"),
 		LabelColor:  sty.Palette.FgMoreSubtle,
 		GradColorA:  sty.Palette.Primary,
 		GradColorB:  sty.Palette.Secondary,
@@ -293,7 +293,7 @@ func NewAIMsgItem(sty Styles, agentName, agentColor, modelName string) *AIMsgIte
 	})
 	item.GenAnim = NewAnim(AnimSettings{
 		ID:          "gen-" + agentName + "-" + fmt.Sprintf("%d", item.StartedAt.UnixNano()),
-		Label:       "Responding",
+		Label:       uiText("responding"),
 		LabelColor:  sty.Palette.FgSubtle,
 		GradColorA:  sty.Palette.Primary,
 		GradColorB:  sty.Palette.Accent,
@@ -439,7 +439,7 @@ func (a *AIMsgItem) renderFooter(sty Styles, rendered, bar string, onRight bool,
 		if a.ToolCount == 1 {
 			toolWord = "tool"
 		}
-		tools := fmt.Sprintf("%d %s in %s", a.ToolCount, toolWord, formatDur(a.ToolDuration))
+		tools := fmt.Sprintf(uiText("d_s_in_s"), a.ToolCount, toolWord, formatDur(a.ToolDuration))
 		if combined := done + "  " + diamond + tools; ansi.StringWidth(diamond+combined) <= available {
 			labels[0] = combined
 		} else {
@@ -531,7 +531,7 @@ func NewToolCallItem(sty Styles, agentName, agentColor, toolName string, args ma
 			if !item.WaitUntil.IsZero() {
 				rem := time.Until(item.WaitUntil)
 				if rem > 0 {
-					return fmt.Sprintf("%ds remaining", int(rem.Seconds()+0.9))
+					return fmt.Sprintf(uiText("ds_remaining"), int(rem.Seconds()+0.9))
 				}
 				return "0s"
 			}

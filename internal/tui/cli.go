@@ -31,6 +31,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 	"github.com/muesli/termenv"
+	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/debuglog"
 	"github.com/rock-lab/fedlite/internal/gitauth"
 	"github.com/rock-lab/fedlite/internal/memory"
@@ -123,7 +124,7 @@ func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initia
 		}
 	}
 	if hasPrompt && hasResume {
-		return "", 0, "", false, debugMode, nil, "-p (--prompt) is incompatible with -r (--resume); -p always opens a fresh chat"
+		return "", 0, "", false, debugMode, nil, uiText("cli_prompt_resume_conflict")
 	}
 	return workspace, resumeOffset, initialPrompt, showHelp, debugMode, idePath, ""
 }
@@ -175,9 +176,10 @@ func RunCLI(opts CLIOptions) {
 		os.Exit(tools.RunMakePDFWorker(os.Args[2:]))
 	}
 
+	setUILanguage(config.LoadGlobalSettings().UILanguage)
 	ws, resumeOffset, initialPrompt, showHelp, debugMode, idePath, parseErr := parseCLIArgsFull(os.Args[1:])
 	if parseErr != "" {
-		fmt.Fprintf(os.Stderr, "Error: %s\n", parseErr)
+		fmt.Fprintf(os.Stderr, uiText("error_s"), parseErr)
 		os.Exit(1)
 	}
 	if showHelp {
@@ -185,7 +187,7 @@ func RunCLI(opts CLIOptions) {
 		if bin == "" {
 			bin = "fedlite"
 		}
-		fmt.Printf("Usage: %s [workspace_path] [--workspace dir] [--ide [file-or-directory]] [-debug] [-p \"prompt\" | -r [n] | --resume [n]]\n", bin)
+		fmt.Printf(uiText("usage_s_workspace_path_workspace_dir_ide"), bin)
 		return
 	}
 	if idePath == nil && ws != "" {
@@ -197,7 +199,7 @@ func RunCLI(opts CLIOptions) {
 	if idePath != nil && strings.TrimSpace(*idePath) != "" {
 		absolute, err := filepath.Abs(*idePath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Cannot resolve IDE path: %v\n", err)
+			fmt.Fprintf(os.Stderr, uiText("cannot_resolve_ide_path_v"), err)
 			os.Exit(1)
 		}
 		idePath = &absolute
@@ -208,10 +210,10 @@ func RunCLI(opts CLIOptions) {
 	}
 	if debugMode {
 		if lp, dErr := debuglog.Init(""); dErr == nil {
-			fmt.Fprintf(os.Stderr, "[debug] arm's-length diagnostics enabled -> %s\n", lp)
+			fmt.Fprintf(os.Stderr, uiText("debug_arm_s_length_diagnostics_enabled_s"), lp)
 			defer debuglog.Close()
 		} else {
-			fmt.Fprintf(os.Stderr, "[debug] failed to initialize debug log: %v\n", dErr)
+			fmt.Fprintf(os.Stderr, uiText("debug_failed_to_initialize_debug_log_v"), dErr)
 		}
 		defer debuglog.Recover("main")
 		debuglog.SetPhase("boot")
@@ -226,10 +228,15 @@ func RunCLI(opts CLIOptions) {
 	orch, err := orchestrator.New(ws, hooks)
 	if err != nil {
 		debuglog.Log("orchestrator.New failed: %s", debuglog.CompactErr(err))
-		fmt.Fprintf(os.Stderr, "Initialization error: %v\n", err)
+		fmt.Fprintf(os.Stderr, uiText("initialization_error_v"), err)
 		os.Exit(1)
 	}
-	defer orch.Close()
+	orchClosed := false
+	defer func() {
+		if !orchClosed {
+			_ = orch.Close()
+		}
+	}()
 
 	_ = os.Chdir(orch.Paths.WorkspaceDir())
 
@@ -239,7 +246,7 @@ func RunCLI(opts CLIOptions) {
 		if err := orch.InitMCP(mcpCtx, false); err != nil {
 			debuglog.Log("InitMCP failed")
 			if opts.PrintMCPWarn {
-				fmt.Fprintf(os.Stderr, "Warning: MCP init encountered error: %v\n", err)
+				fmt.Fprintf(os.Stderr, uiText("warning_mcp_init_encountered_error_v"), err)
 			}
 		}
 		mcpCancel()
@@ -281,7 +288,7 @@ func RunCLI(opts CLIOptions) {
 	model.shutdownIDE()
 	if model.idePreferencesRevision > 0 {
 		if saveErr := model.idePreferencesWriter.save(*model.idePreferences, model.idePreferencesRevision); saveErr != nil {
-			fmt.Fprintln(os.Stderr, "Could not save IDE preferences:", saveErr)
+			fmt.Fprintln(os.Stderr, uiText("could_not_save_ide_preferences"), saveErr)
 		}
 	}
 	if extendedKeys {
@@ -292,8 +299,19 @@ func RunCLI(opts CLIOptions) {
 	}
 	if err != nil {
 		debuglog.Log("p.Run failed: %s", debuglog.CompactErr(err))
-		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
+		fmt.Fprintf(os.Stderr, uiText("tui_error_v"), err)
 		os.Exit(1)
 	}
 	debuglog.SetPhase("shutdown")
+	if model.uninstall != nil && model.uninstall.confirmed {
+		hooks.Close()
+		_ = orch.Close()
+		orchClosed = true
+		debuglog.Close()
+		if err := model.uninstall.remove(); err != nil {
+			fmt.Fprintln(os.Stderr, fmt.Sprintf(uiText("uninstall_failed"), err))
+			os.Exit(1)
+		}
+		fmt.Println(uiText("uninstall_finished"))
+	}
 }

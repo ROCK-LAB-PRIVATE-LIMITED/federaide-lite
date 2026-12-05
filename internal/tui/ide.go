@@ -553,7 +553,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 
 func (m *Model) openIDEJump() tea.Cmd {
 	input := textinput.New()
-	input.Prompt = fmt.Sprintf("Go to line (1-%d)  ", len(m.ide.buffer.lines))
+	input.Prompt = fmt.Sprintf(uiText("go_to_line_1_d"), len(m.ide.buffer.lines))
 	input.CharLimit = 10
 	m.ide.jump = &input
 	return m.ide.jump.Focus()

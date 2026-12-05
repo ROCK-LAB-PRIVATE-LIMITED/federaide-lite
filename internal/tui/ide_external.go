@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -216,7 +217,7 @@ func ideReadExternal(screen *ideScreen, before, opened ideDiskFile, table, summa
 		return result
 	}
 	if after.path != before.path {
-		result.err = fmt.Errorf("file now resolves to another location")
+		result.err = errors.New(uiText("file_now_resolves_to_another_location"))
 		return result
 	}
 	if sameIDEDiskContent(before, after) {

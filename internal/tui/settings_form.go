@@ -94,10 +94,10 @@ func floatValidator(minVal *float64, maxVal *float64) func(string) error {
 			return errors.New("must be a valid number")
 		}
 		if minVal != nil && f < *minVal {
-			return fmt.Errorf("must be >= %.3g", *minVal)
+			return fmt.Errorf(uiText("must_be_3g_2"), *minVal)
 		}
 		if maxVal != nil && f > *maxVal {
-			return fmt.Errorf("must be <= %.3g", *maxVal)
+			return fmt.Errorf(uiText("must_be_3g"), *maxVal)
 		}
 		return nil
 	}
@@ -107,7 +107,7 @@ func intValidator(minVal int) func(string) error {
 	return func(s string) error {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || n < minVal {
-			return fmt.Errorf("must be an integer >= %d", minVal)
+			return fmt.Errorf(uiText("must_be_an_integer_d"), minVal)
 		}
 		return nil
 	}
@@ -213,8 +213,8 @@ func (m *Model) startSettingsForm() tea.Cmd {
 			huh.NewConfirm().
 				Title(uiText("input_highlight")).
 				Description(uiText("use_the_theme_background_behind")).
-				Affirmative("On").
-				Negative("Off").
+				Affirmative(uiText("on")).
+				Negative(uiText("off")).
 				Value(&sf.inputHighlight),
 			sf.highlightSelect(userHighlightTarget, m.sty.Palette.BgLessVisible),
 			sf.highlightSelect(agentHighlightTarget, m.sty.Palette.BgLessVisible),
@@ -256,7 +256,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Value(&sf.embeddingModel),
 			huh.NewInput().
 				Title(uiText("embedding_base_url_optional")).
-				Placeholder("Default: Google Gemini or OpenAI endpoint").
+				Placeholder(uiText("default_google_gemini_or_openai_endpoint")).
 				Value(&sf.embeddingBaseURL),
 			huh.NewInput().
 				Title(uiText("embedding_api_key_online_models")).
@@ -284,7 +284,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Title(uiText("use_os_keychain")).
 				Description(uiText("disable_to_force_the_argon2id")).
 				Affirmative("Yes").
-				Negative("Encrypted File").
+				Negative(uiText("encrypted_file")).
 				Value(&sf.useOSKeychain),
 		).Title(uiText("page_1_5_identity_memory")),
 
@@ -400,7 +400,7 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 		return m.showToast(toastError, err.Error())
 	}
 	if sf.animationOnly {
-		return m.saveAnimationSettings(gs, "Saved animation parameters")
+		return m.saveAnimationSettings(gs, uiText("saved_animation_parameters"))
 	}
 	if u := strings.TrimSpace(sf.userName); u != "" {
 		gs.UserName = u

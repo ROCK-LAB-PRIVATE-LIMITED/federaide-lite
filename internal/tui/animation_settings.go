@@ -18,17 +18,17 @@ type animationParameter struct {
 
 func animationParameters(a *config.AnimationSettings) []animationParameter {
 	return []animationParameter{
-		{"start_delay_ms", "Delay before scrolling", &a.StartDelayMS, 0},
-		{"step_ms", "Time per column", &a.StepMS, 1},
-		{"iphone_step_ms", "Time per column on iPhone/iSH", &a.IPhoneStepMS, 1},
-		{"repeat_delay_ms", "Pause between passes", &a.RepeatDelayMS, 0},
+		{"start_delay_ms", uiText("animation_start_delay"), &a.StartDelayMS, 0},
+		{"step_ms", uiText("animation_column_duration"), &a.StepMS, 1},
+		{"iphone_step_ms", uiText("animation_iphone_duration"), &a.IPhoneStepMS, 1},
+		{"repeat_delay_ms", uiText("animation_pause"), &a.RepeatDelayMS, 0},
 	}
 }
 
 func (p animationParameter) parse(raw string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || n < p.minimum || n > config.MaxAnimationMillis {
-		return 0, fmt.Errorf("enter a whole number from %d to %d ms", p.minimum, config.MaxAnimationMillis)
+		return 0, fmt.Errorf(uiText("enter_a_whole_number_from_d_to"), p.minimum, config.MaxAnimationMillis)
 	}
 	return n, nil
 }
@@ -78,9 +78,9 @@ const animationSettingsUsage = "/settings animation parameters <key> <ms>"
 
 func formatAnimationSettings(a config.AnimationSettings) string {
 	var summary strings.Builder
-	summary.WriteString("Animation Parameters")
+	summary.WriteString(uiText("animation_parameters"))
 	for _, p := range animationParameters(&a) {
-		fmt.Fprintf(&summary, "\n%s = %d ms", p.key, *p.value)
+		fmt.Fprintf(&summary, uiText("s_d_ms"), p.key, *p.value)
 	}
 	summary.WriteString("\n\n" + animationSettingsUsage)
 	return summary.String()
@@ -116,7 +116,7 @@ func (m *Model) handleAnimationSettings(args []string) tea.Cmd {
 			return m.showToast(toastError, p.key+" "+err.Error())
 		}
 		*p.value = n
-		return m.saveAnimationSettings(gs, fmt.Sprintf("Updated %s = %d ms", p.key, n))
+		return m.saveAnimationSettings(gs, fmt.Sprintf(uiText("updated_s_d_ms"), p.key, n))
 	}
 	return m.showToast(toastError, uiText("unknown_animation_parameter")+args[0])
 }
