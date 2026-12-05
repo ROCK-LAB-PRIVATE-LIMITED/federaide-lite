@@ -22,10 +22,10 @@ type updateResult struct {
 
 func (m *Model) startUpdate() tea.Cmd {
 	if m.pendingVersion != "" {
-		return m.showToast(toastInfo, "FED-LITE "+m.pendingVersion+" will start on the next run.")
+		return m.showToast(toastInfo, uiText("fed_lite")+m.pendingVersion+uiText("will_start_on_the_next"))
 	}
 	if m.appUpdate != nil {
-		return m.showToast(toastInfo, "Update already in progress")
+		return m.showToast(toastInfo, uiText("update_already_in_progress"))
 	}
 	job := &updateJob{started: time.Now()}
 	m.appUpdate = job
@@ -45,13 +45,13 @@ func (m *Model) startUpdate() tea.Cmd {
 func (m *Model) finishUpdate(result updateResult) tea.Cmd {
 	m.appUpdate = nil
 	if result.err != nil {
-		return m.showToast(toastError, "Update failed: "+result.err.Error())
+		return m.showToast(toastError, uiText("update_failed")+result.err.Error())
 	}
-	message := "FED-LITE " + fedlite.Version() + " is up to date."
+	message := uiText("fed_lite") + fedlite.Version() + uiText("is_up_to_date")
 	if result.tag != "" {
 		m.pendingVersion = result.tag
-		message = "FED-LITE " + result.tag + " is installed and will start on the next run."
+		message = uiText("fed_lite") + result.tag + uiText("is_installed_and_will_start")
 	}
-	m.appendLog("Update", message)
+	m.appendLog(uiText("update"), message)
 	return m.showToast(toastSuccess, message)
 }

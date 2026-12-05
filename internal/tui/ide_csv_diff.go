@@ -222,7 +222,7 @@ func (change *ideCSVChanges) pageLength(start, step int, page ideCSVPage) int {
 func (s *ideScreen) renderCSVChanges(sty Styles, width, rows int, borders bool) []string {
 	change := s.change.csv
 	if len(change.columns) == 0 || rows == 0 {
-		return []string{sty.DialogHint.Render("Empty CSV")}
+		return []string{sty.DialogHint.Render(uiText("empty_csv"))}
 	}
 	page := s.csvDiffPage(width, rows, borders)
 	lastPage := len(change.rows) - change.pageLength(len(change.rows)-1, -1, page)

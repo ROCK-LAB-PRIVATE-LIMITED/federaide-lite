@@ -141,7 +141,7 @@ func (m *Model) renderChatViewport() string {
 				Background(lipgloss.Color(palette.Primary)).
 				Padding(0, 1).
 				Bold(true).
-				Render("↓ Jump to latest (Esc)")
+				Render(uiText("jump_to_latest_esc"))
 			bottom = append([]string{m.rollLine("follow-chat", jump, w, false)}, bottom...)
 		}
 	}

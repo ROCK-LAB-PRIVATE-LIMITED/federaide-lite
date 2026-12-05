@@ -232,7 +232,7 @@ func (t *ideTable) layout(width, rows int, borders bool) (gutter, cellWidth, col
 
 func (t *ideTable) render(sty Styles, width, rows int, borders bool) []string {
 	if len(t.rows) == 0 {
-		return []string{sty.DialogHint.Render("Empty CSV")}
+		return []string{sty.DialogHint.Render(uiText("empty_csv"))}
 	}
 	gutter, cellWidth, columns, dataRows, header := t.layout(width, rows, borders)
 	t.top = max(t.cursor.row-dataRows+1, min(t.top, t.cursor.row))

@@ -51,13 +51,13 @@ func (t highlightTarget) choices(color, themeSeed string) []highlightChoice {
 }
 
 func highlightCompletionNodes(t highlightTarget) []cmdNode {
-	options := []cmdNode{{Name: config.HighlightColorOff, Desc: "Disable highlight", AutoGo: true}}
+	options := []cmdNode{{Name: config.HighlightColorOff, Desc: uiText("disable_highlight"), AutoGo: true}}
 	if t == userHighlightTarget {
-		options = append(options, cmdNode{Name: config.HighlightColorTheme, Desc: "Use the active theme", AutoGo: true})
+		options = append(options, cmdNode{Name: config.HighlightColorTheme, Desc: uiText("use_the_active_theme"), AutoGo: true})
 	}
 	return append(options,
-		cmdNode{Name: "rgb", Desc: "Open the RGB picker", AutoGo: true},
-		cmdNode{Name: "<#RRGGBB>", Desc: "Use a custom hex color", HintOnly: true},
+		cmdNode{Name: "rgb", Desc: uiText("open_the_rgb_picker"), AutoGo: true},
+		cmdNode{Name: "<#RRGGBB>", Desc: uiText("use_a_custom_hex_color"), HintOnly: true},
 	)
 }
 
@@ -72,7 +72,7 @@ func highlightSelectOptions(choices []highlightChoice) []huh.Option[string] {
 func (sf *settingsFormState) highlightSelect(t highlightTarget, seed string) *huh.Select[string] {
 	value := sf.highlightValue(t)
 	return huh.NewSelect[string]().Title(t.title()).Key(string(t)).
-		Description("Enter edits RGB. Tab moves to the next setting.").
+		Description(uiText("enter_edits_rgb_tab_moves")).
 		Options(highlightSelectOptions(t.choices(*value, seed))...).Value(value)
 }
 
@@ -204,12 +204,12 @@ func (m *Model) renderHighlightEditor(w, h int) string {
 		width -= m.sty.DialogBox.GetHorizontalFrameSize()
 	}
 	rows := []string{m.sty.DialogTitle.Render(TruncateANSI(e.target.title(), width, "…"))}
-	hint := "↑/↓ Select · Enter Apply · Esc Close"
+	hint := uiText("select_enter_apply_esc_close")
 	if e.rgb != nil {
 		preview, _ := messageHighlightStyle(m.sty.Palette, e.rgb.value)
-		rows = append(rows, preview.Padding(0, 1).Render("Preview")+" "+m.sty.DialogHint.Render(e.rgb.value))
+		rows = append(rows, preview.Padding(0, 1).Render(uiText("preview"))+" "+m.sty.DialogHint.Render(e.rgb.value))
 		rows = append(rows, renderRGBSliders(m.sty, e.rgb, width)...)
-		hint = "↑/↓ Channel · ←/→ Adjust · +/- Fine\nEnter Apply · Esc Back"
+		hint = uiText("channel_adjust_fine_enter_apply")
 	} else {
 		for i, choice := range e.choices {
 			line := "  " + choice.label

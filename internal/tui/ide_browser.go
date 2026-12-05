@@ -263,10 +263,10 @@ func (m *Model) expandIDEFolder(path string, index int) tea.Cmd {
 	screen := m.ide
 	lowMem := iphoneMode.Load()
 	if lowMem && len(screen.browser.dir.entries) >= 4096 {
-		screen.message = "Collapse a folder to expand another"
+		screen.message = uiText("collapse_a_folder_to_expand")
 		return nil
 	}
-	screen.pending, screen.message = true, "Expanding folder…"
+	screen.pending, screen.message = true, uiText("expanding_folder")
 	return func() tea.Msg {
 		dir, err := readIDEDirectory(screen.ctx, path, lowMem)
 		return ideBrowserExpandMsg{screen: screen, dir: dir, index: index, err: err}
@@ -290,7 +290,7 @@ func (m *Model) finishIDEFolderExpansion(msg ideBrowserExpandMsg) {
 		msg.dir.limited = true
 	}
 	if msg.dir.limited {
-		screen.message = "Folder listing limited"
+		screen.message = uiText("folder_listing_limited")
 	}
 	entry := &b.dir.entries[msg.index]
 	entry.expanded = true
@@ -314,11 +314,11 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 	screen := m.ide
 	browser := screen.browser
 	if forward && m.mode != modeChat {
-		screen.message = "Return to chat to unlock or finish setup before forwarding"
+		screen.message = uiText("return_to_chat_to_unlock")
 		return nil
 	}
 	if forward && m.orch.IsBusy() {
-		screen.message = "Wait for the active turn to finish before forwarding files"
+		screen.message = uiText("wait_for_the_active_turn")
 		return nil
 	}
 	marks := maps.Clone(browser.marks)
@@ -337,15 +337,15 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 	}
 	if len(roots) == 0 {
 		if forward {
-			screen.message = "Select or mark files to include"
+			screen.message = uiText("select_or_mark_files_to")
 		} else {
-			screen.message = "Mark files or folders with M before copying"
+			screen.message = uiText("mark_files_or_folders_with")
 		}
 		return nil
 	}
 
 	slices.Sort(roots)
-	screen.pending, screen.message = true, "Reading selected files…"
+	screen.pending, screen.message = true, uiText("reading_selected_files")
 	orch, lowMem := m.orch, iphoneMode.Load()
 	return func() tea.Msg {
 		msg := ideBrowserActionMsg{screen: screen, forward: forward}
@@ -357,9 +357,9 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 			return msg
 		}
 		if selection.Files == 0 {
-			msg.message = "No supported files in the selection"
+			msg.message = uiText("no_supported_files_in_the")
 			if selection.Limited {
-				msg.message += " within the size limit"
+				msg.message += uiText("within_the_size_limit")
 			}
 			msg.forward = false
 			return msg
@@ -377,10 +377,10 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 				msg.err = err
 				return msg
 			}
-			msg.message = "Forwarded " + count + note
+			msg.message = uiText("forwarded") + count + note
 			msg.err = orch.SubmitFileSelection(msg.message, selection)
 		} else {
-			msg.message = "Copied " + count + " as text" + note
+			msg.message = uiText("copied") + count + uiText("as_text") + note
 			msg.err = copyTextToClipboard(screen.ctx, selection.Text)
 		}
 		return msg
@@ -410,7 +410,7 @@ func (e ideBrowserEntry) icon(nerd bool) string {
 }
 
 func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, footer string, lines []string) {
-	title = "Files · " + cleanMCPText(b.dir.path)
+	title = uiText("files") + cleanMCPText(b.dir.path)
 	rows := max(1, height-3)
 	if b.cursor < b.top {
 		b.top = b.cursor
@@ -484,16 +484,16 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 		lines = append(lines, row)
 	}
 	if len(lines) == 0 {
-		lines = append(lines, "  Empty directory")
+		lines = append(lines, "  "+uiText("empty_directory"))
 	}
 	for len(lines) < rows {
 		lines = append(lines, "")
 	}
-	status := fmt.Sprintf("%d marks  ·  Enter Open  ·  Space Expand/Collapse", marked)
+	status := fmt.Sprintf(uiText("d_marks_enter_open_space"), marked)
 	if b.dir.limited {
 		status += "  ·  Listing limited"
 	}
 	lines = append(lines, m.sty.DialogHint.Render(m.rollLine("browser.status", status, width, false)))
-	footer = "M Mark  Ctrl+C Copy  Ctrl+F Send  I Nerd Font"
+	footer = uiText("m_mark_ctrl_c_copy")
 	return title, footer, lines
 }

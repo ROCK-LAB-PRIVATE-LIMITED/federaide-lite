@@ -43,8 +43,8 @@ func (m *Model) openIDESearch() tea.Cmd {
 		return input
 	}
 	m.ide.search = &ideSearch{
-		input:       newField("Find     ", "Find text across lines"),
-		replacement: newField("Replace  ", "Replacement text"),
+		input:       newField(uiText("find"), uiText("find_text_across_lines")),
+		replacement: newField(uiText("replace"), uiText("replacement_text")),
 	}
 	return m.ide.search.input.Focus()
 }
@@ -71,29 +71,29 @@ func (m *Model) handleIDESearchKey(key tea.KeyMsg) tea.Cmd {
 		return m.saveIDEPreferences()
 	case tea.KeyCtrlR:
 		if search.match == nil || search.query != search.input.Value() {
-			screen.message = "Find a match before replacing"
+			screen.message = uiText("find_a_match_before_replacing")
 			return nil
 		}
 		match := search.match
 		if !screen.buffer.replace(match.start, match.end, cleanIDEInsert(search.replacement.Value()), nil) {
-			screen.message = "Replacement exceeds the buffer limit"
+			screen.message = uiText("replacement_exceeds_the_buffer_limit")
 			return nil
 		}
 		search.match = nil
 		screen.buffer.manualScroll = false
-		screen.message = "Replaced match"
+		screen.message = uiText("replaced_match")
 		return nil
 	case tea.KeyCtrlF, tea.KeyCtrlN, tea.KeyCtrlP:
 		query := search.input.Value()
 		if query == "" {
-			screen.message = "Enter text to find"
+			screen.message = uiText("enter_text_to_find")
 			return nil
 		}
 		next := search.match != nil && search.query == query
 		previous := key.Type == tea.KeyCtrlP
 		search.query = query
 		matchCase := m.idePreferences.MatchCase
-		screen.pending, screen.message = true, "Searching…"
+		screen.pending, screen.message = true, uiText("searching")
 		return func() tea.Msg {
 			match, wrapped := screen.buffer.find(query, next, previous, matchCase)
 			return ideSearchMsg{screen: screen, match: match, wrapped: wrapped}
@@ -202,13 +202,13 @@ func (m *Model) finishIDESearch(msg ideSearchMsg) {
 	screen.pending = false
 	screen.search.match = msg.match
 	if msg.match == nil {
-		screen.message = "No match"
+		screen.message = uiText("no_match")
 		return
 	}
 	pos := msg.match.start
 	screen.buffer.manualScroll = false
 	screen.buffer.row, screen.buffer.col = pos.row, pos.col
-	screen.message = fmt.Sprintf("Match at line %d, column %d", pos.row+1, pos.col+1)
+	screen.message = fmt.Sprintf(uiText("match_at_line_d_column"), pos.row+1, pos.col+1)
 	if msg.wrapped {
 		screen.message += " (wrapped)"
 	}

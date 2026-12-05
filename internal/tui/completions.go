@@ -77,7 +77,7 @@ func boolString(b bool) string {
 
 func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 	schema := affect.LoadAffectSchema(false)
-	listNode := cmdNode{Name: "list", Desc: "Show all global settings and current values", AutoGo: true}
+	listNode := cmdNode{Name: "list", Desc: uiText("show_all_global_settings_and"), AutoGo: true}
 
 	makeOpts := func(vals []string, desc string) []cmdNode {
 		out := make([]cmdNode, 0, len(vals))
@@ -87,10 +87,10 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 		return out
 	}
 	valHint := func(placeholder, cur string) []cmdNode {
-		return []cmdNode{{Name: placeholder, Desc: fmt.Sprintf("Current: %s", cur), HintOnly: true}}
+		return []cmdNode{{Name: placeholder, Desc: fmt.Sprintf(uiText("current_s"), cur), HintOnly: true}}
 	}
 
-	animationNodes := []cmdNode{{Name: "list", Desc: "Show current animation timings", AutoGo: true}}
+	animationNodes := []cmdNode{{Name: "list", Desc: uiText("show_current_animation_timings"), AutoGo: true}}
 	for _, p := range animationParameters(&gs.Animation) {
 		cur := fmt.Sprintf("%d ms", *p.value)
 		animationNodes = append(animationNodes, cmdNode{Name: p.key, Desc: p.title + " (cur: " + cur + ")", NeedsArg: true, Children: valHint("<ms>", cur)})
@@ -102,21 +102,21 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 	}
 	nodes := []cmdNode{
 		listNode,
-		{Name: "animation", Desc: "Scrolling text timings", AutoGo: true, Children: []cmdNode{
-			{Name: "parameters", Desc: "Inspect or edit animation parameters", AutoGo: true, Children: animationNodes},
+		{Name: "animation", Desc: uiText("scrolling_text_timings"), AutoGo: true, Children: []cmdNode{
+			{Name: "parameters", Desc: uiText("inspect_or_edit_animation_parameters"), AutoGo: true, Children: animationNodes},
 		}},
-		{Name: "user_name", Desc: fmt.Sprintf("Display name (cur: %s)", gs.UserName), NeedsArg: true, Children: valHint("<name>", gs.UserName)},
-		{Name: "user_color", Desc: fmt.Sprintf("User badge color (cur: %s)", gs.UserColor), NeedsArg: true, Children: valHint("<hex_or_color>", gs.UserColor)},
-		{Name: "input_border", Desc: fmt.Sprintf("Input box border (cur: %s)", gs.InputBorder), NeedsArg: true, Children: makeOpts([]string{
+		{Name: "user_name", Desc: fmt.Sprintf(uiText("display_name_cur_s"), gs.UserName), NeedsArg: true, Children: valHint("<name>", gs.UserName)},
+		{Name: "user_color", Desc: fmt.Sprintf(uiText("user_badge_color_cur_s"), gs.UserColor), NeedsArg: true, Children: valHint("<hex_or_color>", gs.UserColor)},
+		{Name: "input_border", Desc: fmt.Sprintf(uiText("input_box_border_cur_s"), gs.InputBorder), NeedsArg: true, Children: makeOpts([]string{
 			config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded, config.InputBorderNone,
 		}, "Input border style")},
-		{Name: "input_highlight", Desc: fmt.Sprintf("Theme background behind input (cur: %s)", boolString(gs.InputHighlight)), NeedsArg: true, Children: makeOpts(highlightValues, "Always on with no border")},
-		{Name: string(userHighlightTarget), Desc: "User message highlight (cur: " + gs.UserMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(userHighlightTarget)},
-		{Name: string(agentHighlightTarget), Desc: "Agent response highlight (cur: " + gs.AgentMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(agentHighlightTarget)},
-		{Name: "chat_width_percent", Desc: fmt.Sprintf("Chat width 20..100%% (cur: %d)", gs.ChatWidthPercent), NeedsArg: true, Children: makeOpts([]string{"60", "70", "80", "90", "100"}, "Chat block width percentage")},
-		{Name: "chat_alignment", Desc: fmt.Sprintf("Block alignment (cur: %s)", gs.ChatAlignment), NeedsArg: true, Children: makeOpts([]string{"user_right", "agents_right", "both_left", "both_right"}, "Chat alignment mode")},
-		{Name: "embedding_provider", Desc: fmt.Sprintf("Embedding backend (cur: %s)", gs.EmbeddingProvider), NeedsArg: true, Children: makeOpts([]string{"disabled", "auto", "local", "gemini", "openai"}, "Embedding provider")},
-		{Name: "embedding_model", Desc: fmt.Sprintf("Episodic embeddings (cur: %s)", gs.EmbeddingModel), NeedsArg: true, Children: makeOpts([]string{
+		{Name: "input_highlight", Desc: fmt.Sprintf(uiText("theme_background_behind_input_cur"), boolString(gs.InputHighlight)), NeedsArg: true, Children: makeOpts(highlightValues, "Always on with no border")},
+		{Name: string(userHighlightTarget), Desc: uiText("user_message_highlight_cur") + gs.UserMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(userHighlightTarget)},
+		{Name: string(agentHighlightTarget), Desc: uiText("agent_response_highlight_cur") + gs.AgentMessageHighlightColor + ")", AutoGo: true, Children: highlightCompletionNodes(agentHighlightTarget)},
+		{Name: "chat_width_percent", Desc: fmt.Sprintf(uiText("chat_width_20_100_cur"), gs.ChatWidthPercent), NeedsArg: true, Children: makeOpts([]string{"60", "70", "80", "90", "100"}, "Chat block width percentage")},
+		{Name: "chat_alignment", Desc: fmt.Sprintf(uiText("block_alignment_cur_s"), gs.ChatAlignment), NeedsArg: true, Children: makeOpts([]string{"user_right", "agents_right", "both_left", "both_right"}, "Chat alignment mode")},
+		{Name: "embedding_provider", Desc: fmt.Sprintf(uiText("embedding_backend_cur_s"), gs.EmbeddingProvider), NeedsArg: true, Children: makeOpts([]string{"disabled", "auto", "local", "gemini", "openai"}, "Embedding provider")},
+		{Name: "embedding_model", Desc: fmt.Sprintf(uiText("episodic_embeddings_cur_s"), gs.EmbeddingModel), NeedsArg: true, Children: makeOpts([]string{
 			"gemini-embedding-2",
 			"gemini-embedding-2-preview",
 			"gemini-embedding-001",
@@ -129,45 +129,45 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 			"setu4993/LEALLA-base",
 			"setu4993/LEALLA-large",
 		}, "Embedding model")},
-		{Name: "embedding_base_url", Desc: fmt.Sprintf("Online embedding URL (cur: %s)", gs.EmbeddingBaseURL), NeedsArg: true, Children: makeOpts([]string{
+		{Name: "embedding_base_url", Desc: fmt.Sprintf(uiText("online_embedding_url_cur_s"), gs.EmbeddingBaseURL), NeedsArg: true, Children: makeOpts([]string{
 			"https://generativelanguage.googleapis.com/v1beta",
 			"https://api.openai.com/v1",
 			"https://openrouter.ai/api/v1",
 			"http://localhost:11434/v1",
 		}, "Embedding base URL")},
-		{Name: "embedding_api_key", Desc: "API key for online embedding model (stored in keystore)", NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: "Gemini / OpenAI / OpenRouter API key", HintOnly: true}}},
-		{Name: "tool_result_visibility", Desc: fmt.Sprintf("Intercom tool visibility (cur: %s)", gs.ToolResultVisibility), NeedsArg: true, Children: makeOpts([]string{"private", "public"}, "Intercom tool output visibility")},
-		{Name: "precompress_mode", Desc: fmt.Sprintf("Pre-compress model (cur: %s)", gs.PrecompressMode), NeedsArg: true, Children: makeOpts([]string{"self", "borrow"}, "Pre-execution compression mode")},
-		{Name: "keep_verbatim_count", Desc: fmt.Sprintf("Recent turns kept verbatim (cur: %d)", gs.KeepVerbatimCount), NeedsArg: true, Children: valHint("<int>=1", fmt.Sprintf("%d", gs.KeepVerbatimCount))},
-		{Name: "use_os_keychain", Desc: fmt.Sprintf("Use OS keychain (cur: %s)", boolString(gs.UseOSKeychain)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle OS keychain vs encrypted file")},
-		{Name: "search_provider", Desc: fmt.Sprintf("Web search backend (cur: %s)", gs.SearchProvider), NeedsArg: true, Children: makeOpts([]string{"duckduckgo", "searxng"}, "Web search provider")},
-		{Name: "searxng_url", Desc: fmt.Sprintf("SearXNG URL (cur: %s)", gs.SearXNGURL), NeedsArg: true, Children: valHint("<url>", gs.SearXNGURL)},
-		{Name: "search_pacing_delay", Desc: fmt.Sprintf("Search delay sec (cur: %.1f)", gs.SearchPacingDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.SearchPacingDelay))},
-		{Name: "max_search_results", Desc: fmt.Sprintf("Max search results (cur: %d)", gs.MaxSearchResults), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", gs.MaxSearchResults))},
-		{Name: "scraper_max_bytes", Desc: fmt.Sprintf("Max scrape bytes (cur: %d)", gs.ScraperMaxBytes), NeedsArg: true, Children: valHint("<bytes>", fmt.Sprintf("%d", gs.ScraperMaxBytes))},
-		{Name: "scraper_timeout", Desc: fmt.Sprintf("Scraper timeout sec (cur: %.1f)", gs.ScraperTimeout), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.ScraperTimeout))},
-		{Name: "scraper_max_tokens", Desc: fmt.Sprintf("Scraper max tokens (cur: %d)", gs.ScraperMaxTokens), NeedsArg: true, Children: valHint("<tokens>", fmt.Sprintf("%d", gs.ScraperMaxTokens))},
-		{Name: "max_api_retries", Desc: fmt.Sprintf("Max API retries (cur: %d)", gs.MaxAPIRetries), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", gs.MaxAPIRetries))},
-		{Name: "api_retry_delay", Desc: fmt.Sprintf("API retry delay sec (cur: %.1f)", gs.APIRetryDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.APIRetryDelay))},
-		{Name: "quota_retry_delay", Desc: fmt.Sprintf("Quota retry delay sec (cur: %.1f)", gs.QuotaRetryDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.QuotaRetryDelay))},
-		{Name: "stream_retry_delay", Desc: fmt.Sprintf("Stream retry delay sec (cur: %.1f)", gs.StreamRetryDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.StreamRetryDelay))},
-		{Name: "mesh_relay_url", Desc: fmt.Sprintf("Default mesh relay URL (cur: %s)", gs.MeshRelayURL), NeedsArg: true, Children: valHint("<url>", gs.MeshRelayURL)},
-		{Name: "mesh_poll_interval", Desc: fmt.Sprintf("Mesh poll interval sec (cur: %.1f)", gs.MeshPollInterval), NeedsArg: true, Children: valHint("<seconds>=10", fmt.Sprintf("%.1f", gs.MeshPollInterval))},
-		{Name: "mesh_dispatch_wait_seconds", Desc: fmt.Sprintf("Dispatch wait sec (cur: %d)", gs.MeshDispatchWaitSeconds), NeedsArg: true, Children: valHint("<seconds>=10", fmt.Sprintf("%d", gs.MeshDispatchWaitSeconds))},
-		{Name: "affect_max_acute_delta_per_turn", Desc: fmt.Sprintf("Max acute delta (cur: %.3g)", schema.Limits.MaxAcuteDeltaPerTurn), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.MaxAcuteDeltaPerTurn))},
-		{Name: "affect_max_drive_delta_per_turn", Desc: fmt.Sprintf("Max drive delta (cur: %.3g)", schema.Limits.MaxDriveDeltaPerTurn), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.MaxDriveDeltaPerTurn))},
-		{Name: "affect_max_active_desires", Desc: fmt.Sprintf("Max active desires (cur: %d)", schema.Limits.MaxActiveDesires), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", schema.Limits.MaxActiveDesires))},
-		{Name: "affect_sentiment_prompt_limit", Desc: fmt.Sprintf("Sentiment prompt limit (cur: %d)", schema.Limits.SentimentPromptLimit), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", schema.Limits.SentimentPromptLimit))},
-		{Name: "affect_salience_core_threshold", Desc: fmt.Sprintf("Salience threshold (cur: %.3g)", schema.Limits.SalienceCoreThreshold), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.SalienceCoreThreshold))},
-		{Name: "affect_acute_effective_weight", Desc: fmt.Sprintf("Acute effective weight (cur: %.3g)", schema.Limits.AcuteEffectiveWeight), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.AcuteEffectiveWeight))},
-		{Name: "affect_episodic_semantic_weight", Desc: fmt.Sprintf("Episodic semantic w (cur: %.3g)", schema.Limits.EpisodicBlend.Semantic), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.EpisodicBlend.Semantic))},
-		{Name: "affect_episodic_affect_weight", Desc: fmt.Sprintf("Episodic affect w (cur: %.3g)", schema.Limits.EpisodicBlend.Affect), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.EpisodicBlend.Affect))},
-		{Name: "affect_episodic_salience_weight", Desc: fmt.Sprintf("Episodic salience w (cur: %.3g)", schema.Limits.EpisodicBlend.Salience), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.EpisodicBlend.Salience))},
-		{Name: "affect_tts_speed_max_offset", Desc: fmt.Sprintf("TTS speed max offset (cur: %.3g)", schema.Limits.TTSSpeedMaxOffset), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.TTSSpeedMaxOffset))},
-		{Name: "affect_intercom_contagion_gain", Desc: fmt.Sprintf("Intercom contagion (cur: %.3g)", schema.Limits.IntercomContagionGain), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.IntercomContagionGain))},
-		{Name: "affect_loneliness_sad_pull", Desc: fmt.Sprintf("Loneliness sad pull (cur: %.3g)", schema.Limits.LonelinessSadPull), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.LonelinessSadPull))},
-		{Name: "affect_low_purpose_sad_pull", Desc: fmt.Sprintf("Low-purpose sad pull (cur: %.3g)", schema.Limits.LowPurposeSadPull), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.LowPurposeSadPull))},
-		{Name: "affect_sentiment_bias_cap", Desc: fmt.Sprintf("Sentiment bias cap (cur: %.3g)", schema.Limits.SentimentBiasCap), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.SentimentBiasCap))},
+		{Name: "embedding_api_key", Desc: uiText("api_key_for_online_embedding"), NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: uiText("gemini_openai_openrouter_api_key"), HintOnly: true}}},
+		{Name: "tool_result_visibility", Desc: fmt.Sprintf(uiText("intercom_tool_visibility_cur_s"), gs.ToolResultVisibility), NeedsArg: true, Children: makeOpts([]string{"private", "public"}, "Intercom tool output visibility")},
+		{Name: "precompress_mode", Desc: fmt.Sprintf(uiText("pre_compress_model_cur_s"), gs.PrecompressMode), NeedsArg: true, Children: makeOpts([]string{"self", "borrow"}, "Pre-execution compression mode")},
+		{Name: "keep_verbatim_count", Desc: fmt.Sprintf(uiText("recent_turns_kept_verbatim_cur"), gs.KeepVerbatimCount), NeedsArg: true, Children: valHint("<int>=1", fmt.Sprintf("%d", gs.KeepVerbatimCount))},
+		{Name: "use_os_keychain", Desc: fmt.Sprintf(uiText("use_os_keychain_cur_s"), boolString(gs.UseOSKeychain)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle OS keychain vs encrypted file")},
+		{Name: "search_provider", Desc: fmt.Sprintf(uiText("web_search_backend_cur_s"), gs.SearchProvider), NeedsArg: true, Children: makeOpts([]string{"duckduckgo", "searxng"}, "Web search provider")},
+		{Name: "searxng_url", Desc: fmt.Sprintf(uiText("searxng_url_cur_s"), gs.SearXNGURL), NeedsArg: true, Children: valHint("<url>", gs.SearXNGURL)},
+		{Name: "search_pacing_delay", Desc: fmt.Sprintf(uiText("search_delay_sec_cur_1f"), gs.SearchPacingDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.SearchPacingDelay))},
+		{Name: "max_search_results", Desc: fmt.Sprintf(uiText("max_search_results_cur_d"), gs.MaxSearchResults), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", gs.MaxSearchResults))},
+		{Name: "scraper_max_bytes", Desc: fmt.Sprintf(uiText("max_scrape_bytes_cur_d"), gs.ScraperMaxBytes), NeedsArg: true, Children: valHint("<bytes>", fmt.Sprintf("%d", gs.ScraperMaxBytes))},
+		{Name: "scraper_timeout", Desc: fmt.Sprintf(uiText("scraper_timeout_sec_cur_1f"), gs.ScraperTimeout), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.ScraperTimeout))},
+		{Name: "scraper_max_tokens", Desc: fmt.Sprintf(uiText("scraper_max_tokens_cur_d"), gs.ScraperMaxTokens), NeedsArg: true, Children: valHint("<tokens>", fmt.Sprintf("%d", gs.ScraperMaxTokens))},
+		{Name: "max_api_retries", Desc: fmt.Sprintf(uiText("max_api_retries_cur_d"), gs.MaxAPIRetries), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", gs.MaxAPIRetries))},
+		{Name: "api_retry_delay", Desc: fmt.Sprintf(uiText("api_retry_delay_sec_cur"), gs.APIRetryDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.APIRetryDelay))},
+		{Name: "quota_retry_delay", Desc: fmt.Sprintf(uiText("quota_retry_delay_sec_cur"), gs.QuotaRetryDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.QuotaRetryDelay))},
+		{Name: "stream_retry_delay", Desc: fmt.Sprintf(uiText("stream_retry_delay_sec_cur"), gs.StreamRetryDelay), NeedsArg: true, Children: valHint("<seconds>", fmt.Sprintf("%.1f", gs.StreamRetryDelay))},
+		{Name: "mesh_relay_url", Desc: fmt.Sprintf(uiText("default_mesh_relay_url_cur"), gs.MeshRelayURL), NeedsArg: true, Children: valHint("<url>", gs.MeshRelayURL)},
+		{Name: "mesh_poll_interval", Desc: fmt.Sprintf(uiText("mesh_poll_interval_sec_cur"), gs.MeshPollInterval), NeedsArg: true, Children: valHint("<seconds>=10", fmt.Sprintf("%.1f", gs.MeshPollInterval))},
+		{Name: "mesh_dispatch_wait_seconds", Desc: fmt.Sprintf(uiText("dispatch_wait_sec_cur_d"), gs.MeshDispatchWaitSeconds), NeedsArg: true, Children: valHint("<seconds>=10", fmt.Sprintf("%d", gs.MeshDispatchWaitSeconds))},
+		{Name: "affect_max_acute_delta_per_turn", Desc: fmt.Sprintf(uiText("max_acute_delta_cur_3g"), schema.Limits.MaxAcuteDeltaPerTurn), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.MaxAcuteDeltaPerTurn))},
+		{Name: "affect_max_drive_delta_per_turn", Desc: fmt.Sprintf(uiText("max_drive_delta_cur_3g"), schema.Limits.MaxDriveDeltaPerTurn), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.MaxDriveDeltaPerTurn))},
+		{Name: "affect_max_active_desires", Desc: fmt.Sprintf(uiText("max_active_desires_cur_d"), schema.Limits.MaxActiveDesires), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", schema.Limits.MaxActiveDesires))},
+		{Name: "affect_sentiment_prompt_limit", Desc: fmt.Sprintf(uiText("sentiment_prompt_limit_cur_d"), schema.Limits.SentimentPromptLimit), NeedsArg: true, Children: valHint("<int>", fmt.Sprintf("%d", schema.Limits.SentimentPromptLimit))},
+		{Name: "affect_salience_core_threshold", Desc: fmt.Sprintf(uiText("salience_threshold_cur_3g"), schema.Limits.SalienceCoreThreshold), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.SalienceCoreThreshold))},
+		{Name: "affect_acute_effective_weight", Desc: fmt.Sprintf(uiText("acute_effective_weight_cur_3g"), schema.Limits.AcuteEffectiveWeight), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.AcuteEffectiveWeight))},
+		{Name: "affect_episodic_semantic_weight", Desc: fmt.Sprintf(uiText("episodic_semantic_w_cur_3g"), schema.Limits.EpisodicBlend.Semantic), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.EpisodicBlend.Semantic))},
+		{Name: "affect_episodic_affect_weight", Desc: fmt.Sprintf(uiText("episodic_affect_w_cur_3g"), schema.Limits.EpisodicBlend.Affect), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.EpisodicBlend.Affect))},
+		{Name: "affect_episodic_salience_weight", Desc: fmt.Sprintf(uiText("episodic_salience_w_cur_3g"), schema.Limits.EpisodicBlend.Salience), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.EpisodicBlend.Salience))},
+		{Name: "affect_tts_speed_max_offset", Desc: fmt.Sprintf(uiText("tts_speed_max_offset_cur"), schema.Limits.TTSSpeedMaxOffset), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.TTSSpeedMaxOffset))},
+		{Name: "affect_intercom_contagion_gain", Desc: fmt.Sprintf(uiText("intercom_contagion_cur_3g"), schema.Limits.IntercomContagionGain), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.IntercomContagionGain))},
+		{Name: "affect_loneliness_sad_pull", Desc: fmt.Sprintf(uiText("loneliness_sad_pull_cur_3g"), schema.Limits.LonelinessSadPull), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.LonelinessSadPull))},
+		{Name: "affect_low_purpose_sad_pull", Desc: fmt.Sprintf(uiText("low_purpose_sad_pull_cur"), schema.Limits.LowPurposeSadPull), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.LowPurposeSadPull))},
+		{Name: "affect_sentiment_bias_cap", Desc: fmt.Sprintf(uiText("sentiment_bias_cap_cur_3g"), schema.Limits.SentimentBiasCap), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.3g", schema.Limits.SentimentBiasCap))},
 	}
 	return nodes
 }
@@ -181,7 +181,7 @@ func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNod
 		return out
 	}
 	valHint := func(placeholder, cur string) []cmdNode {
-		return []cmdNode{{Name: placeholder, Desc: fmt.Sprintf("Current: %s", cur), HintOnly: true}}
+		return []cmdNode{{Name: placeholder, Desc: fmt.Sprintf(uiText("current_s"), cur), HintOnly: true}}
 	}
 	toolPickNodes := func() []cmdNode {
 		seen := map[string]bool{}
@@ -192,32 +192,32 @@ func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNod
 			}
 			if !seen[t] {
 				seen[t] = true
-				out = append(out, cmdNode{Name: t, Desc: "Built-in tool", AutoGo: true})
+				out = append(out, cmdNode{Name: t, Desc: uiText("built_in_tool"), AutoGo: true})
 			}
 		}
 		for _, t := range ctx.MCPTools {
 			if !seen[t] {
 				seen[t] = true
-				out = append(out, cmdNode{Name: t, Desc: "MCP tool", AutoGo: true})
+				out = append(out, cmdNode{Name: t, Desc: uiText("mcp_tool"), AutoGo: true})
 			}
 		}
 		return out
 	}
 	toolListChildren := func() []cmdNode {
 		return []cmdNode{
-			{Name: "list", Desc: "List tools in this set", AutoGo: true},
-			{Name: "add", Desc: "Add a tool", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return toolPickNodes() }},
-			{Name: "remove", Desc: "Remove a tool", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return toolPickNodes() }},
-			{Name: "set", Desc: "Replace list (comma-separated)", NeedsArg: true, Children: []cmdNode{{Name: "<t1,t2,...>", Desc: "Comma-separated tool names", HintOnly: true, Variadic: true}}},
-			{Name: "clear", Desc: "Clear all tools from this list", AutoGo: true},
+			{Name: "list", Desc: uiText("list_tools_in_this_set"), AutoGo: true},
+			{Name: "add", Desc: uiText("add_a_tool"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return toolPickNodes() }},
+			{Name: "remove", Desc: uiText("remove_a_tool"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return toolPickNodes() }},
+			{Name: "set", Desc: uiText("replace_list_comma_separated"), NeedsArg: true, Children: []cmdNode{{Name: "<t1,t2,...>", Desc: uiText("comma_separated_tool_names"), HintOnly: true, Variadic: true}}},
+			{Name: "clear", Desc: uiText("clear_all_tools_from_this"), AutoGo: true},
 		}
 	}
 
 	return []cmdNode{
-		{Name: "list", Desc: fmt.Sprintf("Show all settings for %s", ag.Name), AutoGo: true},
-		{Name: "name", Desc: fmt.Sprintf("Agent name (cur: %s)", ag.Name), NeedsArg: true, Children: valHint("<new_name>", ag.Name)},
-		{Name: "model", Desc: fmt.Sprintf("Model identifier (cur: %s)", ag.Model), NeedsArg: true, Children: valHint("<model_id>", ag.Model)},
-		{Name: "base_url", Desc: fmt.Sprintf("API base URL (cur: %s)", ag.BaseURL), NeedsArg: true, Children: makeOpts([]string{
+		{Name: "list", Desc: fmt.Sprintf(uiText("show_all_settings_for_s"), ag.Name), AutoGo: true},
+		{Name: "name", Desc: fmt.Sprintf(uiText("agent_name_cur_s"), ag.Name), NeedsArg: true, Children: valHint("<new_name>", ag.Name)},
+		{Name: "model", Desc: fmt.Sprintf(uiText("model_identifier_cur_s"), ag.Model), NeedsArg: true, Children: valHint("<model_id>", ag.Model)},
+		{Name: "base_url", Desc: fmt.Sprintf(uiText("api_base_url_cur_s"), ag.BaseURL), NeedsArg: true, Children: makeOpts([]string{
 			"https://openrouter.ai/api/v1",
 			"https://api.openai.com/v1",
 			"https://api.anthropic.com/v1",
@@ -226,29 +226,29 @@ func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNod
 			"https://chatgpt.com/backend-api/codex",
 			"http://localhost:11434/v1",
 		}, "Provider base URL")},
-		{Name: "provider", Desc: "Quick preset for base_url", NeedsArg: true, Children: makeOpts([]string{"openrouter", "openai", "anthropic", "gemini", "gemini_openai", "oauth", "ollama"}, "Provider preset")},
-		{Name: "api_key", Desc: "Set API key in keystore", NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: "Stored securely in keystore", HintOnly: true}}},
-		{Name: "backstory", Desc: "Persona system backstory", NeedsArg: true, Children: []cmdNode{{Name: "<backstory_text...>", Desc: "Multi-word backstory allowed", HintOnly: true, Variadic: true}}},
-		{Name: "pronouns", Desc: fmt.Sprintf("Pronouns (cur: %s)", ag.Pronouns), NeedsArg: true, Children: makeOpts([]string{"she/her", "he/him", "neither"}, "Persona pronouns")},
-		{Name: "color", Desc: fmt.Sprintf("Accent color (cur: %s)", ag.Color), NeedsArg: true, Children: makeOpts([]string{"#00FFFF", "#FF00FF", "#FF69B4", "#BD93F9", "#87CEFA", "#50FA7B", "#F1FA8C", "#FFD700", "#FFB86C", "#FF5555", "#F8F8F2"}, "Color hex or name")},
-		{Name: "is_capable_vision", Desc: fmt.Sprintf("Vision support (cur: %s)", boolString(ag.IsCapableVision)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle vision capability")},
-		{Name: "enable_streaming", Desc: fmt.Sprintf("Stream responses (cur: %s)", boolString(ag.StreamingEnabled())), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle streaming vs Invoke")},
-		{Name: "reasoning_effort", Desc: fmt.Sprintf("Reasoning effort (cur: %s)", ag.ReasoningEffort), NeedsArg: true, Children: makeOpts([]string{"none", "low", "medium", "high"}, "Reasoning effort level")},
-		{Name: "temperature", Desc: fmt.Sprintf("Temperature (cur: %.2f)", ag.Temperature), NeedsArg: true, Children: makeOpts([]string{"0.0", "0.3", "0.7", "1.0"}, "Sampling temperature")},
-		{Name: "max_tokens", Desc: fmt.Sprintf("Max context tokens (cur: %d)", ag.MaxTokens), NeedsArg: true, Children: makeOpts([]string{"32000", "64000", "128000", "256000", "1000000"}, "Context limit")},
-		{Name: "token_equivalent_char_number", Desc: fmt.Sprintf("Chars/token est (cur: %.2f)", ag.TokenEquivalentCharNumber), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.2f", ag.TokenEquivalentCharNumber))},
-		{Name: "enable_emotions", Desc: fmt.Sprintf("Inner life enabled (cur: %s)", boolString(ag.EnableEmotions)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle emotions/inner life")},
-		{Name: "enable_nsfw_affect", Desc: fmt.Sprintf("NSFW affect (cur: %s)", boolString(ag.EnableNSFWAffect)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle NSFW affect axes")},
-		{Name: "emotional_expressiveness", Desc: fmt.Sprintf("Expressiveness (cur: %s)", ag.EmotionalExpressiveness), NeedsArg: true, Children: makeOpts([]string{"subtle", "balanced", "expressive"}, "Emotional tone")},
-		{Name: "emotional_sensitivity", Desc: fmt.Sprintf("Sensitivity (cur: %.2f)", ag.EmotionalSensitivity), NeedsArg: true, Children: valHint("<0.2..3.0>", fmt.Sprintf("%.2f", ag.EmotionalSensitivity))},
-		{Name: "mood_resilience", Desc: fmt.Sprintf("Mood resilience (cur: %.2f)", ag.MoodResilience), NeedsArg: true, Children: valHint("<0.25..4.0>", fmt.Sprintf("%.2f", ag.MoodResilience))},
-		{Name: "disable_all_tools", Desc: fmt.Sprintf("Disable external tools (cur: %s)", boolString(ag.DisableAllTools)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Lock external tools")},
-		{Name: "enabled_tools", Desc: fmt.Sprintf("SAFE-mode tools (%d)", len(ag.EnabledTools)), NeedsArg: true, Children: toolListChildren()},
-		{Name: "disabled_tools", Desc: fmt.Sprintf("Force-disabled tools (%d)", len(ag.DisabledTools)), NeedsArg: true, Children: toolListChildren()},
-		{Name: "use_backup", Desc: fmt.Sprintf("Use backup model (cur: %s)", boolString(ag.UseBackup)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle backup provider")},
-		{Name: "backup_model", Desc: fmt.Sprintf("Backup model (cur: %s)", ag.BackupModel), NeedsArg: true, Children: valHint("<model_id>", ag.BackupModel)},
-		{Name: "backup_base_url", Desc: fmt.Sprintf("Backup base URL (cur: %s)", ag.BackupBaseURL), NeedsArg: true, Children: valHint("<url>", ag.BackupBaseURL)},
-		{Name: "backup_api_key", Desc: "Set backup API key in keystore", NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: "Stored securely in keystore", HintOnly: true}}},
+		{Name: "provider", Desc: uiText("quick_preset_for_base_url"), NeedsArg: true, Children: makeOpts([]string{"openrouter", "openai", "anthropic", "gemini", "gemini_openai", "oauth", "ollama"}, "Provider preset")},
+		{Name: "api_key", Desc: uiText("set_api_key_in_keystore"), NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: uiText("stored_securely_in_keystore"), HintOnly: true}}},
+		{Name: "backstory", Desc: uiText("persona_system_backstory"), NeedsArg: true, Children: []cmdNode{{Name: "<backstory_text...>", Desc: uiText("multi_word_backstory_allowed"), HintOnly: true, Variadic: true}}},
+		{Name: "pronouns", Desc: fmt.Sprintf(uiText("pronouns_cur_s"), ag.Pronouns), NeedsArg: true, Children: makeOpts([]string{"she/her", "he/him", "neither"}, "Persona pronouns")},
+		{Name: "color", Desc: fmt.Sprintf(uiText("accent_color_cur_s"), ag.Color), NeedsArg: true, Children: makeOpts([]string{"#00FFFF", "#FF00FF", "#FF69B4", "#BD93F9", "#87CEFA", "#50FA7B", "#F1FA8C", "#FFD700", "#FFB86C", "#FF5555", "#F8F8F2"}, "Color hex or name")},
+		{Name: "is_capable_vision", Desc: fmt.Sprintf(uiText("vision_support_cur_s"), boolString(ag.IsCapableVision)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle vision capability")},
+		{Name: "enable_streaming", Desc: fmt.Sprintf(uiText("stream_responses_cur_s"), boolString(ag.StreamingEnabled())), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle streaming vs Invoke")},
+		{Name: "reasoning_effort", Desc: fmt.Sprintf(uiText("reasoning_effort_cur_s"), ag.ReasoningEffort), NeedsArg: true, Children: makeOpts([]string{"none", "low", "medium", "high"}, "Reasoning effort level")},
+		{Name: "temperature", Desc: fmt.Sprintf(uiText("temperature_cur_2f"), ag.Temperature), NeedsArg: true, Children: makeOpts([]string{"0.0", "0.3", "0.7", "1.0"}, "Sampling temperature")},
+		{Name: "max_tokens", Desc: fmt.Sprintf(uiText("max_context_tokens_cur_d"), ag.MaxTokens), NeedsArg: true, Children: makeOpts([]string{"32000", "64000", "128000", "256000", "1000000"}, "Context limit")},
+		{Name: "token_equivalent_char_number", Desc: fmt.Sprintf(uiText("chars_token_est_cur_2f"), ag.TokenEquivalentCharNumber), NeedsArg: true, Children: valHint("<float>", fmt.Sprintf("%.2f", ag.TokenEquivalentCharNumber))},
+		{Name: "enable_emotions", Desc: fmt.Sprintf(uiText("inner_life_enabled_cur_s"), boolString(ag.EnableEmotions)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle emotions/inner life")},
+		{Name: "enable_nsfw_affect", Desc: fmt.Sprintf(uiText("nsfw_affect_cur_s"), boolString(ag.EnableNSFWAffect)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle NSFW affect axes")},
+		{Name: "emotional_expressiveness", Desc: fmt.Sprintf(uiText("expressiveness_cur_s"), ag.EmotionalExpressiveness), NeedsArg: true, Children: makeOpts([]string{"subtle", "balanced", "expressive"}, "Emotional tone")},
+		{Name: "emotional_sensitivity", Desc: fmt.Sprintf(uiText("sensitivity_cur_2f"), ag.EmotionalSensitivity), NeedsArg: true, Children: valHint("<0.2..3.0>", fmt.Sprintf("%.2f", ag.EmotionalSensitivity))},
+		{Name: "mood_resilience", Desc: fmt.Sprintf(uiText("mood_resilience_cur_2f"), ag.MoodResilience), NeedsArg: true, Children: valHint("<0.25..4.0>", fmt.Sprintf("%.2f", ag.MoodResilience))},
+		{Name: "disable_all_tools", Desc: fmt.Sprintf(uiText("disable_external_tools_cur_s"), boolString(ag.DisableAllTools)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Lock external tools")},
+		{Name: "enabled_tools", Desc: fmt.Sprintf(uiText("safe_mode_tools_d"), len(ag.EnabledTools)), NeedsArg: true, Children: toolListChildren()},
+		{Name: "disabled_tools", Desc: fmt.Sprintf(uiText("force_disabled_tools_d"), len(ag.DisabledTools)), NeedsArg: true, Children: toolListChildren()},
+		{Name: "use_backup", Desc: fmt.Sprintf(uiText("use_backup_model_cur_s"), boolString(ag.UseBackup)), NeedsArg: true, Children: makeOpts([]string{"true", "false"}, "Toggle backup provider")},
+		{Name: "backup_model", Desc: fmt.Sprintf(uiText("backup_model_cur_s"), ag.BackupModel), NeedsArg: true, Children: valHint("<model_id>", ag.BackupModel)},
+		{Name: "backup_base_url", Desc: fmt.Sprintf(uiText("backup_base_url_cur_s"), ag.BackupBaseURL), NeedsArg: true, Children: valHint("<url>", ag.BackupBaseURL)},
+		{Name: "backup_api_key", Desc: uiText("set_backup_api_key_in"), NeedsArg: true, Children: []cmdNode{{Name: "<api_key>", Desc: uiText("stored_securely_in_keystore"), HintOnly: true}}},
 	}
 }
 
@@ -256,34 +256,34 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 	mcpToolNodes := func() []cmdNode {
 		out := make([]cmdNode, 0, len(ctx.MCPTools))
 		for _, name := range ctx.MCPTools {
-			out = append(out, cmdNode{Name: name, Desc: "MCP tool", AutoGo: true})
+			out = append(out, cmdNode{Name: name, Desc: uiText("mcp_tool"), AutoGo: true})
 		}
 		return out
 	}
 
 	return []cmdNode{
-		{Name: "/help", Desc: "Show all commands & shortcuts", AutoGo: true},
-		{Name: "/theme", Desc: "Interactive theme picker or /theme <name>", AutoGo: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/help", Desc: uiText("show_all_commands_shortcuts"), AutoGo: true},
+		{Name: "/theme", Desc: uiText("interactive_theme_picker_or_theme"), AutoGo: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			for _, t := range c.Themes {
-				out = append(out, cmdNode{Name: t, Desc: "Apply & save theme", AutoGo: true})
+				out = append(out, cmdNode{Name: t, Desc: uiText("apply_save_theme"), AutoGo: true})
 			}
 			return out
 		}},
-		{Name: "/agents", Desc: "Interactive agent switcher & editor", AutoGo: true},
-		{Name: "/sessions", Desc: "Browse and load saved sessions", AutoGo: true},
-		{Name: "/onboarding", Desc: "Add an agent with guided setup", AutoGo: true},
-		{Name: "/ide", Desc: "Browse files or open the editor", NeedsArg: true, Children: []cmdNode{
-			{Name: "/runsettings", Desc: "Configure IDE executables and flags"},
-			{Name: "<path>", Desc: "File or directory to open", HintOnly: true, NeedsArg: true},
+		{Name: "/agents", Desc: uiText("interactive_agent_switcher_editor"), AutoGo: true},
+		{Name: "/sessions", Desc: uiText("browse_and_load_saved_sessions"), AutoGo: true},
+		{Name: "/onboarding", Desc: uiText("add_an_agent_with_guided"), AutoGo: true},
+		{Name: "/ide", Desc: uiText("browse_files_or_open_the"), NeedsArg: true, Children: []cmdNode{
+			{Name: "/runsettings", Desc: uiText("configure_ide_executables_and_flags")},
+			{Name: "<path>", Desc: uiText("file_or_directory_to_open"), HintOnly: true, NeedsArg: true},
 		}},
-		{Name: "/edit_agent", Desc: "Configure an existing agent or edit a single setting", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/edit_agent", Desc: uiText("configure_an_existing_agent_or"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			for _, a := range c.Agents {
 				agCopy := a
 				out = append(out, cmdNode{
 					Name:     agCopy.Name,
-					Desc:     fmt.Sprintf("Target agent (%s)", agCopy.Model),
+					Desc:     fmt.Sprintf(uiText("target_agent_s"), agCopy.Model),
 					NeedsArg: true,
 					Dynamic: func(c2 CompletionContext, _ []string, _ string) []cmdNode {
 						return agentSettingNodesFor(agCopy, c2)
@@ -293,83 +293,85 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 			out = append(out, agentSettingNodesFor(c.ActiveAgent, c)...)
 			return out
 		}},
-		{Name: "/delete_agent", Desc: "Delete an agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/delete_agent", Desc: uiText("delete_an_agent"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			for _, a := range c.Agents {
 				out = append(out, cmdNode{Name: a.Name, Desc: a.Model, AutoGo: true})
 			}
 			return out
 		}},
-		{Name: "/select", Desc: "Switch active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/select", Desc: uiText("switch_active_agent"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			for _, a := range c.Agents {
 				out = append(out, cmdNode{Name: a.Name, Desc: a.Model, AutoGo: true})
 			}
 			return out
 		}},
-		{Name: "/settings", Desc: "Open settings modal or set directly (/settings <key> <val>)", AutoGo: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
-			return globalSettingNodes(c.Global)
+		{Name: "/settings", Desc: uiText("open_settings_modal_or_set"), AutoGo: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+			return append([]cmdNode{{
+				Name: "language", Desc: uiText("language_setting"), NeedsArg: true, Children: uiLanguageOptions(),
+			}}, globalSettingNodes(c.Global)...)
 		}},
-		{Name: "/width", Desc: "Set chat block width percentage (20-100)", NeedsArg: true, Children: []cmdNode{
-			{Name: "60", Desc: "60% width", AutoGo: true},
-			{Name: "70", Desc: "70% width", AutoGo: true},
-			{Name: "80", Desc: "80% width (default)", AutoGo: true},
-			{Name: "90", Desc: "90% width", AutoGo: true},
-			{Name: "100", Desc: "Full width", AutoGo: true},
+		{Name: "/width", Desc: uiText("set_chat_block_width_percentage"), NeedsArg: true, Children: []cmdNode{
+			{Name: "60", Desc: uiText("60_width"), AutoGo: true},
+			{Name: "70", Desc: uiText("70_width"), AutoGo: true},
+			{Name: "80", Desc: uiText("80_width_default"), AutoGo: true},
+			{Name: "90", Desc: uiText("90_width"), AutoGo: true},
+			{Name: "100", Desc: uiText("full_width"), AutoGo: true},
 		}},
-		{Name: "/align", Desc: "Cycle or set chat alignment", AutoGo: true, Children: []cmdNode{
-			{Name: "user_right", Desc: "User right, agents left (default)", AutoGo: true},
-			{Name: "agents_right", Desc: "User left, agents right", AutoGo: true},
-			{Name: "both_left", Desc: "Both user and agents left", AutoGo: true},
-			{Name: "both_right", Desc: "Both user and agents right", AutoGo: true},
+		{Name: "/align", Desc: uiText("cycle_or_set_chat_alignment"), AutoGo: true, Children: []cmdNode{
+			{Name: "user_right", Desc: uiText("user_right_agents_left_default_636"), AutoGo: true},
+			{Name: "agents_right", Desc: uiText("user_left_agents_right_634"), AutoGo: true},
+			{Name: "both_left", Desc: uiText("both_user_and_agents_left"), AutoGo: true},
+			{Name: "both_right", Desc: uiText("both_user_and_agents_right"), AutoGo: true},
 		}},
-		{Name: "/mcp", Desc: "Edit MCP config and refresh tools", AutoGo: true, Children: []cmdNode{
-			{Name: "list", Desc: "List loaded MCP tools", AutoGo: true},
-			{Name: "reload", Desc: "Reload all MCP servers", AutoGo: true},
-			{Name: "add", Desc: "Add an MCP server", NeedsArg: true, Children: []cmdNode{
-				{Name: "<server_name>", Desc: "Unique MCP server name", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "<command_or_url>", Desc: "Executable (npx/uvx/...) or HTTP/SSE URL", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-						{Name: "[args...]", Desc: "Optional CLI arguments for command", HintOnly: true, Variadic: true},
+		{Name: "/mcp", Desc: uiText("edit_mcp_config_and_refresh"), AutoGo: true, Children: []cmdNode{
+			{Name: "list", Desc: uiText("list_loaded_mcp_tools"), AutoGo: true},
+			{Name: "reload", Desc: uiText("reload_all_mcp_servers"), AutoGo: true},
+			{Name: "add", Desc: uiText("add_an_mcp_server"), NeedsArg: true, Children: []cmdNode{
+				{Name: "<server_name>", Desc: uiText("unique_mcp_server_name"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+					{Name: "<command_or_url>", Desc: uiText("executable_npx_uvx_or_http"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+						{Name: "[args...]", Desc: uiText("optional_cli_arguments_for_command"), HintOnly: true, Variadic: true},
 					}},
 				}},
 			}},
-			{Name: "del", Desc: "Remove an MCP server", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+			{Name: "del", Desc: uiText("remove_an_mcp_server"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 				if c.GetMCPServs == nil {
 					return nil
 				}
 				var out []cmdNode
 				for _, s := range c.GetMCPServs() {
-					out = append(out, cmdNode{Name: s, Desc: "Delete MCP server", AutoGo: true})
+					out = append(out, cmdNode{Name: s, Desc: uiText("delete_mcp_server"), AutoGo: true})
 				}
 				return out
 			}},
-			{Name: "enable", Desc: "Unblock a tool on active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
-			{Name: "disable", Desc: "Force-disable a tool on active agent", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
-			{Name: "safe_allow", Desc: "Allow tool (with confirm) in SAFE mode", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
-			{Name: "safe_remove", Desc: "Remove tool from SAFE-mode allowlist", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "enable", Desc: uiText("unblock_a_tool_on_active"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "disable", Desc: uiText("force_disable_a_tool_on"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "safe_allow", Desc: uiText("allow_tool_with_confirm_in"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
+			{Name: "safe_remove", Desc: uiText("remove_tool_from_safe_mode"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode { return mcpToolNodes() }},
 		}},
-		{Name: "/tools", Desc: "Manage active agent tools (Ctrl+O)", AutoGo: true},
-		{Name: "/mode", Desc: "Set permission mode", NeedsArg: true, Children: []cmdNode{
-			{Name: "safe", Desc: "Only enabled_tools allowed, all require confirmation", AutoGo: true},
-			{Name: "semi", Desc: "All tools allowed, high-priv require confirmation", AutoGo: true},
-			{Name: "full", Desc: "All tools allowed without confirmation (YOLO)", AutoGo: true},
+		{Name: "/tools", Desc: uiText("manage_active_agent_tools_ctrl"), AutoGo: true},
+		{Name: "/mode", Desc: uiText("set_permission_mode"), NeedsArg: true, Children: []cmdNode{
+			{Name: "safe", Desc: uiText("only_enabled_tools_allowed_all"), AutoGo: true},
+			{Name: "semi", Desc: uiText("all_tools_allowed_high_priv"), AutoGo: true},
+			{Name: "full", Desc: uiText("all_tools_allowed_without_confirmation"), AutoGo: true},
 		}},
-		{Name: "/arm", Desc: "Cycle permission mode", AutoGo: true},
-		{Name: "/safe", Desc: "Switch to SAFE mode", AutoGo: true},
-		{Name: "/memory", Desc: "Inspect active agent core memory & skills", AutoGo: true},
-		{Name: "/skills", Desc: "List passive skills", AutoGo: true},
-		{Name: "/consolidate", Desc: "Consolidate & prune core memorylets", AutoGo: true},
-		{Name: "/inner_life", Desc: "Inspect & tune 4-timescale emotions, drives & sentiments", AutoGo: true},
-		{Name: "/mood", Desc: "Open Inner Life & Affect Inspector", AutoGo: true},
-		{Name: "/redraw", Desc: "Repaint the terminal and keep the current chat", AutoGo: true},
-		{Name: "/reindex_memory", Desc: "Re-index episodic memory (resumes automatically)", AutoGo: true, Children: []cmdNode{
-			{Name: "fresh", Desc: "Wipe all embeddings and rebuild from scratch", AutoGo: true},
+		{Name: "/arm", Desc: uiText("cycle_permission_mode"), AutoGo: true},
+		{Name: "/safe", Desc: uiText("switch_to_safe_mode"), AutoGo: true},
+		{Name: "/memory", Desc: uiText("inspect_active_agent_core_memory"), AutoGo: true},
+		{Name: "/skills", Desc: uiText("list_passive_skills"), AutoGo: true},
+		{Name: "/consolidate", Desc: uiText("consolidate_prune_core_memorylets"), AutoGo: true},
+		{Name: "/inner_life", Desc: uiText("inspect_tune_4_timescale_emotions"), AutoGo: true},
+		{Name: "/mood", Desc: uiText("open_inner_life_affect_inspector"), AutoGo: true},
+		{Name: "/redraw", Desc: uiText("repaint_the_terminal_and_keep"), AutoGo: true},
+		{Name: "/reindex_memory", Desc: uiText("re_index_episodic_memory_resumes"), AutoGo: true, Children: []cmdNode{
+			{Name: "fresh", Desc: uiText("wipe_all_embeddings_and_rebuild"), AutoGo: true},
 		}},
-		{Name: "/compress", Desc: "Compress active agent history", AutoGo: true},
-		{Name: "/new", Desc: "Start fresh chat session", AutoGo: true},
-		{Name: "/new_nomem", Desc: "Start fresh no-memory session", AutoGo: true},
-		{Name: "/backstory", Desc: "Translate all agent backstories", AutoGo: true},
-		{Name: "/load", Desc: "Load saved session JSON", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/compress", Desc: uiText("compress_active_agent_history"), AutoGo: true},
+		{Name: "/new", Desc: uiText("start_fresh_chat_session"), AutoGo: true},
+		{Name: "/new_nomem", Desc: uiText("start_fresh_no_memory_session"), AutoGo: true},
+		{Name: "/backstory", Desc: uiText("translate_all_agent_backstories"), AutoGo: true},
+		{Name: "/load", Desc: uiText("load_saved_session_json"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			if c.GetSessions == nil {
 				return nil
 			}
@@ -383,24 +385,24 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 			}
 			return out
 		}},
-		{Name: "/team", Desc: "Teams, Git remotes & encrypted mesh relay", NeedsArg: true, Children: []cmdNode{
-			{Name: "list", Desc: "List registered team workspaces", AutoGo: true},
-			{Name: "create", Desc: "Create & switch to a new team", NeedsArg: true, Children: []cmdNode{
-				{Name: "<team_name>", Desc: "Display name for new team", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "[folder_or_path]", Desc: "Optional directory name or path", HintOnly: true},
+		{Name: "/team", Desc: uiText("teams_git_remotes_encrypted_mesh"), NeedsArg: true, Children: []cmdNode{
+			{Name: "list", Desc: uiText("list_registered_team_workspaces"), AutoGo: true},
+			{Name: "create", Desc: uiText("create_switch_to_a_new"), NeedsArg: true, Children: []cmdNode{
+				{Name: "<team_name>", Desc: uiText("display_name_for_new_team"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+					{Name: "[folder_or_path]", Desc: uiText("optional_directory_name_or_path"), HintOnly: true},
 				}},
 			}},
-			{Name: "switch", Desc: "Switch active team workspace", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+			{Name: "switch", Desc: uiText("switch_active_team_workspace"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 				if c.GetTeams == nil {
 					return nil
 				}
 				var out []cmdNode
 				for _, t := range c.GetTeams() {
-					out = append(out, cmdNode{Name: t, Desc: "Switch to team " + t, AutoGo: true})
+					out = append(out, cmdNode{Name: t, Desc: uiText("switch_to_team") + t, AutoGo: true})
 				}
 				return out
 			}},
-			{Name: "delete", Desc: "Unregister or purge a team", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+			{Name: "delete", Desc: uiText("unregister_or_purge_a_team"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 				if c.GetTeams == nil {
 					return nil
 				}
@@ -408,80 +410,80 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 				for _, t := range c.GetTeams() {
 					out = append(out, cmdNode{
 						Name:     t,
-						Desc:     "Team to remove",
+						Desc:     uiText("team_to_remove"),
 						NeedsArg: true,
-						Children: []cmdNode{{Name: "purge", Desc: "Also delete team files from disk", AutoGo: true}},
+						Children: []cmdNode{{Name: "purge", Desc: uiText("also_delete_team_files_from"), AutoGo: true}},
 					})
 				}
 				return out
 			}},
-			{Name: "readme", Desc: "View or update team charter README.md", NeedsArg: true, Children: []cmdNode{
-				{Name: "[charter_text...]", Desc: "Leave empty to view, or enter new charter text", HintOnly: true, Variadic: true},
+			{Name: "readme", Desc: uiText("view_or_update_team_charter"), NeedsArg: true, Children: []cmdNode{
+				{Name: "[charter_text...]", Desc: uiText("leave_empty_to_view_or_293"), HintOnly: true, Variadic: true},
 			}},
-			{Name: "git", Desc: "Configure team Git remote & PAT", NeedsArg: true, Children: []cmdNode{
-				{Name: "<remote_url>", Desc: "HTTPS Git remote URL", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "<username>", Desc: "Git username", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-						{Name: "<pat>", Desc: "Personal Access Token", HintOnly: true},
+			{Name: "git", Desc: uiText("configure_team_git_remote_pat"), NeedsArg: true, Children: []cmdNode{
+				{Name: "<remote_url>", Desc: uiText("https_git_remote_url"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+					{Name: "<username>", Desc: uiText("git_username"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+						{Name: "<pat>", Desc: uiText("personal_access_token"), HintOnly: true},
 					}},
 				}},
 			}},
-			{Name: "pull", Desc: "Pull & merge from team remote", AutoGo: true},
-			{Name: "push", Desc: "Push team commits to remote", AutoGo: true},
-			{Name: "sync", Desc: "Bi-directional team Git sync", AutoGo: true},
-			{Name: "auto_merge", Desc: "Attempt automatic merge on conflict", AutoGo: true},
-			{Name: "force_push", Desc: "Overwrite remote with local state", AutoGo: true},
-			{Name: "reset_remote", Desc: "Reset local team state to remote HEAD", AutoGo: true},
-			{Name: "relay", Desc: "Configure encrypted mesh relay repo", NeedsArg: true, Children: []cmdNode{
-				{Name: "<relay_url>", Desc: "HTTPS relay repo URL", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "<username>", Desc: "Relay Git username", HintOnly: true, NeedsArg: true, Children: []cmdNode{
-						{Name: "<pat>", Desc: "Relay Personal Access Token", HintOnly: true},
+			{Name: "pull", Desc: uiText("pull_merge_from_team_remote"), AutoGo: true},
+			{Name: "push", Desc: uiText("push_team_commits_to_remote"), AutoGo: true},
+			{Name: "sync", Desc: uiText("bi_directional_team_git_sync"), AutoGo: true},
+			{Name: "auto_merge", Desc: uiText("attempt_automatic_merge_on_conflict"), AutoGo: true},
+			{Name: "force_push", Desc: uiText("overwrite_remote_with_local_state"), AutoGo: true},
+			{Name: "reset_remote", Desc: uiText("reset_local_team_state_to"), AutoGo: true},
+			{Name: "relay", Desc: uiText("configure_encrypted_mesh_relay_repo"), NeedsArg: true, Children: []cmdNode{
+				{Name: "<relay_url>", Desc: uiText("https_relay_repo_url"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+					{Name: "<username>", Desc: uiText("relay_git_username"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
+						{Name: "<pat>", Desc: uiText("relay_personal_access_token"), HintOnly: true},
 					}},
 				}},
 			}},
-			{Name: "psk", Desc: "Show or set mesh channel PSK", NeedsArg: true, Children: []cmdNode{
-				{Name: "[passphrase...]", Desc: "Leave empty to view, or enter new PSK", HintOnly: true, Variadic: true},
+			{Name: "psk", Desc: uiText("show_or_set_mesh_channel"), NeedsArg: true, Children: []cmdNode{
+				{Name: "[passphrase...]", Desc: uiText("leave_empty_to_view_or_292"), HintOnly: true, Variadic: true},
 			}},
-			{Name: "peers", Desc: "Sync & list peer teams on relay", AutoGo: true},
-			{Name: "poll", Desc: "Poll mesh relay inbox now", AutoGo: true},
+			{Name: "peers", Desc: uiText("sync_list_peer_teams_on"), AutoGo: true},
+			{Name: "poll", Desc: uiText("poll_mesh_relay_inbox_now"), AutoGo: true},
 		}},
-		{Name: "/send_team", Desc: "Send encrypted dispatch to peer team", NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/send_team", Desc: uiText("send_encrypted_dispatch_to_peer"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			if c.GetPeerTeams != nil {
 				for _, pt := range c.GetPeerTeams() {
 					out = append(out, cmdNode{
 						Name:     pt,
-						Desc:     "Target peer team",
+						Desc:     uiText("target_peer_team"),
 						NeedsArg: true,
-						Children: []cmdNode{{Name: "<instruction...>", Desc: "Task message (and optional &file)", HintOnly: true, Variadic: true}},
+						Children: []cmdNode{{Name: "<instruction...>", Desc: uiText("task_message_and_optional_file"), HintOnly: true, Variadic: true}},
 					})
 				}
 			}
 			if len(out) == 0 {
 				out = append(out, cmdNode{
 					Name:     "<target_team>",
-					Desc:     "Peer team name on relay",
+					Desc:     uiText("peer_team_name_on_relay"),
 					HintOnly: true,
 					NeedsArg: true,
-					Children: []cmdNode{{Name: "<instruction...>", Desc: "Task message (and optional &file)", HintOnly: true, Variadic: true}},
+					Children: []cmdNode{{Name: "<instruction...>", Desc: uiText("task_message_and_optional_file"), HintOnly: true, Variadic: true}},
 				})
 			}
 			return out
 		}},
-		{Name: "/rollback", Desc: "Roll back team Git history", NeedsArg: true, Children: []cmdNode{
-			{Name: "1", Desc: "Roll back 1 commit (HEAD~1)", AutoGo: true},
-			{Name: "2", Desc: "Roll back 2 commits (HEAD~2)", AutoGo: true},
-			{Name: "3", Desc: "Roll back 3 commits (HEAD~3)", AutoGo: true},
-			{Name: "5", Desc: "Roll back 5 commits (HEAD~5)", AutoGo: true},
+		{Name: "/rollback", Desc: uiText("roll_back_team_git_history"), NeedsArg: true, Children: []cmdNode{
+			{Name: "1", Desc: uiText("roll_back_1_commit_head"), AutoGo: true},
+			{Name: "2", Desc: uiText("roll_back_2_commits_head"), AutoGo: true},
+			{Name: "3", Desc: uiText("roll_back_3_commits_head"), AutoGo: true},
+			{Name: "5", Desc: uiText("roll_back_5_commits_head"), AutoGo: true},
 		}},
-		{Name: "/oauth", Desc: "Authenticate ChatGPT OAuth subscription", AutoGo: true, Children: []cmdNode{
-			{Name: "device", Desc: "Device-code flow (recommended for iSH/SSH)", AutoGo: true},
-			{Name: "local", Desc: "Localhost browser callback flow", AutoGo: true},
+		{Name: "/oauth", Desc: uiText("authenticate_chatgpt_oauth_subscription"), AutoGo: true, Children: []cmdNode{
+			{Name: "device", Desc: uiText("device_code_flow_recommended_for"), AutoGo: true},
+			{Name: "local", Desc: uiText("localhost_browser_callback_flow"), AutoGo: true},
 		}},
-		{Name: "/expand", Desc: "Toggle expanded tool & thinking blocks", AutoGo: true},
-		{Name: "/copy", Desc: "Copy last AI response to clipboard", AutoGo: true},
-		{Name: "/mouse", Desc: "Toggle mouse wheel capture", AutoGo: true},
-		{Name: "/update", Desc: "Install the latest release for the next run", AutoGo: true},
-		{Name: "/quit", Desc: "Exit FED-LITE", AutoGo: true},
+		{Name: "/expand", Desc: uiText("toggle_expanded_tool_thinking_blocks"), AutoGo: true},
+		{Name: "/copy", Desc: uiText("copy_last_ai_response_to"), AutoGo: true},
+		{Name: "/mouse", Desc: uiText("toggle_mouse_wheel_capture"), AutoGo: true},
+		{Name: "/update", Desc: uiText("install_the_latest_release_for"), AutoGo: true},
+		{Name: "/quit", Desc: uiText("exit_fed_lite"), AutoGo: true},
 	}
 }
 
@@ -748,7 +750,7 @@ func completeAmpersandOrMention(raw string, ctx CompletionContext) (int, []Compl
 				items = append(items, CompletionCandidate{
 					Insert: "@@" + a.Name + " ",
 					Label:  "@@" + a.Name,
-					Desc:   "Parallel dispatch (" + a.Model + ")",
+					Desc:   uiText("parallel_dispatch") + a.Model + ")",
 				})
 			}
 		}
@@ -758,9 +760,9 @@ func completeAmpersandOrMention(raw string, ctx CompletionContext) (int, []Compl
 		q := strings.ToLower(strings.TrimPrefix(tok, "@"))
 		var items []CompletionCandidate
 		specials := []CompletionCandidate{
-			{Insert: "@team ", Label: "@team", Desc: "Broadcast to all team agents"},
-			{Insert: "@room ", Label: "@room", Desc: "Broadcast to active session agents"},
-			{Insert: "@resume", Label: "@resume", Desc: "Resume paused agent queue", AutoGo: true},
+			{Insert: "@team ", Label: "@team", Desc: uiText("broadcast_to_all_team_agents")},
+			{Insert: "@room ", Label: "@room", Desc: uiText("broadcast_to_active_session_agents")},
+			{Insert: "@resume", Label: "@resume", Desc: uiText("resume_paused_agent_queue"), AutoGo: true},
 		}
 		for _, sp := range specials {
 			if strings.Contains(strings.ToLower(sp.Label), q) {
@@ -772,7 +774,7 @@ func completeAmpersandOrMention(raw string, ctx CompletionContext) (int, []Compl
 				items = append(items, CompletionCandidate{
 					Insert: "@" + a.Name + " ",
 					Label:  "@" + a.Name,
-					Desc:   "Sequential handoff (" + a.Model + ")",
+					Desc:   uiText("sequential_handoff") + a.Model + ")",
 				})
 			}
 		}

@@ -361,7 +361,7 @@ func (m *Model) finishIDEChanges(msg ideExternalMsg) tea.Cmd {
 			if err == nil {
 				err = result.tableErr
 			}
-			s.message = "External change: " + err.Error()
+			s.message = uiText("external_change") + err.Error()
 			if change == nil {
 				continue
 			}
@@ -393,7 +393,7 @@ func (m *Model) finishIDEChanges(msg ideExternalMsg) tea.Cmd {
 		} else {
 			s.diskConflict = true
 		}
-		s.message = "Disk changed"
+		s.message = uiText("disk_changed")
 		if s.diskConflict {
 			s.message += " · local edits kept"
 		}
@@ -470,9 +470,9 @@ func (s *ideScreen) renderDiff(sty Styles, width, rows int) []string {
 		out = append(out, text)
 	}
 	if len(out) == 0 {
-		message := "File metadata or line endings changed"
+		message := uiText("file_metadata_or_line_endings")
 		if diff.tooManyLines {
-			message = "File exceeds the iPhone diff's line limit"
+			message = uiText("file_exceeds_the_iphone_diff")
 		}
 		out = append(out, sty.DialogHint.Render(message))
 	}
@@ -489,7 +489,7 @@ func (m *Model) restoreIDETable(redo bool) tea.Cmd {
 		history = s.tableRedo
 	}
 	if len(history) == 0 {
-		s.message = "No more edits"
+		s.message = uiText("no_more_edits")
 		return nil
 	}
 	target, opened := history[len(history)-1], s.opened

@@ -60,6 +60,7 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 	gs := config.LoadGlobalSettings()
 	schema := affect.LoadAffectSchema(false)
 	rows := []struct{ k, v string }{
+		{"language", uiLanguages[uiLanguage.Load()]},
 		{"user_name", gs.UserName},
 		{"user_color", gs.UserColor},
 		{string(userHighlightTarget), gs.UserMessageHighlightColor},
@@ -164,7 +165,7 @@ func formatAgentSettingsSummary(ag config.AgentConfig, hasKey, hasBackupKey bool
 func (m *Model) editAgentConfiguration(name string) tea.Cmd {
 	agent, ok := m.orch.Agents.GetAgent(name)
 	if !ok {
-		return m.showToast(toastWarn, "Agent not found "+name)
+		return m.showToast(toastWarn, uiText("agent_not_found_052")+name)
 	}
 	if iphoneMode.Load() {
 		return m.startGuidedOnboarding(agent.Name, false)
@@ -185,13 +186,13 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 		if a0 == "list" {
 			hasK := m.orch.Keystore.GetAgentAPIKey(target.Name, false) != ""
 			hasBK := m.orch.Keystore.GetAgentAPIKey(target.Name, true) != ""
-			m.appendLog("Agent", formatAgentSettingsSummary(target, hasK, hasBK))
+			m.appendLog(uiText("agent_046"), formatAgentSettingsSummary(target, hasK, hasBK))
 			return nil, false
 		}
 		if isAgentSettingKey(a0) {
 			hasK := m.orch.Keystore.GetAgentAPIKey(target.Name, false) != ""
 			hasBK := m.orch.Keystore.GetAgentAPIKey(target.Name, true) != ""
-			m.appendLog("Agent", formatAgentSettingsSummary(target, hasK, hasBK)+"\n\nUsage: /edit_agent "+a0+" <value>")
+			m.appendLog(uiText("agent_046"), formatAgentSettingsSummary(target, hasK, hasBK)+uiText("usage_edit_agent")+a0+" <value>")
 			return nil, false
 		}
 		return m.editAgentConfiguration(args[0]), false
@@ -206,18 +207,18 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 		if _, ok := m.orch.Agents.GetAgent(joined); ok {
 			return m.editAgentConfiguration(joined), false
 		}
-		return m.showToast(toastWarn, "Unknown agent or setting key: "+args[0]), false
+		return m.showToast(toastWarn, uiText("unknown_agent_or_setting_key")+args[0]), false
 	}
 
 	key := strings.ToLower(strings.TrimSpace(rest[0]))
 	if key == "list" {
 		hasK := m.orch.Keystore.GetAgentAPIKey(target.Name, false) != ""
 		hasBK := m.orch.Keystore.GetAgentAPIKey(target.Name, true) != ""
-		m.appendLog("Agent", formatAgentSettingsSummary(target, hasK, hasBK))
+		m.appendLog(uiText("agent_046"), formatAgentSettingsSummary(target, hasK, hasBK))
 		return nil, false
 	}
 	if len(rest) < 2 {
-		return m.showToast(toastWarn, fmt.Sprintf("Usage: /edit_agent %s %s <value>", target.Name, key)), false
+		return m.showToast(toastWarn, fmt.Sprintf(uiText("usage_edit_agent_s_s_604"), target.Name, key)), false
 	}
 
 	val := strings.TrimSpace(strings.Join(rest[1:], " "))
@@ -228,17 +229,17 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	switch key {
 	case "name":
 		if val == "" {
-			return m.showToast(toastError, "name cannot be empty"), false
+			return m.showToast(toastError, uiText("name_cannot_be_empty")), false
 		}
 		if !strings.EqualFold(val, origName) {
 			if _, exists := m.orch.Agents.GetAgent(val); exists {
-				return m.showToast(toastError, "Agent already exists: "+val), false
+				return m.showToast(toastError, uiText("agent_already_exists")+val), false
 			}
 			pKey := m.orch.Keystore.GetAgentAPIKey(origName, false)
 			bKey := m.orch.Keystore.GetAgentAPIKey(origName, true)
 			target.Name = val
 			if err := m.orch.Agents.SaveAgent(target); err != nil {
-				return m.showToast(toastError, "Save failed: "+err.Error()), false
+				return m.showToast(toastError, uiText("save_failed")+err.Error()), false
 			}
 			if pKey != "" {
 				_ = m.orch.Keystore.SetAgentAPIKey(val, false, pKey)
@@ -253,7 +254,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 				m.orch.SelectAgent(val)
 			}
 			m.refreshPromptAndSuggestions()
-			return m.showToast(toastSuccess, fmt.Sprintf("Renamed %s -> %s", origName, val)), false
+			return m.showToast(toastSuccess, fmt.Sprintf(uiText("renamed_s_s"), origName, val)), false
 		}
 		msg = fmt.Sprintf("%s name unchanged (%s)", target.Name, val)
 
@@ -282,21 +283,21 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 		case "ollama", "local":
 			target.BaseURL = "http://localhost:11434/v1"
 		default:
-			return m.showToast(toastError, "Unknown provider preset: "+val), false
+			return m.showToast(toastError, uiText("unknown_provider_preset")+val), false
 		}
 		msg = fmt.Sprintf("%s base_url = %s", target.Name, target.BaseURL)
 
 	case "api_key":
 		if err := m.orch.Keystore.SetAgentAPIKey(target.Name, false, val); err != nil {
-			return m.showToast(toastError, "Keystore save failed: "+err.Error()), false
+			return m.showToast(toastError, uiText("keystore_save_failed")+err.Error()), false
 		}
-		return m.showToast(toastSuccess, fmt.Sprintf("Updated %s api_key in keystore", target.Name)), false
+		return m.showToast(toastSuccess, fmt.Sprintf(uiText("updated_s_api_key_in"), target.Name)), false
 
 	case "backup_api_key":
 		if err := m.orch.Keystore.SetAgentAPIKey(target.Name, true, val); err != nil {
-			return m.showToast(toastError, "Keystore save failed: "+err.Error()), false
+			return m.showToast(toastError, uiText("keystore_save_failed")+err.Error()), false
 		}
-		return m.showToast(toastSuccess, fmt.Sprintf("Updated %s backup_api_key in keystore", target.Name)), false
+		return m.showToast(toastSuccess, fmt.Sprintf(uiText("updated_s_backup_api_key"), target.Name)), false
 
 	case "backstory":
 		target.Backstory = val
@@ -305,7 +306,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "pronouns":
 		p := strings.ToLower(val)
 		if p != "she/her" && p != "he/him" && p != "neither" {
-			return m.showToast(toastError, "pronouns must be she/her, he/him, or neither"), false
+			return m.showToast(toastError, uiText("pronouns_must_be_she_her")), false
 		}
 		target.Pronouns = p
 		msg = fmt.Sprintf("%s pronouns = %s", target.Name, p)
@@ -317,7 +318,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "is_capable_vision", "vision":
 		b, ok := parseBoolFlag(val)
 		if !ok {
-			return m.showToast(toastError, "must be true or false"), false
+			return m.showToast(toastError, uiText("must_be_true_or_false")), false
 		}
 		target.IsCapableVision = b
 		msg = fmt.Sprintf("%s is_capable_vision = %v", target.Name, b)
@@ -325,7 +326,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "enable_streaming", "streaming":
 		b, ok := parseBoolFlag(val)
 		if !ok {
-			return m.showToast(toastError, "must be true or false"), false
+			return m.showToast(toastError, uiText("must_be_true_or_false")), false
 		}
 		target.EnableStreaming = &b
 		msg = fmt.Sprintf("%s enable_streaming = %v", target.Name, b)
@@ -333,7 +334,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "reasoning_effort":
 		e := strings.ToLower(val)
 		if e != "none" && e != "low" && e != "medium" && e != "high" {
-			return m.showToast(toastError, "reasoning_effort must be none, low, medium, or high"), false
+			return m.showToast(toastError, uiText("reasoning_effort_must_be_none")), false
 		}
 		target.ReasoningEffort = e
 		msg = fmt.Sprintf("%s reasoning_effort = %s", target.Name, e)
@@ -341,7 +342,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "temperature":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
-			return m.showToast(toastError, "invalid float: "+val), false
+			return m.showToast(toastError, uiText("invalid_float")+val), false
 		}
 		target.Temperature = f
 		msg = fmt.Sprintf("%s temperature = %.2f", target.Name, f)
@@ -349,7 +350,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "max_tokens":
 		n, err := strconv.Atoi(val)
 		if err != nil || n < 1000 {
-			return m.showToast(toastError, "max_tokens must be >= 1000"), false
+			return m.showToast(toastError, uiText("max_tokens_must_be_1000")), false
 		}
 		target.MaxTokens = n
 		msg = fmt.Sprintf("%s max_tokens = %d", target.Name, n)
@@ -357,7 +358,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "token_equivalent_char_number", "chars_per_token":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil || f <= 0 {
-			return m.showToast(toastError, "must be > 0"), false
+			return m.showToast(toastError, uiText("must_be_0")), false
 		}
 		target.TokenEquivalentCharNumber = f
 		msg = fmt.Sprintf("%s token_equivalent_char_number = %.2f", target.Name, f)
@@ -365,7 +366,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "enable_emotions":
 		b, ok := parseBoolFlag(val)
 		if !ok {
-			return m.showToast(toastError, "must be true or false"), false
+			return m.showToast(toastError, uiText("must_be_true_or_false")), false
 		}
 		target.EnableEmotions = b
 		msg = fmt.Sprintf("%s enable_emotions = %v", target.Name, b)
@@ -373,10 +374,10 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "enable_nsfw_affect":
 		b, ok := parseBoolFlag(val)
 		if !ok {
-			return m.showToast(toastError, "must be true or false"), false
+			return m.showToast(toastError, uiText("must_be_true_or_false")), false
 		}
 		if b && (!target.EnableEmotions || strings.EqualFold(target.Pronouns, "neither")) {
-			return m.showToast(toastWarn, "enable_nsfw_affect requires emotions enabled and gendered pronouns"), false
+			return m.showToast(toastWarn, uiText("enable_nsfw_affect_requires_emotions")), false
 		}
 		target.EnableNSFWAffect = b
 		msg = fmt.Sprintf("%s enable_nsfw_affect = %v", target.Name, b)
@@ -384,7 +385,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "emotional_expressiveness":
 		e := strings.ToLower(val)
 		if e != "subtle" && e != "balanced" && e != "expressive" {
-			return m.showToast(toastError, "must be subtle, balanced, or expressive"), false
+			return m.showToast(toastError, uiText("must_be_subtle_balanced_or")), false
 		}
 		target.EmotionalExpressiveness = e
 		msg = fmt.Sprintf("%s emotional_expressiveness = %s", target.Name, e)
@@ -392,7 +393,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "emotional_sensitivity":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil || f <= 0 {
-			return m.showToast(toastError, "must be > 0"), false
+			return m.showToast(toastError, uiText("must_be_0")), false
 		}
 		target.EmotionalSensitivity = f
 		msg = fmt.Sprintf("%s emotional_sensitivity = %.2f", target.Name, f)
@@ -400,7 +401,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "mood_resilience":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil || f <= 0 {
-			return m.showToast(toastError, "must be > 0"), false
+			return m.showToast(toastError, uiText("must_be_0")), false
 		}
 		target.MoodResilience = f
 		msg = fmt.Sprintf("%s mood_resilience = %.2f", target.Name, f)
@@ -408,7 +409,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "disable_all_tools":
 		b, ok := parseBoolFlag(val)
 		if !ok {
-			return m.showToast(toastError, "must be true or false"), false
+			return m.showToast(toastError, uiText("must_be_true_or_false")), false
 		}
 		target.DisableAllTools = b
 		msg = fmt.Sprintf("%s disable_all_tools = %v", target.Name, b)
@@ -416,7 +417,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	case "use_backup":
 		b, ok := parseBoolFlag(val)
 		if !ok {
-			return m.showToast(toastError, "must be true or false"), false
+			return m.showToast(toastError, uiText("must_be_true_or_false")), false
 		}
 		target.UseBackup = b
 		msg = fmt.Sprintf("%s use_backup = %v", target.Name, b)
@@ -438,13 +439,13 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 		}
 		switch sub {
 		case "list":
-			m.appendLog("Tools", fmt.Sprintf("%s %s = [%s]", target.Name, key, strings.Join(curList, ", ")))
+			m.appendLog(uiText("tools"), fmt.Sprintf("%s %s = [%s]", target.Name, key, strings.Join(curList, ", ")))
 			return nil, false
 		case "clear":
 			curList = []string{}
 		case "add":
 			if len(rest) < 3 {
-				return m.showToast(toastWarn, fmt.Sprintf("Usage: /edit_agent %s %s add <tool>", target.Name, key)), false
+				return m.showToast(toastWarn, fmt.Sprintf(uiText("usage_edit_agent_s_s_605"), target.Name, key)), false
 			}
 			for _, t := range rest[2:] {
 				if !containsStr(curList, t) {
@@ -453,7 +454,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 			}
 		case "remove":
 			if len(rest) < 3 {
-				return m.showToast(toastWarn, fmt.Sprintf("Usage: /edit_agent %s %s remove <tool>", target.Name, key)), false
+				return m.showToast(toastWarn, fmt.Sprintf(uiText("usage_edit_agent_s_s_606"), target.Name, key)), false
 			}
 			for _, t := range rest[2:] {
 				curList = removeStr(curList, t)
@@ -467,7 +468,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 			}
 			curList = next
 		default:
-			return m.showToast(toastWarn, fmt.Sprintf("Usage: /edit_agent %s %s <list|add|remove|set|clear>", target.Name, key)), false
+			return m.showToast(toastWarn, fmt.Sprintf(uiText("usage_edit_agent_s_s_603"), target.Name, key)), false
 		}
 		sort.Strings(curList)
 		if isDisabledList {
@@ -479,7 +480,7 @@ func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
 	}
 
 	if err := m.orch.Agents.SaveAgent(target); err != nil {
-		return m.showToast(toastError, "Save failed: "+err.Error()), false
+		return m.showToast(toastError, uiText("save_failed")+err.Error()), false
 	}
 	if wasActive {
 		m.orch.SelectAgent(target.Name)

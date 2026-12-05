@@ -186,6 +186,15 @@ func TestAgentsMenuSavesDefaultWithoutSwitchingActiveAgent(t *testing.T) {
 		t.Fatalf("the agent picker did not mark the saved default:\n%s", frame)
 	}
 
+	for _, row := range strings.Split(ansi.Strip(m.View()), "\n") {
+		if strings.Contains(row, "Nova [default]") && !strings.Contains(row, "*") {
+			t.Fatalf("default asterisk did not move immediately: %q", row)
+		}
+		if strings.Contains(row, "Rita [active]") && strings.Contains(row, "*") {
+			t.Fatalf("active agent still has the default asterisk: %q", row)
+		}
+	}
+
 	reopened, err := orchestrator.New(orch.Paths.WorkspaceDir(), hooks)
 	if err != nil {
 		t.Fatal(err)
@@ -193,5 +202,38 @@ func TestAgentsMenuSavesDefaultWithoutSwitchingActiveAgent(t *testing.T) {
 	defer reopened.Close()
 	if got := reopened.ActiveAgent().Name; got != "Nova" {
 		t.Fatalf("reopening did not select the saved default, got %q", got)
+	}
+}
+
+func TestDisplayLanguageSwitchAndPersistence(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	t.Cleanup(func() { tui.NewModel(orch, hooks) })
+	size := tea.WindowSizeMsg{Width: 110, Height: 25}
+	m.Update(size)
+	for _, lang := range []struct{ code, placeholder string }{
+		{"bn", "বার্তা"},
+		{"hi", "संदेश"},
+		{"en", "Message"},
+	} {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/settings language " + lang.code)})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if got := config.LoadGlobalSettings().UILanguage; got != lang.code {
+			t.Fatalf("saved language %q, want %q", got, lang.code)
+		}
+		if frame := ansi.Strip(m.View()); !strings.Contains(frame, lang.placeholder) || !strings.Contains(frame, "&file") {
+			t.Fatalf("missing localized composer or literal attachment command: %q", frame)
+		}
+		for range 4 {
+			frame := ansi.Strip(m.View())
+			if strings.Count(frame, lang.placeholder) != 1 || strings.Count(frame, "\n") != size.Height-1 {
+				t.Fatalf("composer duplicated or frame height changed in %q", lang.code)
+			}
+		}
+
+		reopened := tui.NewModel(orch, hooks)
+		reopened.Update(size)
+		if !strings.Contains(ansi.Strip(reopened.View()), lang.placeholder) {
+			t.Fatalf("language %q was lost on reopen", lang.code)
+		}
 	}
 }

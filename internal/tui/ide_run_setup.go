@@ -29,14 +29,14 @@ type ideRunSetupMsg struct {
 
 func (m *Model) startIDERunSetup(args []string) tea.Cmd {
 	if len(args) > 1 {
-		m.appendLog("Run settings", "Usage: /runsettings [language]")
+		m.appendLog(uiText("run_settings"), uiText("usage_runsettings_language"))
 		return nil
 	}
 	m.ideRunSetup = &ideRunSetup{}
 	if len(args) == 1 {
 		return m.advanceIDERunSetup(args[0])
 	}
-	m.appendLog("Run settings", "1/3  Language: "+strings.Join(ideRunLanguages(), ", ")+". Enter a language, or Esc to cancel.")
+	m.appendLog(uiText("run_settings"), uiText("1_3_language")+strings.Join(ideRunLanguages(), ", ")+". Enter a language, or Esc to cancel.")
 	m.setActiveInputValue("python")
 	return nil
 }
@@ -50,7 +50,7 @@ func (m *Model) handleIDERunSetupKey(key tea.KeyMsg) tea.Cmd {
 	case tea.KeyEsc:
 		m.ideRunSetup = nil
 		m.resetActiveInput()
-		m.appendLog("Run settings", "Cancelled.")
+		m.appendLog(uiText("run_settings"), uiText("cancelled"))
 		m.syncLayout()
 		return nil
 	case tea.KeyEnter:
@@ -74,7 +74,7 @@ func (m *Model) advanceIDERunSetup(input string) tea.Cmd {
 	}
 	value := strings.TrimSpace(input)
 	if strings.ContainsFunc(value, unicode.IsControl) {
-		m.appendLog("Run settings", "Use a single line for this setting.")
+		m.appendLog(uiText("run_settings"), uiText("use_a_single_line_for"))
 		return nil
 	}
 	switch setup.step {
@@ -82,7 +82,7 @@ func (m *Model) advanceIDERunSetup(input string) tea.Cmd {
 		language := strings.ToLower(value)
 		languages := ideRunLanguages()
 		if !slices.Contains(languages, language) {
-			m.appendLog("Run settings", "Choose one of: "+strings.Join(languages, ", "))
+			m.appendLog(uiText("run_settings"), uiText("choose_one_of")+strings.Join(languages, ", "))
 			return nil
 		}
 		setup.language, setup.pending = language, true
@@ -97,11 +97,11 @@ func (m *Model) advanceIDERunSetup(input string) tea.Cmd {
 		}
 	case 1:
 		if value == "" {
-			m.appendLog("Run settings", "Enter an executable name or path.")
+			m.appendLog(uiText("run_settings"), uiText("enter_an_executable_name_or"))
 			return nil
 		}
 		setup.draft.Executable, setup.step = value, 2
-		m.appendLog("Run settings", "3/3  Flags for "+setup.language+". Use {file}, {file_no_ext}, or {output}. Enter saves.")
+		m.appendLog(uiText("run_settings"), uiText("3_3_flags_for")+setup.language+". Use {file}, {file_no_ext}, or {output}. Enter saves.")
 		m.setActiveInputValue(setup.draft.Flags)
 	case 2:
 		setup.pending = true
@@ -138,17 +138,17 @@ func (m *Model) finishIDERunSetup(msg ideRunSetupMsg) {
 	setup.pending = false
 	switch {
 	case msg.err != nil:
-		m.appendLog("Run settings", msg.err.Error())
+		m.appendLog(uiText("run_settings"), msg.err.Error())
 		if msg.saved {
 			m.setActiveInputValue(setup.draft.Flags)
 		}
 	case msg.saved:
 		m.ideRunSetup = nil
-		m.appendLog("Run settings", fmt.Sprintf("Saved %s execution settings.", setup.language))
+		m.appendLog(uiText("run_settings"), fmt.Sprintf(uiText("saved_s_execution_settings"), setup.language))
 	default:
 		setup.draft = msg.draft
 		setup.step = 1
-		m.appendLog("Run settings", "2/3  Executable for "+setup.language+". Enter continues.")
+		m.appendLog(uiText("run_settings"), uiText("2_3_executable_for")+setup.language+". Enter continues.")
 		m.setActiveInputValue(setup.draft.Executable)
 	}
 	m.syncLayout()

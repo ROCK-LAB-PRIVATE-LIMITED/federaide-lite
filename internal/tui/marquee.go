@@ -203,13 +203,13 @@ func (m *Model) renderToastLine(width int) string {
 	var badge string
 	switch m.toastType {
 	case toastSuccess:
-		badge = m.sty.ToastSuccess.Render("OKAY!")
+		badge = m.sty.ToastSuccess.Render(uiText("okay"))
 	case toastWarn:
-		badge = m.sty.ToastWarn.Render("WARN")
+		badge = m.sty.ToastWarn.Render(uiText("warn"))
 	case toastError:
-		badge = m.sty.ToastError.Render("ERROR")
+		badge = m.sty.ToastError.Render(uiText("error_174"))
 	default:
-		badge = m.sty.ToastInfo.Render("INFO")
+		badge = m.sty.ToastInfo.Render(uiText("info"))
 	}
 	prefix := badge + " "
 	if prefixWidth := ansi.StringWidth(prefix); prefixWidth < width {
@@ -251,7 +251,7 @@ func (m *Model) appendActivity(lines []string, width, rows int) []string {
 	}
 	if rows > 0 && m.appUpdate != nil {
 		j := m.appUpdate
-		lines = append(lines, m.renderDownload(width, "app-update", "Updating FED-LITE", j.started, j.progress.Bytes.Load(), j.progress.Total.Load()))
+		lines = append(lines, m.renderDownload(width, "app-update", uiText("updating_fed_lite"), j.started, j.progress.Bytes.Load(), j.progress.Total.Load()))
 	}
 	return lines
 }

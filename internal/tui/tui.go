@@ -596,6 +596,7 @@ type Model struct {
 
 func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 	initGS := config.LoadGlobalSettings()
+	setUILanguage(initGS.UILanguage)
 	SetChatWidthPercent(initGS.ChatWidthPercent)
 	SetChatAlignment(initGS.ChatAlignment)
 	ts := orch.Paths.LoadTeamSettings()
@@ -772,7 +773,7 @@ func (m *Model) maybeStartOnboarding() tea.Cmd {
 		if iphoneMode.Load() {
 			return m.startGuidedOnboarding(active.Name, false)
 		}
-		m.appendLog("Setup", fmt.Sprintf("Welcome to FED-LITE! Active agent '%s' needs an API key.\n  Configure agent: /edit_agent %s\n  Quick CLI: /edit_agent %s api_key <your-api-key>", active.Name, active.Name, active.Name))
+		m.appendLog(uiText("setup"), fmt.Sprintf(uiText("welcome_to_fed_lite_active"), active.Name, active.Name, active.Name))
 		m.syncLayout()
 	}
 	return nil
@@ -782,32 +783,32 @@ func (m *Model) refreshPromptAndSuggestions() {
 	m.syncInputFocus()
 	switch m.mode {
 	case modeUnlock:
-		m.passInput.Placeholder = "Master password (or reset:<new_password>)..."
+		m.passInput.Placeholder = uiText("master_password_or_reset_new")
 	case modeConfirm:
-		m.input.Placeholder = "y (allow) / n (deny) / comment..."
+		m.input.Placeholder = uiText("y_allow_n_deny_comment")
 
 	case modeClarify:
-		m.input.Placeholder = "Type response or use ↑/↓ + Enter..."
+		m.input.Placeholder = uiText("type_response_or_use_enter")
 	case modeDispatch:
-		m.input.Placeholder = "y (accept) / n (dismiss)"
+		m.input.Placeholder = uiText("y_accept_n_dismiss")
 	case modeTermInput:
 		if req, ok := m.activeReq.(termInputReqMsg); ok && req.isSecret {
-			m.passInput.Placeholder = "Terminal password (hidden, never sent to agent; Tab: defer; Esc: cancel)..."
+			m.passInput.Placeholder = uiText("terminal_password_hidden_never_sent")
 		} else {
-			m.input.Placeholder = "Terminal input (Enter: send to PTY; Tab: defer to agent; Esc: cancel)..."
+			m.input.Placeholder = uiText("terminal_input_enter_send_to")
 		}
 	case modeOnboarding:
 		m.input.Placeholder = ""
 		if m.onb != nil {
 			switch {
 			case m.onb.step == onbStepAPIKey && m.onb.usesOAuth():
-				m.input.Placeholder = "Enter or → to continue"
+				m.input.Placeholder = uiText("enter_or_to_continue")
 			case m.onb.step == onbStepAPIKey:
-				m.passInput.Placeholder = "API key (hidden)"
+				m.passInput.Placeholder = uiText("api_key_hidden")
 			}
 		}
 	default:
-		m.input.Placeholder = "Message, &file, &folder, @agent, @@parallel, @team, or /help  (Shift+Enter: newline)"
+		m.input.Placeholder = uiText("message_file_folder_agent_parallel")
 	}
 }
 
@@ -1187,10 +1188,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case idePreferencesSavedMsg:
 		if msg.err != nil && msg.revision == m.idePreferencesRevision {
 			if m.ide != nil {
-				m.ide.message = "IDE preference save failed: " + msg.err.Error()
+				m.ide.message = uiText("ide_preference_save_failed") + msg.err.Error()
 				return m, nil
 			}
-			return m, m.showToast(toastError, "IDE preference save failed: "+msg.err.Error())
+			return m, m.showToast(toastError, uiText("ide_preference_save_failed")+msg.err.Error())
 		}
 		return m, nil
 
@@ -1303,7 +1304,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Batch(refresh, m.watchIDETerminal(msg.terminal), resizeIDETerminal(msg.terminal, m.width, m.ideBodyRows(m.ideViewHeight())))
 			}
 		} else {
-			s.message = "Saved " + filepath.Base(s.disk.path)
+			s.message = uiText("saved") + filepath.Base(s.disk.path)
 		}
 		return m, refresh
 
@@ -1330,7 +1331,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				s.table, s.tableDraft = msg.table, nil
 				if !sameIDEDiskContent(msg.target, s.disk) {
 					s.tableDraft = &msg.target
-					s.message = "Restored in viewer · Ctrl+S Save"
+					s.message = uiText("restored_in_viewer_ctrl_s")
 				}
 				s.setIDEDiff(msg.change)
 			}
@@ -1465,11 +1466,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.embeddingDownload = memory.EmbeddingDownload{}
 			if msg.Err != nil {
 				if errors.Is(msg.Err, context.Canceled) {
-					return m, m.showToast(toastInfo, "Embedding download canceled · "+msg.Model)
+					return m, m.showToast(toastInfo, uiText("embedding_download_canceled")+msg.Model)
 				}
-				return m, m.showToast(toastError, "Embedding download failed · "+msg.Model+" · "+msg.Err.Error())
+				return m, m.showToast(toastError, uiText("embedding_download_failed")+msg.Model+" · "+msg.Err.Error())
 			}
-			return m, m.showToast(toastSuccess, "Embedding model downloaded · "+msg.Model)
+			return m, m.showToast(toastSuccess, uiText("embedding_model_downloaded")+msg.Model)
 		}
 		if m.embeddingDownload.Model != msg.Model {
 			m.downloadStarted = time.Now()
@@ -1828,7 +1829,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.onb.cancelAuth()
 		if msg.err != nil {
-			return m, m.showToast(toastError, "OAuth failed: "+msg.err.Error())
+			return m, m.showToast(toastError, uiText("oauth_failed")+msg.err.Error())
 		}
 		m.onb.authorized = true
 		return m, m.advanceOnboarding("")
@@ -1839,16 +1840,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.code != "" {
 			txt = fmt.Sprintf("Open %s and enter code: %s", msg.url, msg.code)
 		}
-		m.appendLog("OAuth", txt)
+		m.appendLog(uiText("oauth"), txt)
 		m.syncLayout()
 		return m, m.showToast(toastInfo, txt)
 
 	case oauthDoneMsg:
 		if msg.err != nil {
 			debuglog.Log("oauth failed: %s", debuglog.CompactErr(msg.err))
-			cmds = append(cmds, m.showToast(toastError, "OAuth failed: "+msg.err.Error()))
+			cmds = append(cmds, m.showToast(toastError, uiText("oauth_failed")+msg.err.Error()))
 		} else {
-			cmds = append(cmds, m.showToast(toastSuccess, "OAuth authorized"))
+			cmds = append(cmds, m.showToast(toastSuccess, uiText("oauth_authorized")))
 		}
 		m.syncLayout()
 		return m, tea.Batch(cmds...)
@@ -1856,9 +1857,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case setupVerifiedMsg:
 		if msg.err != nil {
 			debuglog.Log("agent verify failed agent=%s err=%s", msg.agentName, debuglog.CompactErr(msg.err))
-			cmds = append(cmds, m.showToast(toastWarn, "Saved "+msg.agentName+" (verify failed)"))
+			cmds = append(cmds, m.showToast(toastWarn, uiText("saved")+msg.agentName+" (verify failed)"))
 		} else {
-			cmds = append(cmds, m.showToast(toastSuccess, msg.agentName+" verified"))
+			cmds = append(cmds, m.showToast(toastSuccess, msg.agentName+uiText("verified")))
 		}
 		m.syncLayout()
 		return m, tea.Batch(cmds...)
@@ -2004,7 +2005,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.finalizeAllOnAbort()
 				m.refreshPromptAndSuggestions()
 				m.syncLayout()
-				return m, m.showToast(toastWarn, "Aborted active tasks")
+				return m, m.showToast(toastWarn, uiText("aborted_active_tasks"))
 			}
 			if m.reindex != nil {
 				m.reindex.canceling = true
@@ -2041,7 +2042,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				newMode := m.orch.CycleMode()
 				m.refreshPromptAndSuggestions()
 				m.syncLayout()
-				return m, m.showToast(toastInfo, "Mode: "+friendlyMode(newMode))
+				return m, m.showToast(toastInfo, uiText("mode")+friendlyMode(newMode))
 			}
 
 		case "ctrl+g":
@@ -2059,7 +2060,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.orch.SelectAgent(all[idx].Name)
 					m.refreshPromptAndSuggestions()
 					m.syncLayout()
-					return m, m.showToast(toastInfo, "Agent: "+all[idx].Name)
+					return m, m.showToast(toastInfo, uiText("agent_055")+all[idx].Name)
 				}
 			}
 
@@ -2098,12 +2099,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					req.replyCh <- termInputReply{action: "abort"}
 					m.popNextInteractiveReq()
 					m.syncLayout()
-					return m, m.showToast(toastWarn, "Canceled terminal command")
+					return m, m.showToast(toastWarn, uiText("canceled_terminal_command"))
 				}
 				req.replyCh <- termInputReply{action: "delegate"}
 				m.popNextInteractiveReq()
 				m.syncLayout()
-				return m, m.showToast(toastInfo, "Deferred prompt to "+req.agent)
+				return m, m.showToast(toastInfo, uiText("deferred_prompt_to")+req.agent)
 			}
 		}
 
@@ -2528,7 +2529,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.overlay = overlayNone
 				m.refreshPromptAndSuggestions()
 				m.syncLayout()
-				return m, m.showToast(toastSuccess, "Active agent: "+chosen.Name)
+				return m, m.showToast(toastSuccess, uiText("active_agent")+chosen.Name)
 			}
 			m.overlay = overlayNone
 			return m, nil
@@ -2536,10 +2537,10 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.overlayCursor >= 0 && m.overlayCursor < len(m.agentList) {
 				chosen := m.agentList[m.overlayCursor]
 				if err := m.orch.Agents.SetDefaultAgentName(chosen.Name); err != nil {
-					return m, m.showToast(toastError, "Could not save the default agent: "+err.Error())
+					return m, m.showToast(toastError, uiText("could_not_save_the_default")+err.Error())
 				}
 				m.agentDefault = chosen.Name
-				return m, m.showToast(toastSuccess, "Default agent: "+chosen.Name)
+				return m, m.showToast(toastSuccess, uiText("default_agent")+chosen.Name)
 			}
 			return m, nil
 		case "e":
@@ -2582,11 +2583,11 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				chosen := m.sessionList[m.overlayCursor]
 				m.overlay = overlayNone
 				if err := m.orch.LoadChatFile(chosen.FilePath); err != nil {
-					return m, m.showToast(toastError, "Load failed: "+err.Error())
+					return m, m.showToast(toastError, uiText("load_failed")+err.Error())
 				}
 				m.refreshPromptAndSuggestions()
 				m.replayChat(true)
-				return m, m.showToast(toastSuccess, "Loaded: "+chosen.Title)
+				return m, m.showToast(toastSuccess, uiText("loaded")+chosen.Title)
 			}
 			m.overlay = overlayNone
 			return m, nil
@@ -2674,9 +2675,9 @@ func (m *Model) startFreshChat(noMemory bool) tea.Cmd {
 	m.orch.ClearAllContexts(noMemory)
 	m.resetChatView()
 	if noMemory {
-		return m.showToast(toastInfo, "Started new no-memory session")
+		return m.showToast(toastInfo, uiText("started_new_no_memory_session"))
 	}
-	return m.showToast(toastSuccess, "Started new session")
+	return m.showToast(toastSuccess, uiText("started_new_session"))
 }
 
 func (m *Model) resetChatAfterTeamSwitch() {
@@ -2756,8 +2757,8 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 		if strings.HasPrefix(trimmed, "reset:") {
 			newPwd := strings.TrimSpace(strings.TrimPrefix(trimmed, "reset:"))
 			if err := m.orch.Keystore.ResetFallbackKeystore(newPwd); err != nil {
-				m.appendLog("Keystore", "Reset failed: "+err.Error())
-				return m.showToast(toastError, "Reset failed"), false
+				m.appendLog(uiText("keystore"), uiText("reset_failed_433")+err.Error())
+				return m.showToast(toastError, uiText("reset_failed_432")), false
 			}
 			m.mode = modeChat
 			m.items = m.initialChatItems()
@@ -2770,11 +2771,11 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 				m.ApplyResumeFlag(off)
 			}
 			m.refreshPromptAndSuggestions()
-			return tea.Batch(m.showToast(toastSuccess, "Keystore reset & unlocked"), oCmd, m.loadMCPAfterUnlock()), false
+			return tea.Batch(m.showToast(toastSuccess, uiText("keystore_reset_unlocked")), oCmd, m.loadMCPAfterUnlock()), false
 		}
 		if err := m.orch.Keystore.Unlock(trimmed); err != nil {
-			m.appendLog("Keystore", "Unlock failed: "+err.Error())
-			return m.showToast(toastError, "Invalid password"), false
+			m.appendLog(uiText("keystore"), uiText("unlock_failed")+err.Error())
+			return m.showToast(toastError, uiText("invalid_password")), false
 		}
 		m.mode = modeChat
 		m.items = m.initialChatItems()
@@ -2787,7 +2788,7 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 			m.ApplyResumeFlag(off)
 		}
 		m.refreshPromptAndSuggestions()
-		return tea.Batch(m.showToast(toastSuccess, "Keystore unlocked"), oCmd, m.loadMCPAfterUnlock()), false
+		return tea.Batch(m.showToast(toastSuccess, uiText("keystore_unlocked")), oCmd, m.loadMCPAfterUnlock()), false
 
 	case modeConfirm:
 		req := m.activeReq.(confirmReqMsg)
@@ -2888,7 +2889,7 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 
 	m.appendUserPrompt(displayTrimmed)
 	if err := m.orch.SubmitPrompt(actualPrompt); err != nil {
-		m.appendLog("System", "Error: "+err.Error())
+		m.appendLog(uiText("system"), uiText("error_214")+err.Error())
 		return m.showToast(toastError, err.Error()), false
 	}
 	m.wasBusy = true
@@ -3182,9 +3183,9 @@ func (m *Model) toggleExpanded() tea.Cmd {
 	}
 	m.syncLayout()
 	if m.expanded {
-		return m.showToast(toastInfo, "Expanded tool outputs")
+		return m.showToast(toastInfo, uiText("expanded_tool_outputs"))
 	}
-	return m.showToast(toastInfo, "Collapsed tool outputs")
+	return m.showToast(toastInfo, uiText("collapsed_tool_outputs"))
 }
 
 func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
@@ -3204,7 +3205,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		name := strings.ToLower(args[0])
 		if !validThemeName(name) || len(args) != 1 {
-			return m.showToast(toastError, "Usage: /theme [name]"), false
+			return m.showToast(toastError, uiText("usage_theme_name")), false
 		}
 		if _, custom := m.customThemes[name]; !custom {
 			if _, ok := lookupTheme(name, nil); ok {
@@ -3246,12 +3247,12 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	case "/mouse":
 		m.mouseOn = !m.mouseOn
 		if m.mouseOn {
-			return tea.Batch(tea.EnableMouseCellMotion, m.showToast(toastInfo, "Mouse capture enabled")), false
+			return tea.Batch(tea.EnableMouseCellMotion, m.showToast(toastInfo, uiText("mouse_capture_enabled"))), false
 		}
 		if m.chatViewport != nil {
-			return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, "Mouse scroll disabled (terminal selection)")), false
+			return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, uiText("mouse_scroll_disabled_terminal_selection"))), false
 		}
-		return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, "Mouse capture disabled (native scrollback & selection)")), false
+		return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, uiText("mouse_capture_disabled_native_scrollback"))), false
 
 	case "/onboarding":
 		return m.startGuidedOnboarding(strings.Join(args, " "), true), false
@@ -3272,15 +3273,15 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/delete_agent":
 		if len(args) == 0 {
-			return m.showToast(toastWarn, "Usage: /delete_agent <name>"), false
+			return m.showToast(toastWarn, uiText("usage_delete_agent_name")), false
 		}
 		name := strings.Join(args, " ")
 		if len(m.orch.Agents.AllAgents()) <= 1 {
-			return m.showToast(toastError, "Cannot delete last agent"), false
+			return m.showToast(toastError, uiText("cannot_delete_last_agent")), false
 		}
 		a, ok := m.orch.Agents.GetAgent(name)
 		if !ok {
-			return m.showToast(toastError, "Agent not found: "+name), false
+			return m.showToast(toastError, uiText("agent_not_found_053")+name), false
 		}
 		m.orch.Agents.DeleteAgent(a.Name)
 		_ = m.orch.Keystore.SetAgentAPIKey(a.Name, false, "")
@@ -3290,9 +3291,23 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			m.orch.SelectAgent(next.Name)
 			m.refreshPromptAndSuggestions()
 		}
-		return m.showToast(toastSuccess, "Deleted "+a.Name), false
+		return m.showToast(toastSuccess, uiText("deleted")+a.Name), false
 
 	case "/settings":
+		if len(args) > 0 && strings.EqualFold(args[0], "language") {
+			if len(args) != 2 || !slices.Contains(uiLanguages, strings.ToLower(args[1])) {
+				return m.showToast(toastInfo, fmt.Sprintf(uiText("language_usage"), strings.Join(uiLanguages, ", "))), false
+			}
+			settings := config.LoadGlobalSettings()
+			settings.UILanguage = strings.ToLower(args[1])
+			if err := config.SaveGlobalSettings(settings); err != nil {
+				return m.showToast(toastError, fmt.Sprintf(uiText("language_save_failed"), err)), false
+			}
+			setUILanguage(settings.UILanguage)
+			m.refreshPromptAndSuggestions()
+			m.syncLayout()
+			return tea.Batch(tea.ClearScreen, m.showToast(toastSuccess, uiText("language_updated"))), false
+		}
 		if len(args) > 0 {
 			if strings.EqualFold(args[0], "animation") {
 				return m.handleAnimationSettings(args[1:]), false
@@ -3309,10 +3324,10 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		if len(args) == 1 {
 			if strings.EqualFold(args[0], "list") {
-				m.appendLog("Settings", formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
+				m.appendLog(uiText("settings"), formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
 				return nil, false
 			}
-			m.appendLog("Settings", formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory)+"\n\nUsage: /settings "+args[0]+" <value>")
+			m.appendLog(uiText("settings"), formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory)+uiText("usage_settings")+args[0]+" <value>")
 			return nil, false
 		}
 		if len(args) >= 2 {
@@ -3331,7 +3346,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 				}
 				if strings.HasPrefix(strings.ToLower(args[0]), "embedding_") && m.orch.Memory != nil {
 					st := m.orch.Memory.DiagnosticStatus()
-					m.appendLog("Memory", st.Format())
+					m.appendLog(uiText("memory"), st.Format())
 					if !st.Ready {
 						return m.showToast(toastWarn, msg+" — "+st.MissingReason), false
 					}
@@ -3343,7 +3358,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return m.showToast(toastError, msg), false
 		}
 		if iphoneMode.Load() {
-			m.appendLog("Settings", formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
+			m.appendLog(uiText("settings"), formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
 			return nil, false
 		}
 		return m.startSettingsForm(), false
@@ -3370,11 +3385,11 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return m.showToast(toastError, msg), false
 		}
 		m.syncLayout()
-		return m.showToast(toastSuccess, "Alignment: "+GetChatAlignment()), false
+		return m.showToast(toastSuccess, uiText("alignment")+GetChatAlignment()), false
 
 	case "/width":
 		if len(args) == 0 {
-			return m.showToast(toastInfo, fmt.Sprintf("Chat width: %d%% (usage: /width <20-100>)", GetChatWidthPercent())), false
+			return m.showToast(toastInfo, fmt.Sprintf(uiText("chat_width_d_usage_width"), GetChatWidthPercent())), false
 		}
 		raw := strings.TrimSuffix(strings.TrimSpace(args[0]), "%")
 		msg, ok := applyGlobalSettingKV("chat_width_percent", raw, nil)
@@ -3382,7 +3397,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return m.showToast(toastError, msg), false
 		}
 		m.syncLayout()
-		return m.showToast(toastSuccess, fmt.Sprintf("Chat width set to %s%%", raw)), false
+		return m.showToast(toastSuccess, fmt.Sprintf(uiText("chat_width_set_to_s"), raw)), false
 
 	case "/mcp":
 		return m.handleMCPCmd(args), false
@@ -3390,16 +3405,16 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	case "/arm":
 		newMode := m.orch.CycleMode()
 		m.refreshPromptAndSuggestions()
-		return m.showToast(toastInfo, "Mode: "+friendlyMode(newMode)), false
+		return m.showToast(toastInfo, uiText("mode")+friendlyMode(newMode)), false
 
 	case "/safe":
 		m.orch.SetMode(react.ModeSafe)
 		m.refreshPromptAndSuggestions()
-		return m.showToast(toastInfo, "Mode: SAFE"), false
+		return m.showToast(toastInfo, uiText("mode_safe")), false
 
 	case "/mode":
 		if len(args) == 0 {
-			return m.showToast(toastInfo, "Mode: "+friendlyMode(m.orch.Mode())), false
+			return m.showToast(toastInfo, uiText("mode")+friendlyMode(m.orch.Mode())), false
 		}
 		switch strings.ToLower(args[0]) {
 		case "safe", "plan":
@@ -3409,21 +3424,21 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		case "full", "full-auto", "execute":
 			m.orch.SetMode(react.ModeFullAuto)
 		default:
-			return m.showToast(toastWarn, "Usage: /mode <safe|semi|full>"), false
+			return m.showToast(toastWarn, uiText("usage_mode_safe_semi_full")), false
 		}
 		m.refreshPromptAndSuggestions()
-		return m.showToast(toastSuccess, "Mode: "+friendlyMode(m.orch.Mode())), false
+		return m.showToast(toastSuccess, uiText("mode")+friendlyMode(m.orch.Mode())), false
 
 	case "/select", "/select_agent":
 		if len(args) == 0 {
-			return m.showToast(toastWarn, "Usage: /select <agent_name>"), false
+			return m.showToast(toastWarn, uiText("usage_select_agent_name")), false
 		}
 		name := strings.Join(args, " ")
 		if m.orch.SelectAgent(name) {
 			m.refreshPromptAndSuggestions()
-			return m.showToast(toastSuccess, "Active agent: "+m.orch.ActiveAgent().Name), false
+			return m.showToast(toastSuccess, uiText("active_agent")+m.orch.ActiveAgent().Name), false
 		}
-		return m.showToast(toastError, "Agent not found: "+name), false
+		return m.showToast(toastError, uiText("agent_not_found_053")+name), false
 
 	case "/tools":
 		m.openToolPicker()
@@ -3454,7 +3469,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/backstory":
 		go m.orch.ForceUpdateAllBackstories(context.Background())
-		return m.showToast(toastInfo, "Updating backstories..."), false
+		return m.showToast(toastInfo, uiText("updating_backstories")), false
 
 	case "/load":
 		if len(args) == 0 {
@@ -3462,11 +3477,11 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if err := m.orch.LoadChatFile(strings.Join(args, " ")); err != nil {
-			return m.showToast(toastError, "Load error: "+err.Error()), false
+			return m.showToast(toastError, uiText("load_error")+err.Error()), false
 		}
 		m.refreshPromptAndSuggestions()
 		m.replayChat(true)
-		return m.showToast(toastSuccess, "Session loaded"), false
+		return m.showToast(toastSuccess, uiText("session_loaded")), false
 
 	case "/team", "/teams":
 		return m.handleTeamCmd(args), false
@@ -3482,13 +3497,13 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		m.refreshPromptAndSuggestions()
 		if m.orch.ActiveAgent().Name == "" {
-			return tea.Batch(m.showToast(toastSuccess, "Rolled back to "+target), m.maybeStartOnboarding()), false
+			return tea.Batch(m.showToast(toastSuccess, uiText("rolled_back_to")+target), m.maybeStartOnboarding()), false
 		}
-		return m.showToast(toastSuccess, "Rolled back to "+target), false
+		return m.showToast(toastSuccess, uiText("rolled_back_to")+target), false
 
 	case "/send_team":
 		if len(args) < 2 {
-			return m.showToast(toastWarn, "Usage: /send_team <target_team> <instruction> [&file...]"), false
+			return m.showToast(toastWarn, uiText("usage_send_team_target_team")), false
 		}
 		target := args[0]
 		var files []string
@@ -3510,12 +3525,12 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 
 	case "/skills":
 		ag := m.orch.ActiveAgent()
-		m.appendLog("Skills", memory.ListSkills(m.orch.Paths, ag.Name))
+		m.appendLog(uiText("skills"), memory.ListSkills(m.orch.Paths, ag.Name))
 		return nil, false
 
 	case "/memory":
 		ag := m.orch.ActiveAgent()
-		m.appendLog("Memory", memory.FormatPromptSections(m.orch.Paths, ag.Name, m.orch.Sessions.IsNoMemory()))
+		m.appendLog(uiText("memory"), memory.FormatPromptSections(m.orch.Paths, ag.Name, m.orch.Sessions.IsNoMemory()))
 		return nil, false
 
 	case "/inner_life", "/mood":
@@ -3540,7 +3555,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		m.wasBusy = true
 		m.idleTicks = 0
-		return m.showToast(toastInfo, "Consolidating memory..."), false
+		return m.showToast(toastInfo, uiText("consolidating_memory")), false
 
 	case "/reindex_memory", "/reindex_memories":
 		forceFresh := len(args) > 0 && (strings.EqualFold(args[0], "fresh") || strings.EqualFold(args[0], "reset") || strings.EqualFold(args[0], "--fresh"))
@@ -3553,51 +3568,12 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		return m.runOAuthCmd(mode), false
 
 	case "/help":
-		help := `Commands:
-  /theme [name]          Search themes with live preview
-  /agents                Interactive agent switcher & editor
-  /sessions              Browse & restore saved chat sessions
-  /onboarding [name]     Add an agent with guided provider, sign-in, and profile setup
-  /ide [path]            Open a file or browse a directory (Ctrl+B opens the workspace)
-  /runsettings [lang]    Configure IDE executables and flags
-  /edit_agent [name]     Configure an existing agent (or /edit_agent [agent] <key> <val>)
-  /delete_agent <name>   Delete an agent
-  /select <name>         Switch active agent (or press Ctrl+G)
-  /settings [list|k v]   Open global settings modal or inspect/set <key> <value> directly
-  /settings animation parameters [key ms]  Inspect or set text animation timings
-  /width [20-100]        Set chat block width percentage (default 80%)
-  /align [mode]          Cycle or set alignment (user_right|agents_right|both_left|both_right)
-  /mcp                  Edit MCP server JSON and refresh tools
-  /mcp <list|add|del|reload|enable|disable|safe_allow|safe_remove>
-  /tools                 Manage active agent tools (Ctrl+O)
-  /mode <safe|semi|full> Set permission mode (or press Ctrl+T)
-  /memory | /skills      Inspect active agent's core memory & skills
-  /inner_life | /mood    Inspect & tune 4-timescale emotions, drives, desires & sentiments
-  /consolidate           Consolidate and prune core memorylets
-  /reindex_memory        Re-index episodic memory DB (resumes automatically; pass fresh to reset)
-  /compress              Compress active agent conversation history
-  /redraw                Repaint the terminal and keep the current chat
-  /new                   Start a fresh chat (Ctrl+K)
-  /new_nomem             Start a no-memory chat (Ctrl+Shift+K)
-  /load [path]           Open the saved-chat picker (Ctrl+L) or load a path
-  /expand                Toggle expanded tool & thinking outputs (Ctrl+E)
-	  /copy                  Copy last AI response to clipboard (Ctrl+C)
-  /mouse                 Toggle mouse wheel scrolling vs terminal select
-  /backstory             Translate all agent backstories to 3rd person
-  /load <file.json>      Restore a saved session
-  /team <subcmd>         Manage teams, Git remotes & encrypted mesh relay
-  /send_team <t> <msg>   Send encrypted dispatch to a peer team
-  /rollback [N]          Roll back active team Git history by N commits
-  /oauth [device|local]  Authenticate ChatGPT OAuth (device flow default on iPhone)
-	  /update                Download and install the latest release for the next run
-	  /quit                  Purge checkpoints and exit (Ctrl+Q)
-	  Ctrl+A                 Cancel the active chat prompt
-	  Esc                    Jump to the latest message in the chat viewport`
-		m.appendLog("Help", help)
+		help := uiText("commands_theme_name_search_themes")
+		m.appendLog(uiText("help"), help)
 		return nil, false
 
 	default:
-		return m.showToast(toastWarn, "Unknown command: "+cmd), false
+		return m.showToast(toastWarn, uiText("unknown_command")+cmd), false
 	}
 }
 
@@ -3616,7 +3592,7 @@ func (m *Model) copyLastAIResponse() tea.Cmd {
 		}
 	}
 	if text == "" {
-		return m.showToast(toastWarn, "No AI response to copy")
+		return m.showToast(toastWarn, uiText("no_ai_response_to_copy"))
 	}
 	b64 := base64.StdEncoding.EncodeToString([]byte(text))
 	_, _ = fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\a", b64)
@@ -3632,7 +3608,7 @@ func (m *Model) copyLastAIResponse() tea.Cmd {
 		}
 	}(text)
 
-	return m.showToast(toastSuccess, "Copied last response")
+	return m.showToast(toastSuccess, uiText("copied_last_response"))
 }
 
 func (m *Model) handleMCPCmd(args []string) tea.Cmd {
@@ -3642,7 +3618,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 	if args[0] == "list" {
 		tools := m.orch.MCP.AllTools()
 		if len(tools) == 0 {
-			m.appendLog("MCP", "No MCP tools loaded. Use: /mcp add <name> <command> [args...]")
+			m.appendLog("MCP", uiText("no_mcp_tools_loaded_use"))
 			return nil
 		}
 		var sb strings.Builder
@@ -3667,10 +3643,10 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 
 	case "add", "del":
 		if args[0] == "add" && len(args) < 3 {
-			return m.showToast(toastWarn, "Usage: /mcp add <server_name> <command_or_url> [args...]")
+			return m.showToast(toastWarn, uiText("usage_mcp_add_server_name"))
 		}
 		if len(args) < 2 {
-			return m.showToast(toastWarn, "Usage: /mcp del <server_name>")
+			return m.showToast(toastWarn, uiText("usage_mcp_del_server_name"))
 		}
 		orch := m.orch
 		team := orch.Paths.TeamDir()
@@ -3691,12 +3667,12 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 
 	case "enable", "disable", "safe_allow", "safe_remove":
 		if len(args) < 2 {
-			return m.showToast(toastWarn, "Usage: /mcp "+args[0]+" <tool_name>")
+			return m.showToast(toastWarn, uiText("usage_mcp")+args[0]+" <tool_name>")
 		}
 		toolName := args[1]
 		ag := m.orch.ActiveAgent()
 		if _, ok := m.orch.MCP.GetTool(toolName); !ok {
-			return m.showToast(toastWarn, "Use the scoped tool ID from /mcp list, or open /tools.")
+			return m.showToast(toastWarn, uiText("use_the_scoped_tool_id"))
 		}
 		switch args[0] {
 		case "enable":
@@ -3716,13 +3692,13 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 		}
 
 		if err := m.orch.Agents.SaveAgent(ag); err != nil {
-			return m.showToast(toastError, "Failed to update agent: "+err.Error())
+			return m.showToast(toastError, uiText("failed_to_update_agent")+err.Error())
 		}
 		m.orch.SelectAgent(ag.Name)
-		return m.showToast(toastSuccess, fmt.Sprintf("Updated %s (%s)", toolName, args[0]))
+		return m.showToast(toastSuccess, fmt.Sprintf(uiText("updated_s_s"), toolName, args[0]))
 
 	default:
-		return m.showToast(toastWarn, "Usage: /mcp <list|add|del|reload|enable|disable|safe_allow|safe_remove>")
+		return m.showToast(toastWarn, uiText("usage_mcp_list_add_del"))
 	}
 }
 
@@ -3793,7 +3769,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			}
 		}
 		sb.WriteString("\nSubcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] | readme [text] | git <url> <user> <pat> | pull | push | sync | auto_merge | force_push | reset_remote | relay <url> <user> <pat> | psk [phrase] | peers | poll")
-		m.appendLog("Team", sb.String())
+		m.appendLog(uiText("team_553"), sb.String())
 		return nil
 	}
 
@@ -3802,7 +3778,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 	switch sub {
 	case "create":
 		if len(rest) < 1 {
-			return m.showToast(toastWarn, "Usage: /team create <name> [folder_or_path]")
+			return m.showToast(toastWarn, uiText("usage_team_create_name_folder"))
 		}
 		name := rest[0]
 		folder := ""
@@ -3816,15 +3792,15 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			folder = filepath.Join(config.SysDir(), "teams", folder)
 		}
 		if err := m.orch.SwitchTeam(folder, name); err != nil {
-			return m.showToast(toastError, "Create failed: "+err.Error())
+			return m.showToast(toastError, uiText("create_failed")+err.Error())
 		}
 		m.resetChatAfterTeamSwitch()
 		oCmd := m.maybeStartOnboarding()
-		return tea.Batch(m.showToast(toastSuccess, "Created & switched to "+name), oCmd)
+		return tea.Batch(m.showToast(toastSuccess, uiText("created_switched_to")+name), oCmd)
 
 	case "switch":
 		if len(rest) < 1 {
-			return m.showToast(toastWarn, "Usage: /team switch <name_or_path>")
+			return m.showToast(toastWarn, uiText("usage_team_switch_name_or"))
 		}
 		target := strings.Join(rest, " ")
 		gs := config.LoadGlobalSettings()
@@ -3841,23 +3817,23 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			resolvedPath = target
 		}
 		if err := m.orch.SwitchTeam(resolvedPath, resolvedName); err != nil {
-			return m.showToast(toastError, "Switch failed: "+err.Error())
+			return m.showToast(toastError, uiText("switch_failed")+err.Error())
 		}
 		m.resetChatAfterTeamSwitch()
 		if m.orch.ActiveAgent().Name == "" {
-			return tea.Batch(m.showToast(toastSuccess, "Team: "+m.orch.Paths.TeamName()), m.maybeStartOnboarding())
+			return tea.Batch(m.showToast(toastSuccess, uiText("team_556")+m.orch.Paths.TeamName()), m.maybeStartOnboarding())
 		}
-		return m.showToast(toastSuccess, "Team: "+m.orch.Paths.TeamName())
+		return m.showToast(toastSuccess, uiText("team_556")+m.orch.Paths.TeamName())
 
 	case "delete":
 		if len(rest) < 1 {
-			return m.showToast(toastWarn, "Usage: /team delete <name> [purge]")
+			return m.showToast(toastWarn, uiText("usage_team_delete_name_purge"))
 		}
 		target := rest[0]
 		purge := len(rest) > 1 && strings.EqualFold(rest[1], "purge")
 		gs := config.LoadGlobalSettings()
 		if len(gs.RegisteredTeams) <= 1 {
-			return m.showToast(toastError, "Cannot delete the only remaining team")
+			return m.showToast(toastError, uiText("cannot_delete_the_only_remaining"))
 		}
 		var delPath, delName string
 		var kept []config.TeamEntry
@@ -3870,11 +3846,11 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			kept = append(kept, t)
 		}
 		if delPath == "" {
-			return m.showToast(toastError, "Team not found: "+target)
+			return m.showToast(toastError, uiText("team_not_found")+target)
 		}
 		if delPath == m.orch.Paths.TeamDir() {
 			if err := m.orch.SwitchTeam(kept[0].Path, kept[0].Name); err != nil {
-				return m.showToast(toastError, "Switch failed: "+err.Error())
+				return m.showToast(toastError, uiText("switch_failed")+err.Error())
 			}
 			m.resetChatAfterTeamSwitch()
 			gs = config.LoadGlobalSettings()
@@ -3887,38 +3863,38 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			_ = os.RemoveAll(delPath)
 		}
 		if m.orch.ActiveAgent().Name == "" {
-			return tea.Batch(m.showToast(toastSuccess, "Deleted team "+delName), m.maybeStartOnboarding())
+			return tea.Batch(m.showToast(toastSuccess, uiText("deleted_team")+delName), m.maybeStartOnboarding())
 		}
-		return m.showToast(toastSuccess, "Deleted team "+delName)
+		return m.showToast(toastSuccess, uiText("deleted_team")+delName)
 
 	case "readme":
 		readmePath := filepath.Join(m.orch.Paths.TeamDir(), "README.md")
 		if len(rest) == 0 {
 			b, err := os.ReadFile(readmePath)
 			if err != nil {
-				m.appendLog("Team", "No README.md set for this team.")
+				m.appendLog(uiText("team_553"), uiText("no_readme_md_set_for"))
 				return nil
 			}
-			m.appendLog("Team", string(b))
+			m.appendLog(uiText("team_553"), string(b))
 			return nil
 		}
 		txt := strings.Join(rest, " ")
 		if err := os.WriteFile(readmePath, []byte(txt), 0o644); err != nil {
-			return m.showToast(toastError, "Write failed: "+err.Error())
+			return m.showToast(toastError, uiText("write_failed")+err.Error())
 		}
 		go mesh.PublishTeamManifest(m.orch.Paths, m.orch.Keystore, m.orch.Paths.TeamName(), txt, "", "", alertFn)
-		return m.showToast(toastSuccess, "Updated team README.md")
+		return m.showToast(toastSuccess, uiText("updated_team_readme_md"))
 
 	case "git":
 		if len(rest) < 3 {
 			u, usr, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog("Git", fmt.Sprintf("Current remote: %s\nUser: %s\nUsage: /team git <remote_url> <username> <pat>", u, usr))
+			m.appendLog(uiText("git"), fmt.Sprintf(uiText("current_remote_s_user_s"), u, usr))
 			return nil
 		}
 		if err := teamgit.SaveTeamGitCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
-			return m.showToast(toastError, "Save failed: "+err.Error())
+			return m.showToast(toastError, uiText("save_failed")+err.Error())
 		}
-		return m.showToast(toastSuccess, "Saved team Git remote & PAT")
+		return m.showToast(toastSuccess, uiText("saved_team_git_remote_pat"))
 
 	case "pull", "push", "sync", "auto_merge", "force_push", "reset_remote":
 		act := strings.ReplaceAll(sub, "_", "-")
@@ -3943,11 +3919,11 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 	case "relay":
 		if len(rest) < 3 {
 			u, usr, _ := mesh.GetRelayCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog("Mesh", fmt.Sprintf("Current relay: %s\nUser: %s\nUsage: /team relay <relay_url> <username> <pat>", u, usr))
+			m.appendLog(uiText("mesh"), fmt.Sprintf(uiText("current_relay_s_user_s"), u, usr))
 			return nil
 		}
 		if err := mesh.SaveRelayCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
-			return m.showToast(toastError, "Save failed: "+err.Error())
+			return m.showToast(toastError, uiText("save_failed")+err.Error())
 		}
 		return func() tea.Msg {
 			ok := mesh.AutoPublishManifest(m.orch.Paths, m.orch.Keystore, "", alertFn)
@@ -3963,14 +3939,14 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			if err != nil {
 				return m.showToast(toastError, err.Error())
 			}
-			m.appendLog("Mesh", "Current Channel PSK: "+seed)
+			m.appendLog(uiText("mesh"), uiText("current_channel_psk")+seed)
 			return nil
 		}
 		if err := mesh.SetSeed(m.orch.Paths, m.orch.Keystore, strings.Join(rest, " "), ""); err != nil {
 			return m.showToast(toastError, err.Error())
 		}
 		go mesh.AutoPublishManifest(m.orch.Paths, m.orch.Keystore, "", alertFn)
-		return m.showToast(toastSuccess, "Updated Channel PSK")
+		return m.showToast(toastSuccess, uiText("updated_channel_psk"))
 
 	case "peers":
 		return func() tea.Msg {
@@ -3989,10 +3965,10 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 
 	case "poll":
 		go m.orch.CheckMeshInbox()
-		return m.showToast(toastInfo, "Polling mesh relay inbox...")
+		return m.showToast(toastInfo, uiText("polling_mesh_relay_inbox"))
 
 	default:
-		return m.showToast(toastWarn, "Unknown /team subcommand: "+sub)
+		return m.showToast(toastWarn, uiText("unknown_team_subcommand")+sub)
 	}
 }
 
@@ -4017,19 +3993,19 @@ func (m *Model) renderHeader() string {
 			m.cachedMood = affect.GetMoodLabel(m.orch.Paths, ag, isNoMem, sid)
 			relSt := affect.GetReleaseStatus(m.orch.Paths, ag, "", nil, isNoMem, sid, m.orch.Agents.AllAgents())
 			if relSt.Available {
-				m.cachedRel = "✦ ready"
+				m.cachedRel = "release_ready"
 			} else if relSt.RecentActivation {
-				m.cachedRel = "✧ afterglow"
+				m.cachedRel = "release_afterglow"
 			} else {
 				m.cachedRel = ""
 			}
 			m.lastMoodAt = time.Now()
 		}
 		if m.cachedMood != "" {
-			moodChip = m.sty.HeaderSubtle.Italic(true).Render("[" + m.cachedMood + "]")
+			moodChip = m.sty.HeaderSubtle.Italic(true).Render("[" + localizedMood(m.cachedMood) + "]")
 		}
 		if m.cachedRel != "" {
-			relChip = lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Secondary)).Render(m.cachedRel)
+			relChip = lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Secondary)).Render(uiText(m.cachedRel))
 		}
 	}
 	modelPart := modelChip
@@ -4213,24 +4189,24 @@ func (m *Model) renderBottomArea() string {
 	var modeBadge string
 	switch m.orch.Mode() {
 	case react.ModeSafe:
-		modeBadge = m.sty.ModePlanBadge.Render("SAFE")
+		modeBadge = m.sty.ModePlanBadge.Render(uiText("badge_safe"))
 	case react.ModeSemiAuto:
-		modeBadge = m.sty.ModeSemiBadge.Render("SEMI")
+		modeBadge = m.sty.ModeSemiBadge.Render(uiText("badge_semi"))
 	case react.ModeFullAuto:
-		modeBadge = m.sty.ModeYoloBadge.Render("YOLO")
+		modeBadge = m.sty.ModeYoloBadge.Render(uiText("badge_yolo"))
 	}
 
 	helpPairs := []struct{ k, d string }{
-		{"ctrl+t", "mode"},
-		{"ctrl+g", "agent"},
-		{"ctrl+o", "tools"},
-		{"ctrl+b", "IDE"},
-		{"ctrl+e", "expand"},
-		{"ctrl+c", "copy"},
-		{"ctrl+k", "new"},
-		{"ctrl+l", "load"},
-		{"/theme", "themes"},
-		{"/help", "help"},
+		{"ctrl+t", uiText("shortcut_mode")},
+		{"ctrl+g", uiText("shortcut_agent")},
+		{"ctrl+o", uiText("shortcut_tools")},
+		{"ctrl+b", uiText("shortcut_ide")},
+		{"ctrl+e", uiText("shortcut_expand")},
+		{"ctrl+c", uiText("shortcut_copy")},
+		{"ctrl+k", uiText("shortcut_new")},
+		{"ctrl+l", uiText("shortcut_load")},
+		{"/theme", uiText("shortcut_themes")},
+		{"/help", uiText("shortcut_help")},
 	}
 	var hStr []string
 	for _, p := range helpPairs {
@@ -4287,14 +4263,14 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 	case overlayTheme:
 		filter := m.themeFilter
 		if filter == "" {
-			filter = "type to search"
+			filter = uiText("theme_filter_prompt")
 		}
 		modal := m.renderOverlayModal(
-			"Themes",
-			fmt.Sprintf("Filter · %s  (%d of %d)", filter, len(m.themeList), len(m.themeNames)),
+			uiText("themes"),
+			fmt.Sprintf(uiText("filter_s_d_of_d"), filter, len(m.themeList), len(m.themeNames)),
 			m.themeList,
 			m.overlayCursor,
-			"↑/↓ preview  ·  PgUp/PgDn page  ·  Enter apply  ·  Esc cancel",
+			uiText("theme_modal_keys"),
 			w, h,
 		)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
@@ -4304,22 +4280,25 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 		curr := m.orch.ActiveAgent().Name
 		for _, a := range m.agentList {
 			mark := " "
-			if a.Name == curr {
+			if a.Name == m.agentDefault {
 				mark = "*"
 			}
 			swatch := lipgloss.NewStyle().Foreground(lipgloss.Color(safeColor(a.Color))).Render("■")
 			name := a.Name
 			if a.Name == m.agentDefault {
-				name += " [default]"
+				name += uiText("agent_default_tag")
+			}
+			if a.Name == curr {
+				name += uiText("agent_active_tag")
 			}
 			rows = append(rows, fmt.Sprintf("%s %s %-14s  %s", mark, swatch, name, a.Model))
 		}
 		modal := m.renderOverlayModal(
-			"Agents",
-			"Select active agent, edit config, or create a new specialist",
+			uiText("agents"),
+			uiText("select_active_agent_edit_config"),
 			rows,
 			m.overlayCursor,
-			"↑/↓ move  •  d set default  •  enter select  •  e edit  •  n new  •  esc close",
+			uiText("agent_modal_keys"),
 			w, h,
 		)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
@@ -4346,11 +4325,11 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 			rows = append(rows, fmt.Sprintf("%-28s  %-10s  %s", title, s.Agent, s.ModTime))
 		}
 		modal := m.renderOverlayModal(
-			"Sessions",
-			"Restore a saved conversation from this team",
+			uiText("sessions"),
+			uiText("restore_a_saved_conversation_from"),
 			rows,
 			m.overlayCursor,
-			"↑/↓ move  •  enter load  •  esc close",
+			uiText("session_modal_keys"),
 			w, h,
 		)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
@@ -4444,7 +4423,7 @@ func (m *Model) View() string {
 	var visible []string
 	if first > 0 && maxLive >= 2 {
 		first++
-		notice := m.sty.ThinkingLabel.Render(fmt.Sprintf("… (%d earlier lines streaming — full output prints when done)", first))
+		notice := m.sty.ThinkingLabel.Render(fmt.Sprintf(uiText("d_earlier_lines_streaming_full"), first))
 		visible = append(visible, TruncateANSI(notice, w, "…"))
 	}
 	for i := first; i < len(liveLines); i++ {
@@ -4731,7 +4710,7 @@ func (m *Model) ApplyResumeFlag(offset int) {
 		return
 	}
 	if err := m.orch.ResumeLast(offset); err != nil {
-		m.appendLog("System", err.Error())
+		m.appendLog(uiText("system"), err.Error())
 		m.syncLayout()
 		return
 	}
@@ -4761,7 +4740,7 @@ func (m *Model) ApplyResumeFlag(offset int) {
 	}
 	m.refreshPromptAndSuggestions()
 	m.replayChat(true)
-	m.startupToast = m.showToast(toastSuccess, fmt.Sprintf("Resumed session (-r %d)", offset))
+	m.startupToast = m.showToast(toastSuccess, fmt.Sprintf(uiText("resumed_session_r_d"), offset))
 	m.syncLayout()
 }
 

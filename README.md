@@ -76,6 +76,18 @@ Choose **User Message Highlight** or **Agent Response Highlight** in `/settings`
 Each has an **Off** option and an **RGB picker**. User messages can also use the
 active theme. Open either picker directly with `/settings user_message_highlight_color` or `/settings agent_message_highlight_color`.
 
+### Interface language
+
+Use `/settings language bn` for Bengali, `/settings language hi` for Hindi, or
+`/settings language en` for English. The setting takes effect immediately and
+is saved for future sessions. Blank translations display the English text.
+
+The embedded catalog lives in `internal/tui/ui_text.csv`. To add a language,
+add a column named for its language code, enter its display name in the
+`language_name` row, and add translated cells. Preserve format placeholders
+such as `%s` and `%d`, and keep command and shortcut names executable.
+Rebuild to pick up catalog edits.
+
 ### Themes
 
 Run `/theme` and type to filter the list. Use the arrow keys to preview, Enter

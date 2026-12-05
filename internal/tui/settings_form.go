@@ -118,17 +118,17 @@ func (m *Model) startSettingsForm() tea.Cmd {
 	schema := affect.LoadAffectSchema(false)
 
 	embedOpts := []huh.Option[string]{
-		huh.NewOption("gemini-embedding-2 (Online Gemini)", "gemini-embedding-2"),
-		huh.NewOption("gemini-embedding-2-preview (Online Gemini)", "gemini-embedding-2-preview"),
-		huh.NewOption("gemini-embedding-001 (Online Gemini)", "gemini-embedding-001"),
-		huh.NewOption("text-embedding-3-small (Online OpenAI)", "text-embedding-3-small"),
-		huh.NewOption("text-embedding-3-large (Online OpenAI)", "text-embedding-3-large"),
-		huh.NewOption("all-MiniLM-L6-v2 (Local Offline, 384d)", "sentence-transformers/all-MiniLM-L6-v2"),
-		huh.NewOption("all-MiniLM-L12-v2 (Local Offline, 384d)", "sentence-transformers/all-MiniLM-L12-v2"),
-		huh.NewOption("LaBSE (Local Multilingual, 768d)", "setu4993/LaBSE"),
-		huh.NewOption("LEALLA-small (Local Multilingual, 192d)", "setu4993/LEALLA-small"),
-		huh.NewOption("LEALLA-base (Local Multilingual, 256d)", "setu4993/LEALLA-base"),
-		huh.NewOption("LEALLA-large (Local Multilingual, 512d)", "setu4993/LEALLA-large"),
+		huh.NewOption(uiText("gemini_embedding_2_online_gemini"), "gemini-embedding-2"),
+		huh.NewOption(uiText("gemini_embedding_2_preview_online"), "gemini-embedding-2-preview"),
+		huh.NewOption(uiText("gemini_embedding_001_online_gemini"), "gemini-embedding-001"),
+		huh.NewOption(uiText("text_embedding_3_small_online"), "text-embedding-3-small"),
+		huh.NewOption(uiText("text_embedding_3_large_online"), "text-embedding-3-large"),
+		huh.NewOption(uiText("all_minilm_l6_v2_local"), "sentence-transformers/all-MiniLM-L6-v2"),
+		huh.NewOption(uiText("all_minilm_l12_v2_local"), "sentence-transformers/all-MiniLM-L12-v2"),
+		huh.NewOption(uiText("labse_local_multilingual_768d"), "setu4993/LaBSE"),
+		huh.NewOption(uiText("lealla_small_local_multilingual_192d"), "setu4993/LEALLA-small"),
+		huh.NewOption(uiText("lealla_base_local_multilingual_256d"), "setu4993/LEALLA-base"),
+		huh.NewOption(uiText("lealla_large_local_multilingual_512d"), "setu4993/LEALLA-large"),
 	}
 	foundEmbed := false
 	for _, opt := range embedOpts {
@@ -199,28 +199,28 @@ func (m *Model) startSettingsForm() tea.Cmd {
 
 	sf.form = huh.NewForm(
 		huh.NewGroup(
-			huh.NewInput().Title("User Name").Value(&sf.userName),
-			huh.NewInput().Title("User Color").Value(&sf.userColor),
+			huh.NewInput().Title(uiText("user_name")).Value(&sf.userName),
+			huh.NewInput().Title(uiText("user_color")).Value(&sf.userColor),
 			huh.NewSelect[string]().
-				Title("Input Border").
+				Title(uiText("input_border")).
 				Options(
-					huh.NewOption("Double", config.InputBorderDouble),
-					huh.NewOption("Bold", config.InputBorderBold),
-					huh.NewOption("Thin Rounded", config.InputBorderRounded),
-					huh.NewOption("None", config.InputBorderNone),
+					huh.NewOption(uiText("double"), config.InputBorderDouble),
+					huh.NewOption(uiText("bold"), config.InputBorderBold),
+					huh.NewOption(uiText("thin_rounded"), config.InputBorderRounded),
+					huh.NewOption(uiText("none"), config.InputBorderNone),
 				).
 				Value(&sf.inputBorder),
 			huh.NewConfirm().
-				Title("Input Highlight").
-				Description("Use the theme background behind the input. Always on with no border.").
+				Title(uiText("input_highlight")).
+				Description(uiText("use_the_theme_background_behind")).
 				Affirmative("On").
 				Negative("Off").
 				Value(&sf.inputHighlight),
 			sf.highlightSelect(userHighlightTarget, m.sty.Palette.BgLessVisible),
 			sf.highlightSelect(agentHighlightTarget, m.sty.Palette.BgLessVisible),
 			huh.NewInput().
-				Title("Chat Width (%)").
-				Description("Percentage of terminal width for chat blocks (20–100, default 80).").
+				Title(uiText("chat_width")).
+				Description(uiText("percentage_of_terminal_width_for")).
 				Value(&sf.chatWidthPctStr).
 				Validate(func(s string) error {
 					n, err := strconv.Atoi(strings.TrimSpace(s))
@@ -230,144 +230,144 @@ func (m *Model) startSettingsForm() tea.Cmd {
 					return nil
 				}),
 			huh.NewSelect[string]().
-				Title("Chat Alignment").
-				Description("Position of user vs agent blocks (text stays left-aligned inside each block).").
+				Title(uiText("chat_alignment")).
+				Description(uiText("position_of_user_vs_agent")).
 				Options(
-					huh.NewOption("User Right, Agents Left (Default)", "user_right"),
-					huh.NewOption("User Left, Agents Right", "agents_right"),
-					huh.NewOption("Both Left", "both_left"),
-					huh.NewOption("Both Right", "both_right"),
+					huh.NewOption(uiText("user_right_agents_left_default_632"), "user_right"),
+					huh.NewOption(uiText("user_left_agents_right_630"), "agents_right"),
+					huh.NewOption(uiText("both_left"), "both_left"),
+					huh.NewOption(uiText("both_right"), "both_right"),
 				).
 				Value(&sf.chatAlignment),
 			huh.NewSelect[string]().
-				Title("Embedding Provider").
+				Title(uiText("embedding_provider")).
 				Options(
-					huh.NewOption("Disabled (Turn off semantic search)", "disabled"),
-					huh.NewOption("Auto (Infer from model/URL)", "auto"),
-					huh.NewOption("Local Offline (Cybertron)", "local"),
-					huh.NewOption("Google Gemini API", "gemini"),
-					huh.NewOption("OpenAI / Compatible API", "openai"),
+					huh.NewOption(uiText("disabled_turn_off_semantic_search"), "disabled"),
+					huh.NewOption(uiText("auto_infer_from_model_url"), "auto"),
+					huh.NewOption(uiText("local_offline_cybertron"), "local"),
+					huh.NewOption(uiText("google_gemini_api"), "gemini"),
+					huh.NewOption(uiText("openai_compatible_api"), "openai"),
 				).
 				Value(&sf.embeddingProvider),
 			huh.NewSelect[string]().
-				Title("Embedding Model (Episodic Memory)").
+				Title(uiText("embedding_model_episodic_memory")).
 				Options(embedOpts...).
 				Height(7).
 				Value(&sf.embeddingModel),
 			huh.NewInput().
-				Title("Embedding Base URL (Optional)").
+				Title(uiText("embedding_base_url_optional")).
 				Placeholder("Default: Google Gemini or OpenAI endpoint").
 				Value(&sf.embeddingBaseURL),
 			huh.NewInput().
-				Title("Embedding API Key (Online Models)").
+				Title(uiText("embedding_api_key_online_models")).
 				EchoMode(huh.EchoModePassword).
 				Value(&sf.embeddingAPIKey),
 			huh.NewSelect[string]().
-				Title("Tool Result Visibility (Intercom)").
+				Title(uiText("tool_result_visibility_intercom")).
 				Options(
-					huh.NewOption("Private (Token Efficient Stub)", "private"),
-					huh.NewOption("Public (Broadcast Full Output)", "public"),
+					huh.NewOption(uiText("private_token_efficient_stub"), "private"),
+					huh.NewOption(uiText("public_broadcast_full_output"), "public"),
 				).
 				Value(&sf.toolResultVisibility),
 			huh.NewSelect[string]().
-				Title("Pre-Compress Mode").
+				Title(uiText("pre_compress_mode")).
 				Options(
-					huh.NewOption("Self (Agent's own model)", "self"),
-					huh.NewOption("Borrow (Delegate to last responder)", "borrow"),
+					huh.NewOption(uiText("self_agent_s_own_model"), "self"),
+					huh.NewOption(uiText("borrow_delegate_to_last_responder"), "borrow"),
 				).
 				Value(&sf.precompressMode),
 			huh.NewInput().
-				Title("Keep Verbatim Count").
+				Title(uiText("keep_verbatim_count")).
 				Value(&sf.keepVerbatimStr).
 				Validate(intValidator(1)),
 			huh.NewConfirm().
-				Title("Use OS Keychain?").
-				Description("Disable to force the Argon2id encrypted file keystore directly.").
+				Title(uiText("use_os_keychain")).
+				Description(uiText("disable_to_force_the_argon2id")).
 				Affirmative("Yes").
 				Negative("Encrypted File").
 				Value(&sf.useOSKeychain),
-		).Title("Page 1/5 · Identity, Memory & Context"),
+		).Title(uiText("page_1_5_identity_memory")),
 
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Search Provider").
+				Title(uiText("search_provider")).
 				Options(
-					huh.NewOption("DuckDuckGo (Built-in)", "duckduckgo"),
-					huh.NewOption("SearXNG Instance", "searxng"),
+					huh.NewOption(uiText("duckduckgo_built_in"), "duckduckgo"),
+					huh.NewOption(uiText("searxng_instance"), "searxng"),
 				).
 				Value(&sf.searchProvider),
 			huh.NewInput().
-				Title("SearXNG URL").
+				Title(uiText("searxng_url")).
 				Value(&sf.searxngURL),
 			huh.NewInput().
-				Title("Search Pacing Delay (Seconds)").
+				Title(uiText("search_pacing_delay_seconds")).
 				Value(&sf.searchPacingStr).
 				Validate(floatValidator(&fZero, nil)),
 			huh.NewInput().
-				Title("Max Web Search Results").
+				Title(uiText("max_web_search_results")).
 				Value(&sf.maxSearchStr).
 				Validate(intValidator(1)),
 			huh.NewInput().
-				Title("Scraper Max Size (Bytes)").
+				Title(uiText("scraper_max_size_bytes")).
 				Value(&sf.scraperMaxBytes).
 				Validate(intValidator(1024)),
 			huh.NewInput().
-				Title("Scraper Timeout (Seconds)").
+				Title(uiText("scraper_timeout_seconds")).
 				Value(&sf.scraperTimeoutStr).
 				Validate(floatValidator(&fPos, nil)),
 			huh.NewInput().
-				Title("Scraper Max Tokens").
+				Title(uiText("scraper_max_tokens")).
 				Value(&sf.scraperMaxTokStr).
 				Validate(intValidator(100)),
-		).Title("Page 2/5 · Web Search & Scraper"),
+		).Title(uiText("page_2_5_web_search")),
 
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Max API Retries").
+				Title(uiText("max_api_retries")).
 				Value(&sf.maxRetriesStr).
 				Validate(intValidator(1)),
 			huh.NewInput().
-				Title("API Retry Delay (Seconds)").
+				Title(uiText("api_retry_delay_seconds")).
 				Value(&sf.retryDelayStr).
 				Validate(floatValidator(&fPos, nil)),
 			huh.NewInput().
-				Title("Quota Retry Delay (Seconds)").
+				Title(uiText("quota_retry_delay_seconds")).
 				Value(&sf.quotaDelayStr).
 				Validate(floatValidator(&fPos, nil)),
 			huh.NewInput().
-				Title("Stream Retry Delay (Seconds)").
-				Description("Wait duration before retrying an interrupted/429 stream (default 75s).").
+				Title(uiText("stream_retry_delay_seconds")).
+				Description(uiText("wait_duration_before_retrying_an")).
 				Value(&sf.streamRetryStr).
 				Validate(floatValidator(&fPos, nil)),
 			huh.NewInput().
-				Title("Default Mesh Relay URL").
+				Title(uiText("default_mesh_relay_url")).
 				Value(&sf.meshRelayURL),
 			huh.NewInput().
-				Title("Mesh Poll Interval (Seconds)").
+				Title(uiText("mesh_poll_interval_seconds")).
 				Value(&sf.meshPollStr).
 				Validate(floatValidator(&fTen, nil)),
 			huh.NewInput().
-				Title("Mesh Dispatch Wait (Seconds)").
+				Title(uiText("mesh_dispatch_wait_seconds")).
 				Value(&sf.meshDispatchStr).
 				Validate(intValidator(10)),
-		).Title("Page 3/5 · API Retries & Team Mesh"),
+		).Title(uiText("page_3_5_api_retries")),
 
 		huh.NewGroup(
-			huh.NewInput().Title("Max Acute Delta / Turn").Value(&sf.affMaxAcuteStr).Validate(floatValidator(&fPos, &fOne)),
-			huh.NewInput().Title("Max Drive Delta / Turn").Value(&sf.affMaxDriveStr).Validate(floatValidator(&fPos, &fOne)),
-			huh.NewInput().Title("Max Active Desires").Value(&sf.affMaxDesiresStr).Validate(intValidator(1)),
-			huh.NewInput().Title("Sentiments Prompt Limit").Value(&sf.affSentLimitStr).Validate(intValidator(1)),
-			huh.NewInput().Title("Salience Core Threshold").Value(&sf.affSalThreshStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Acute-to-Effective Weight").Value(&sf.affAcuteWStr).Validate(floatValidator(&fZero, nil)),
-			huh.NewInput().Title("Episodic Semantic Weight").Value(&sf.affEpSemStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Episodic Affect Weight").Value(&sf.affEpAffStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Episodic Salience Weight").Value(&sf.affEpSalStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("TTS Speed Max Offset").Value(&sf.affTTSOffStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Intercom Contagion Gain").Value(&sf.affContagionStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Loneliness Sadness Pull / Hr").Value(&sf.affLonelyPullStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Low-Purpose Sadness Pull / Hr").Value(&sf.affPurpPullStr).Validate(floatValidator(&fZero, &fOne)),
-			huh.NewInput().Title("Sentiment Bond Bias Cap").Value(&sf.affSentBiasStr).Validate(floatValidator(&fZero, &fOne)),
-		).Title("Page 4/5 · 4-Timescale Affect & Decay Limits"),
+			huh.NewInput().Title(uiText("max_acute_delta_turn")).Value(&sf.affMaxAcuteStr).Validate(floatValidator(&fPos, &fOne)),
+			huh.NewInput().Title(uiText("max_drive_delta_turn")).Value(&sf.affMaxDriveStr).Validate(floatValidator(&fPos, &fOne)),
+			huh.NewInput().Title(uiText("max_active_desires")).Value(&sf.affMaxDesiresStr).Validate(intValidator(1)),
+			huh.NewInput().Title(uiText("sentiments_prompt_limit")).Value(&sf.affSentLimitStr).Validate(intValidator(1)),
+			huh.NewInput().Title(uiText("salience_core_threshold")).Value(&sf.affSalThreshStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("acute_to_effective_weight")).Value(&sf.affAcuteWStr).Validate(floatValidator(&fZero, nil)),
+			huh.NewInput().Title(uiText("episodic_semantic_weight")).Value(&sf.affEpSemStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("episodic_affect_weight")).Value(&sf.affEpAffStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("episodic_salience_weight")).Value(&sf.affEpSalStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("tts_speed_max_offset")).Value(&sf.affTTSOffStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("intercom_contagion_gain")).Value(&sf.affContagionStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("loneliness_sadness_pull_hr")).Value(&sf.affLonelyPullStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("low_purpose_sadness_pull_hr")).Value(&sf.affPurpPullStr).Validate(floatValidator(&fZero, &fOne)),
+			huh.NewInput().Title(uiText("sentiment_bond_bias_cap")).Value(&sf.affSentBiasStr).Validate(floatValidator(&fZero, &fOne)),
+		).Title(uiText("page_4_5_4_timescale")),
 		sf.animationGroup(gs.Animation, "Page 5/5 · Animation Parameters"),
 	)
 	return m.openSettingsForm(sf)
@@ -514,9 +514,9 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	schema.Limits.SentimentBiasCap = gs.AffectSentimentBiasCap
 
 	if err := config.SaveGlobalSettings(gs); err != nil {
-		m.appendLog("Settings", "Save failed: "+err.Error())
+		m.appendLog(uiText("settings"), uiText("save_failed")+err.Error())
 		m.syncLayout()
-		return m.showToast(toastError, "Failed to save settings")
+		return m.showToast(toastError, uiText("failed_to_save_settings"))
 	}
 	m.applyChatAppearance(gs)
 	m.applyAnimationSettings(gs.Animation)
@@ -536,11 +536,11 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	if m.orch.Memory != nil {
 		st := m.orch.Memory.DiagnosticStatus()
 		if !st.Ready && !(st.ResolvedProvider == "local" && memory.LocalEmbeddingsDisabled()) {
-			m.appendLog("Memory", st.Format())
-			return m.showToast(toastWarn, "Settings saved ("+st.MissingReason+")")
+			m.appendLog(uiText("memory"), st.Format())
+			return m.showToast(toastWarn, uiText("settings_saved")+st.MissingReason+")")
 		}
 	}
-	return m.showToast(toastSuccess, "Saved global settings")
+	return m.showToast(toastSuccess, uiText("saved_global_settings"))
 }
 
 func (m *Model) renderSettingsFormOverlay(w, h int) string {
@@ -548,14 +548,14 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 		return ""
 	}
 	modalW, innerW, _ := m.huhModalBoxSize()
-	title := "Global Harness Settings"
+	title := uiText("global_harness_settings")
 	if m.settingsForm.animationOnly {
-		title = "Animation Parameters"
+		title = uiText("animation_parameters")
 	}
 	hdr := RenderGradient(title, m.sty.Palette.Primary, m.sty.Palette.Secondary) + " " +
 		RenderGradient("╱╱╱", m.sty.Palette.Secondary, m.sty.Palette.Accent)
 	rule := m.sty.Divider.Render(strings.Repeat("─", innerW))
-	footer := m.sty.DialogHint.Render("enter / tab next  •  shift+tab prev  •  esc cancel")
+	footer := m.sty.DialogHint.Render(uiText("enter_tab_next_shift_tab"))
 
 	body := hdr + "\n" + rule + "\n" + m.settingsForm.form.View() + "\n" + rule + "\n" + footer
 	modal := m.sty.DialogBox.Width(modalW).Render(body)

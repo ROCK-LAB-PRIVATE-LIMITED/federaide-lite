@@ -140,6 +140,8 @@ func clearTerminal() {
 
 // Bubble Tea writes the screen switch separately from the frame. Toggle
 // Kitty keyboard reporting on that screen's own stack to keep Ctrl+Shift+K.
+// Keep each renderer row on one physical row even when the terminal and Go
+// disagree on the cell width of a grapheme.
 type altScreenKeyboardOutput struct{ *os.File }
 
 func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
@@ -147,11 +149,11 @@ func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 	case ansi.SetAltScreenSaveCursorMode:
 		n, err := out.File.WriteString(s)
 		if err == nil {
-			_, err = out.File.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+			_, err = out.File.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
 		}
 		return n, err
 	case ansi.ResetAltScreenSaveCursorMode:
-		_, _ = out.File.WriteString(ansi.PopKittyKeyboard(1))
+		_, _ = out.File.WriteString(ansi.PopKittyKeyboard(1) + ansi.SetModeAutoWrap)
 	}
 	return out.File.WriteString(s)
 }

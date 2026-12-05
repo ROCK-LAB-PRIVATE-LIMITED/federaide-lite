@@ -286,7 +286,7 @@ func (m *Model) finishThemeRefresh(msg themeRefreshMsg) tea.Cmd {
 		return nil
 	}
 	if err := msg.problems[msg.name]; err != nil {
-		return m.showToast(toastError, fmt.Sprintf("Theme %s: %v", msg.name, err))
+		return m.showToast(toastError, fmt.Sprintf(uiText("theme_s_v"), msg.name, err))
 	}
 	return m.saveTheme(msg.name)
 }
@@ -319,14 +319,14 @@ func (m *Model) appendThemeFilter(text string) {
 func (m *Model) saveTheme(name string) tea.Cmd {
 	palette, ok := lookupTheme(name, m.customThemes)
 	if !ok {
-		return m.showToast(toastError, "Theme not found: "+name)
+		return m.showToast(toastError, uiText("theme_not_found")+name)
 	}
 	ts := m.orch.Paths.LoadTeamSettings()
 	ts.Theme = palette.Name
 	if err := m.orch.Paths.SaveTeamSettings(ts); err != nil {
-		return m.showToast(toastError, "Could not save theme: "+err.Error())
+		return m.showToast(toastError, uiText("could_not_save_theme")+err.Error())
 	}
 	m.applyThemePalette(palette)
 	m.syncLayout()
-	return m.showToast(toastSuccess, "Theme: "+palette.Name)
+	return m.showToast(toastSuccess, uiText("theme")+palette.Name)
 }

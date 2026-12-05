@@ -42,12 +42,12 @@ func (j *reindexJob) update(p memory.ReindexProgress) {
 
 func (m *Model) startReindex(fresh bool) tea.Cmd {
 	if m.reindex != nil {
-		return m.showToast(toastWarn, "Re-indexing is already running")
+		return m.showToast(toastWarn, uiText("re_indexing_is_already_running"))
 	}
 	engine := m.orch.Memory
 	status := engine.DiagnosticStatus()
 	if !status.Ready {
-		m.appendLog("Memory", status.Format())
+		m.appendLog(uiText("memory"), status.Format())
 		return m.showToast(toastError, status.MissingReason)
 	}
 

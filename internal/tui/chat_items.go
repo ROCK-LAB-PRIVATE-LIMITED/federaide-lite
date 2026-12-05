@@ -367,7 +367,7 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 			tLines := strings.Split(renderedThink, "\n")
 			if !expanded && len(tLines) > 8 {
 				hidden := len(tLines) - 8
-				tLines = append(tLines[len(tLines)-8:], sty.ThinkingLabel.Render(fmt.Sprintf("… (%d earlier thinking lines hidden — ctrl+e to expand)", hidden)))
+				tLines = append(tLines[len(tLines)-8:], sty.ThinkingLabel.Render(fmt.Sprintf(uiText("d_earlier_thinking_lines_hidden"), hidden)))
 			}
 			thinkBar := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMostSubtle)).Render("┆ ")
 			a.cachedThinkOut = prefixBorderLines(strings.Join(tLines, "\n"), thinkBar)
@@ -683,12 +683,12 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 	var body []chatLine
 	switch t.Status {
 	case ToolStatusQueued:
-		body = append(body, chatLine{text: sty.ToolCanceled.Render("Queued (waiting for previous tool)…")})
+		body = append(body, chatLine{text: sty.ToolCanceled.Render(uiText("queued_waiting_for_previous_tool"))})
 	case ToolStatusAwaitingPermission:
 		if t.WaitLabel != "" {
-			body = append(body, chatLine{text: sty.ToolWarnTag.Render("INPUT") + " " + t.Anim.Render()})
+			body = append(body, chatLine{text: sty.ToolWarnTag.Render(uiText("input")) + " " + t.Anim.Render()})
 		} else {
-			body = append(body, chatLine{text: sty.ToolWarnTag.Render("PENDING") + " " + sty.DialogHint.Render("Awaiting approval…") + " " + t.Anim.Render()})
+			body = append(body, chatLine{text: sty.ToolWarnTag.Render(uiText("pending")) + " " + sty.DialogHint.Render(uiText("awaiting_approval")) + " " + t.Anim.Render()})
 		}
 	case ToolStatusRunning:
 		body = append(body, chatLine{text: t.Anim.Render()})
@@ -701,10 +701,10 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 		}
 		body = append(body, t.cachedBodyOut...)
 	case ToolStatusCanceled:
-		body = append(body, chatLine{text: sty.ToolCanceled.Render("Canceled.")})
+		body = append(body, chatLine{text: sty.ToolCanceled.Render(uiText("canceled"))})
 	case ToolStatusError:
 		summary := strings.TrimSpace(safeChatText(summary))
-		tag := sty.ToolErrTag.Render("ERROR")
+		tag := sty.ToolErrTag.Render(uiText("error_174"))
 		style := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgSubtle))
 		if strings.Contains(summary, "\n") {
 			body = append(body, chatLine{text: tag})
@@ -752,7 +752,7 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 	footerStart := len(lines)
 	if exitError != "" {
 		const padding = "    "
-		label := sty.ToolError.Render("EXIT_ERROR:")
+		label := sty.ToolError.Render(uiText("exit_error"))
 		prefix := padding + label + " "
 		if cw-ansi.StringWidth(prefix) < 4 {
 			lines = append(lines, chatLine{text: padding + label})
@@ -828,7 +828,7 @@ func (s *SystemLogItem) Render(sty Styles, width int, _ bool) string {
 	cw := capChatWidth(width)
 	hdr := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.Info)).Bold(true).Render(oneLine(safeChatText(s.Source)))
 	if strings.EqualFold(s.Source, "SECURITY") {
-		hdr = sty.ToastError.Render("SECURITY")
+		hdr = sty.ToastError.Render(uiText("security"))
 	}
 	text := safeChatText(s.Text)
 	if _, pair := splitLogField(text); pair || strings.Contains(text, "\n") {

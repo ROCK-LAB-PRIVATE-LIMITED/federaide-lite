@@ -107,7 +107,7 @@ func LoadSessionEntries(paths *config.Paths) []SessionEntry {
 				title = sid
 			}
 			if pair.noMem {
-				title += " [nomem]"
+				title += uiText("nomem")
 			}
 			all = append(all, rawStat{
 				entry: SessionEntry{
@@ -183,7 +183,7 @@ func (m *Model) renderOverlayModal(title, subtitle string, rows []string, cursor
 
 func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 	w := minInt(maxInt(24, width-4), 106)
-	hdr := sty.ToastWarn.Render("APPROVAL REQUIRED") + " " +
+	hdr := sty.ToastWarn.Render(uiText("approval_required")) + " " +
 		sty.ToolName.Render(req.agent+" → "+PrettyToolName(req.toolName))
 
 	var preview string
@@ -192,17 +192,17 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		fp, _ := req.args["filepath"].(string)
 		s, _ := req.args["search"].(string)
 		r, _ := req.args["replace"].(string)
-		preview = sty.DialogHint.Render("File: "+fp) + "\n" + RenderDiff(sty, s, r, w-6, false)
+		preview = sty.DialogHint.Render(uiText("file")+fp) + "\n" + RenderDiff(sty, s, r, w-6, false)
 	case "save_file":
 		fp, _ := req.args["filepath"].(string)
 		c, _ := req.args["content"].(string)
-		preview = sty.DialogHint.Render("File: "+fp) + "\n" + RenderCodePreview(sty, fp, c, w-6, 8, false)
+		preview = sty.DialogHint.Render(uiText("file")+fp) + "\n" + RenderCodePreview(sty, fp, c, w-6, 8, false)
 	case "read":
 		p, _ := req.args["path"].(string)
 		if p == "" {
 			p = "."
 		}
-		preview = sty.DialogHint.Render("Path: " + p)
+		preview = sty.DialogHint.Render(uiText("path") + p)
 	case "renderpdf":
 		outP, _ := req.args["output_path"].(string)
 		mdP, _ := req.args["markdown_path"].(string)
@@ -211,9 +211,9 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 			outP = "(default in workspace)"
 		}
 		if mdP != "" {
-			preview = sty.DialogHint.Render("Output: " + outP + "  •  Source: " + mdP)
+			preview = sty.DialogHint.Render(uiText("output") + outP + uiText("dialog_source") + mdP)
 		} else {
-			preview = sty.DialogHint.Render("Output: "+outP) + "\n" + RenderCodePreview(sty, "doc.md", mdTxt, w-6, 8, false)
+			preview = sty.DialogHint.Render(uiText("output")+outP) + "\n" + RenderCodePreview(sty, "doc.md", mdTxt, w-6, 8, false)
 		}
 	case "run_terminal_command":
 		cmd, _ := req.args["command"].(string)
@@ -223,7 +223,7 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		preview = RenderCodePreview(sty, "args.json", string(b), w-6, 8, false)
 	}
 
-	hint := sty.DialogHint.Render("Type 'y' to allow, 'n' to deny, or enter feedback to instruct the agent.")
+	hint := sty.DialogHint.Render(uiText("type_y_to_allow_n"))
 	return sty.DialogBox.
 		BorderForeground(lipgloss.Color(sty.Palette.Warning)).
 		Width(w).
@@ -233,7 +233,7 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed string, width int) string {
 	sty := m.sty
 	w := minInt(maxInt(24, width-4), 96)
-	hdr := sty.ToastInfo.Render("CLARIFICATION") + " " + sty.DialogTitle.Render(req.agent+" asks:")
+	hdr := sty.ToastInfo.Render(uiText("clarification")) + " " + sty.DialogTitle.Render(req.agent+uiText("asks"))
 
 	var body []string
 	body = append(body, hdr)
@@ -256,9 +256,9 @@ func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed stri
 			}
 			body = append(body, prefix+txtStyle.Render(opt))
 		}
-		body = append(body, "", sty.DialogHint.Render("Use ↑/↓ + Enter to pick an option, or type a custom response."))
+		body = append(body, "", sty.DialogHint.Render(uiText("use_enter_to_pick_an")))
 	} else {
-		body = append(body, "", sty.DialogHint.Render("Type your response and press Enter."))
+		body = append(body, "", sty.DialogHint.Render(uiText("type_your_response_and_press")))
 	}
 	return sty.DialogBox.
 		BorderForeground(lipgloss.Color(sty.Palette.Info)).
@@ -268,12 +268,12 @@ func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed stri
 
 func renderDispatchCard(sty Styles, req dispatchReqMsg, width int) string {
 	w := minInt(maxInt(24, width-4), 96)
-	hdr := sty.ToastInfo.Render("INCOMING TEAM DISPATCH") + " " + sty.DialogTitle.Render("from Team "+req.sender)
-	att := "No attachments"
+	hdr := sty.ToastInfo.Render(uiText("incoming_team_dispatch")) + " " + sty.DialogTitle.Render(uiText("from_team")+req.sender)
+	att := uiText("no_attachments")
 	if len(req.attachments) > 0 {
 		att = fmt.Sprintf("Attachments (%d): %s", len(req.attachments), strings.Join(req.attachments, ", "))
 	}
-	hint := sty.DialogHint.Render("Press Enter or 'y' to accept & run, 'n' to dismiss (files preserved in .inbox_artifacts).")
+	hint := sty.DialogHint.Render(uiText("press_enter_or_y_to"))
 	return sty.DialogBox.
 		BorderForeground(lipgloss.Color(sty.Palette.Accent)).
 		Width(w).
@@ -282,13 +282,13 @@ func renderDispatchCard(sty Styles, req dispatchReqMsg, width int) string {
 
 func renderTerminalInputCard(sty Styles, req termInputReqMsg, width int) string {
 	w := minInt(maxInt(24, width-4), 100)
-	badge := sty.ToastInfo.Render("TERMINAL INPUT")
+	badge := sty.ToastInfo.Render(uiText("terminal_input"))
 	borderCol := sty.Palette.Info
-	hint := "Enter: send to terminal (empty Enter sends newline)  •  Tab: defer to agent  •  Esc: cancel"
+	hint := uiText("enter_send_to_terminal_empty")
 	if req.isSecret {
-		badge = sty.ToastWarn.Render("TERMINAL PASSWORD")
+		badge = sty.ToastWarn.Render(uiText("terminal_password"))
 		borderCol = sty.Palette.Warning
-		hint = "Hidden entry — sent directly to PTY, NEVER shared with agent  •  Tab: defer to agent  •  Esc: cancel"
+		hint = uiText("hidden_entry_sent_directly_to")
 	}
 	hdr := badge + "  " + sty.ToolName.Render(req.agent+" → "+req.command) + " " + sty.DialogHint.Render("["+req.sessionID+"]")
 	preview := RenderCodePreview(sty, "pty.txt", req.prompt, w-6, 8, false)
@@ -301,7 +301,7 @@ func renderTerminalInputCard(sty Styles, req termInputReqMsg, width int) string 
 func renderUnlockCard(sty Styles, width int) string {
 	w := minInt(maxInt(24, width-4), 84)
 	innerW := maxInt(16, w-6)
-	hdr := TruncateANSI(sty.ToastWarn.Render("KEYSTORE LOCKED")+" "+sty.DialogTitle.Render("Master Password Required"), innerW, "…")
+	hdr := TruncateANSI(sty.ToastWarn.Render(uiText("keystore_locked"))+" "+sty.DialogTitle.Render(uiText("master_password_required")), innerW, "…")
 	msg := "Enter your master password to unlock saved credentials.\nOr type 'reset:<new_password>' to initialize a fresh encrypted keystore."
 	return sty.DialogBox.
 		BorderForeground(lipgloss.Color(sty.Palette.Warning)).

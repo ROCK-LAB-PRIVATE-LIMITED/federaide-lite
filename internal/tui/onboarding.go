@@ -110,7 +110,7 @@ func (m *Model) startGuidedOnboarding(agentName string, isNew bool) tea.Cmd {
 		var exists bool
 		cfg, exists = m.orch.Agents.GetAgent(agentName)
 		if !exists {
-			return m.showToast(toastWarn, "Agent not found: "+agentName)
+			return m.showToast(toastWarn, uiText("agent_not_found_053")+agentName)
 		}
 		existingName = cfg.Name
 		apiKey = m.orch.Keystore.GetAgentAPIKey(cfg.Name, false)
@@ -209,7 +209,7 @@ func (m *Model) cancelGuidedOnboarding() tea.Cmd {
 	m.resetActiveInput()
 	m.refreshPromptAndSuggestions()
 	m.syncLayout()
-	return m.showToast(toastInfo, "Canceled onboarding. Run /onboarding to start again.")
+	return m.showToast(toastInfo, uiText("canceled_onboarding_run_onboarding_to"))
 }
 
 func (m *Model) handleOnboardingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
@@ -272,7 +272,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 	case onbStepProvider:
 		i, ok := onboardingProvider(value)
 		if !ok {
-			return m.showToast(toastWarn, "Choose a listed provider with Up/Down or its number")
+			return m.showToast(toastWarn, uiText("choose_a_listed_provider_with"))
 		}
 		if i != o.provider {
 			o.provider = i
@@ -286,7 +286,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 		delete(o.inputs, onbStepProvider)
 	case onbStepModel:
 		if value == "" {
-			return m.showToast(toastWarn, "Enter a model identifier")
+			return m.showToast(toastWarn, uiText("enter_a_model_identifier"))
 		}
 		o.draft.Model = value
 		if !o.usesCustomEndpoint() {
@@ -295,7 +295,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 	case onbStepBaseURL:
 		endpoint, err := url.Parse(value)
 		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
-			return m.showToast(toastWarn, "Enter an HTTP or HTTPS API base URL")
+			return m.showToast(toastWarn, uiText("enter_an_http_or_https"))
 		}
 		if strings.TrimRight(value, "/") != strings.TrimRight(o.draft.BaseURL, "/") {
 			o.apiKey = ""
@@ -313,7 +313,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 			case strings.EqualFold(value, "skip"):
 				o.apiKey = ""
 			case value == "":
-				return m.showToast(toastWarn, "Enter an API key or type skip")
+				return m.showToast(toastWarn, uiText("enter_an_api_key_or"))
 			default:
 				o.apiKey = value
 			}
@@ -321,11 +321,11 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 		}
 	case onbStepName:
 		if value == "" || strings.ContainsAny(value, "/\\:\r\n") {
-			return m.showToast(toastWarn, "Enter a name without path separators")
+			return m.showToast(toastWarn, uiText("enter_a_name_without_path"))
 		}
 		if o.existingName != "" {
 			if !strings.EqualFold(value, o.existingName) {
-				return m.showToast(toastWarn, "This setup is for "+o.existingName+". Use /onboarding to add a different agent.")
+				return m.showToast(toastWarn, uiText("this_setup_is_for")+o.existingName+". Use /onboarding to add a different agent.")
 			}
 			value = o.existingName
 		} else if err := m.orch.Agents.CheckNewAgentName(value); err != nil {
@@ -388,13 +388,13 @@ func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, he
 	if o.step >= onbStepAPIKey {
 		number--
 	}
-	header := sty.ToastInfo.Render(fmt.Sprintf("SETUP %d/6", number)) + " " + sty.DialogTitle.Render("Onboarding")
+	header := sty.ToastInfo.Render(fmt.Sprintf(uiText("setup_d_6"), number)) + " " + sty.DialogTitle.Render(uiText("onboarding"))
 
 	var title, hint string
 	var options []string
 	switch o.step {
 	case onbStepProvider:
-		title = "Provider"
+		title = uiText("provider")
 		active, ok := onboardingProvider(typed)
 		if !ok {
 			active = o.provider
@@ -409,42 +409,42 @@ func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, he
 				options = append(options, TruncateANSI("  "+label, innerW, "…"))
 			}
 		}
-		hint = "↑/↓ Choose a provider"
+		hint = uiText("choose_a_provider")
 	case onbStepModel:
-		title = "Model Name"
-		hint = "Use the provider's exact model identifier."
+		title = uiText("model_name")
+		hint = uiText("use_the_provider_s_exact")
 	case onbStepBaseURL:
-		title = "Custom API Endpoint"
-		hint = "Enter the OpenAI-compatible API base URL."
+		title = uiText("custom_api_endpoint")
+		hint = uiText("enter_the_openai_compatible_api")
 	case onbStepAPIKey:
-		title = "API Key"
-		hint = "Hidden input. Type skip to continue without a key."
+		title = uiText("api_key")
+		hint = uiText("hidden_input_type_skip_to")
 		if o.usesOAuth() {
 			title = "ChatGPT OAuth"
-			hint = "Continue to sign in with your browser."
+			hint = uiText("continue_to_sign_in_with")
 			switch {
 			case o.authorized:
-				hint = "Signed in. Continue to the agent profile."
+				hint = uiText("signed_in_continue_to_the")
 			case o.auth != nil && o.auth.url != "":
 				if o.auth.code != "" {
-					hint = "Code: " + o.auth.code + "\n" + o.auth.url
+					hint = uiText("code") + o.auth.code + "\n" + o.auth.url
 				} else {
 					hint = o.auth.url
 				}
 			case o.auth != nil:
-				hint = "Waiting for authorization…"
+				hint = uiText("waiting_for_authorization")
 			}
 		}
 	case onbStepName:
-		title = "Agent Name"
+		title = uiText("agent_name")
 		if o.existingName != "" {
-			hint = "Configuring this agent in place."
+			hint = uiText("configuring_this_agent_in_place")
 		}
 	case onbStepBackstory:
-		title = "Agent Backstory"
-		hint = "Shift+Enter adds a new line."
+		title = uiText("agent_backstory")
+		hint = uiText("shift_enter_adds_a_new")
 	case onbStepColor:
-		title = "Agent Color"
+		title = uiText("agent_color")
 		options = renderOnboardingColor(sty, o.colorPicker, o.draft.Name, innerW, height)
 	}
 
@@ -453,23 +453,23 @@ func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, he
 	if hint != "" {
 		body = append(body, sty.DialogHint.Width(innerW).Render(hint))
 	}
-	footer := "Ctrl+P Back  Enter Next  Esc Cancel"
+	footer := uiText("ctrl_p_back_enter_next")
 	if o.step == onbStepProvider {
-		footer = "Enter Next  Esc Cancel"
+		footer = uiText("enter_next_esc_cancel")
 	} else if o.step == onbStepColor {
 		if o.saving {
-			footer = "Saving agent…"
+			footer = uiText("saving_agent")
 		} else if o.colorPicker.channel < 0 {
-			footer = "↑/↓ Colors  Tab RGB\nCtrl+P Back  Enter Save  Esc Cancel"
+			footer = uiText("colors_tab_rgb_ctrl_p")
 		} else {
-			footer = "↑/↓ Channel  ←/→ Adjust  +/- Fine  Tab Colors\nCtrl+P Back  Enter Save  Esc Cancel"
+			footer = uiText("channel_adjust_fine_tab_colors")
 			if innerW < 44 {
-				footer = "↑/↓ RGB  ←/→ Adjust  Tab Colors\nCtrl+P Back  Enter Save"
+				footer = uiText("rgb_adjust_tab_colors_ctrl")
 			}
 		}
 	}
 	if o.step != onbStepProvider && o.step != onbStepColor && (!o.usesOAuth() || o.step != onbStepAPIKey) {
-		footer += "\n←/→ Move cursor"
+		footer += uiText("move_cursor")
 	}
 	body = append(body, sty.DialogHint.Width(innerW).Render(footer))
 	card := sty.DialogBox.Width(w)
@@ -521,7 +521,7 @@ func (m *Model) completeGuidedOnboarding(msg onboardingSavedMsg) tea.Cmd {
 	}
 	o.saving = false
 	if msg.err != nil {
-		return m.showToast(toastError, "Failed to save agent: "+msg.err.Error())
+		return m.showToast(toastError, uiText("failed_to_save_agent_227")+msg.err.Error())
 	}
 	draft := o.draft
 	verb := "Added"
@@ -535,7 +535,7 @@ func (m *Model) completeGuidedOnboarding(msg onboardingSavedMsg) tea.Cmd {
 		m.mode = modeChat
 		m.resetActiveInput()
 	}
-	m.appendLog("Setup", fmt.Sprintf("%s %s with %s.", verb, draft.Name, draft.Model))
+	m.appendLog(uiText("setup"), fmt.Sprintf(uiText("s_s_with_s"), verb, draft.Name, draft.Model))
 	m.refreshPromptAndSuggestions()
 	m.syncLayout()
 

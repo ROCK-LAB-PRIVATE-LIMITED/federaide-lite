@@ -67,7 +67,8 @@ const (
 )
 
 type GlobalSettings struct {
-	Animation AnimationSettings `json:"animation"`
+	UILanguage string            `json:"ui_language,omitempty"`
+	Animation  AnimationSettings `json:"animation"`
 
 	ActiveTeamDir                string      `json:"active_team_dir"`
 	RegisteredTeams              []TeamEntry `json:"registered_teams"`

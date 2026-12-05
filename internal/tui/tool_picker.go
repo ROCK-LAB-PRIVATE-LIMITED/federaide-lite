@@ -145,19 +145,19 @@ func (m *Model) finishToolPickerSave(msg toolPickerSavedMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		m.toolPicker.saving = false
-		return m.showToast(toastError, "Could not save tools: "+msg.err.Error())
+		return m.showToast(toastError, uiText("could_not_save_tools")+msg.err.Error())
 	}
 	m.toolPicker, m.overlay = nil, overlayNone
 	m.refreshPromptAndSuggestions()
 	m.syncLayout()
-	return m.showToast(toastSuccess, "Tool permissions saved for "+msg.picker.agent)
+	return m.showToast(toastSuccess, uiText("tool_permissions_saved_for")+msg.picker.agent)
 }
 
 func (m *Model) renderToolPicker(w, h int) string {
 	p := m.toolPicker
 	global := "Disable all tools [A]: off"
 	if p.draft.DisableAllTools {
-		global = m.sty.ToolError.Render("Disable all tools [A]: on")
+		global = m.sty.ToolError.Render(uiText("disable_all_tools_a_on"))
 	}
 	rows := max(1, h-7)
 	start := min(p.offset, p.cursor)
@@ -189,7 +189,7 @@ func (m *Model) renderToolPicker(w, h int) string {
 		saveHint = "Saving…"
 	}
 	lines = append(lines, "", "✓ Safe   · Armed modes   ✗ Disabled",
-		m.rollLine("tools.shortcuts", "↑/↓ Move   Space Safe   D Disable", w, false), saveHint)
+		m.rollLine("tools.shortcuts", uiText("move_space_safe_d_disable"), w, false), saveHint)
 	for i, line := range lines {
 		lines[i] = TruncateANSI(line, w, "…")
 	}

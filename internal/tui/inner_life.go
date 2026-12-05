@@ -111,34 +111,34 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 	}
 
 	var lines []string
-	ctrlLine := fmt.Sprintf("Agent: %s  |  Axis: %s (%s)  |  Target: %s", ag.Name, selAxis.Label, selAxis.LayerGroup, selEntity)
+	ctrlLine := fmt.Sprintf(uiText("affect_axis_summary"), ag.Name, selAxis.Label, selAxis.LayerGroup, selEntity)
 	lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Info)).Bold(true).Render(ctrlLine))
 
 	if !info.Enabled {
-		reason := "Emotionless Mode"
+		reason := uiText("affect_emotionless")
 		if isNoMem {
-			reason = "No-Memory Mode"
+			reason = uiText("affect_no_memory")
 		}
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Error)).Bold(true).Render(fmt.Sprintf("Status: DISABLED (%s)", reason)))
-		lines = append(lines, m.sty.DialogHint.Render("Press 'e' to enable emotions on this agent (in persistent sessions)."))
+		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Error)).Bold(true).Render(fmt.Sprintf(uiText("status_disabled_s"), reason)))
+		lines = append(lines, m.sty.DialogHint.Render(uiText("press_e_to_enable_emotions")))
 	} else {
 		effW := affect.GetAcuteEffectiveWeight(&info.Schema)
 		modeTag := ""
 		if isNoMem {
-			modeTag = " [No-Memory Ephemeral]"
+			modeTag = uiText("affect_ephemeral")
 		}
 		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Accent)).Bold(true).Render(
-			fmt.Sprintf("Mood: %s%s  |  Salience: %.2f", info.MoodLabel, modeTag, info.Salience),
+			fmt.Sprintf(uiText("mood_s_s_salience_2f"), localizedMood(info.MoodLabel), modeTag, info.Salience),
 		))
 		lines = append(lines, m.sty.DialogHint.Render(
-			fmt.Sprintf("Expressiveness: %s  |  Sensitivity: %.2f  |  Resilience: %.2f",
+			fmt.Sprintf(uiText("expressiveness_s_sensitivity_2f_resilience"),
 				info.Expressiveness, info.Sensitivity, info.Resilience),
 		))
 		if info.NSFWEnabled {
 			if info.ReleaseStatus.Available {
 				lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Secondary)).Bold(true).Render(
-					fmt.Sprintf("Release Trigger: ✦ AVAILABLE toward %s (desire=%.2f)", info.ReleaseStatus.Target, info.ReleaseStatus.Desire),
+					fmt.Sprintf(uiText("release_trigger_available_toward_s"), info.ReleaseStatus.Target, info.ReleaseStatus.Desire),
 				))
 			} else if info.ReleaseStatus.RecentActivation {
 				ltgt := info.ReleaseStatus.LastReleaseTarget
@@ -146,16 +146,16 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 					ltgt = "partner"
 				}
 				lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Secondary)).Render(
-					fmt.Sprintf("Release Trigger: ✧ ACTIVATED (afterglow with %s)", ltgt),
+					fmt.Sprintf(uiText("release_trigger_activated_afterglow_with"), ltgt),
 				))
 			}
 		}
 		if info.State.LastSessionEndingContext != "" {
-			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Warning)).Italic(true).Render("Carryover: "+info.State.LastSessionEndingContext))
+			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Warning)).Italic(true).Render(uiText("carryover")+info.State.LastSessionEndingContext))
 		}
 
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Success)).Bold(true).Render("[Layers 1 & 2] Internal Weather (Self-Contained & Situational)"))
+		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Success)).Bold(true).Render(uiText("layers_1_2_internal_weather")))
 		type scItem struct {
 			eff  float64
 			ax   affect.AxisDef
@@ -202,11 +202,11 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 			lines = append(lines, m.sty.DialogHint.Render("      "+affect.PickAnchor(it.eff, it.ax.Anchors)))
 		}
 		if len(dormant) > 0 {
-			lines = append(lines, m.sty.DialogHint.Render("  Dormant (~0.00): "+strings.Join(dormant, ", ")))
+			lines = append(lines, m.sty.DialogHint.Render(uiText("dormant_0_00")+strings.Join(dormant, ", ")))
 		}
 
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Warning)).Bold(true).Render("[Layer 3] Homeostatic Drives & Needs"))
+		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Warning)).Bold(true).Render(uiText("layer_3_homeostatic_drives_needs")))
 		for _, ax := range info.Schema.Axes {
 			if ax.LayerGroup != "drive" {
 				continue
@@ -222,13 +222,13 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 		relAxes := affect.GetVisibleRelationalAxes(info.Schema, ag, isNoMem)
 		if len(relAxes) > 0 {
 			lines = append(lines, "")
-			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Info)).Bold(true).Render("[Relational Affect] Per-Entity Gradients"))
+			lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Info)).Bold(true).Render(uiText("relational_affect_per_entity_gradients")))
 			for _, ent := range ents {
 				rdata := info.State.Relations[ent]
 				if rdata == nil {
 					rdata = affect.MakeFreshRelation(info.Schema, 0)
 				}
-				lines = append(lines, lipgloss.NewStyle().Bold(true).Render("  Toward "+ent+":"))
+				lines = append(lines, lipgloss.NewStyle().Bold(true).Render(uiText("toward")+ent+":"))
 				for _, ax := range relAxes {
 					mVal := ax.Baseline
 					if v, ok := rdata.Mood[ax.ID]; ok {
@@ -249,7 +249,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 		}
 
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Secondary)).Bold(true).Render("[Layer 3b] Crystallized Desires"))
+		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Secondary)).Bold(true).Render(uiText("layer_3b_crystallized_desires")))
 		if len(info.State.Desires) > 0 {
 			for _, d := range info.State.Desires {
 				st := d.Status
@@ -259,11 +259,11 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 				lines = append(lines, fmt.Sprintf("  - [%s] (%s, urgency=%.2f, drive=%s): %s", d.ID, st, d.Urgency, d.LinkedDrive, d.Content))
 			}
 		} else {
-			lines = append(lines, m.sty.DialogHint.Render("  (No personal desires recorded yet.)"))
+			lines = append(lines, m.sty.DialogHint.Render(uiText("inner_life_no_desires")))
 		}
 
 		lines = append(lines, "")
-		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Primary)).Bold(true).Render("[Layer 4] Enduring Sentiments, Likes, Dislikes & Bonds"))
+		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Primary)).Bold(true).Render(uiText("layer_4_enduring_sentiments_likes")))
 		if len(info.Sentiments) > 0 {
 			for _, s := range info.Sentiments {
 				cat := s.Category
@@ -273,7 +273,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 				lines = append(lines, fmt.Sprintf("  - [%s] (%s -> %s | sal=%.2f, str=%.2f): %s", s.ID, cat, s.Target, s.Salience, s.Strength, s.Content))
 			}
 		} else {
-			lines = append(lines, m.sty.DialogHint.Render("  (No enduring sentiments formed yet.)"))
+			lines = append(lines, m.sty.DialogHint.Render(uiText("inner_life_no_sentiments")))
 		}
 	}
 
@@ -294,11 +294,11 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 	}
 
 	hdr := TruncateANSI(
-		RenderGradient("Inner Life & Affect Inspector", m.sty.Palette.Primary, m.sty.Palette.Secondary)+" "+
+		RenderGradient(uiText("inner_life_title"), m.sty.Palette.Primary, m.sty.Palette.Secondary)+" "+
 			RenderGradient("╱╱╱", m.sty.Palette.Secondary, m.sty.Palette.Accent),
 		innerW, "…",
 	)
-	footerText := "↑/↓ scroll • a/tab agent • ←/→ axis • t target • +/- nudge • s +6h • e emo • v voice • r reload • x reset • esc close"
+	footerText := uiText("inner_life_keys")
 	footer := m.sty.DialogHint.Width(innerW).Render(footerText)
 	footerH := len(strings.Split(footer, "\n"))
 	maxBodyLines := maxInt(4, h-(7+footerH))
@@ -416,19 +416,19 @@ func (m *Model) handleInnerLifeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "s":
 		affect.SimulateTimePassage(m.orch.Paths, ag, 6.0, isNoMem, sid)
 		m.syncLayout()
-		return m, m.showToast(toastInfo, "Simulated +6h offline evolution for "+ag.Name)
+		return m, m.showToast(toastInfo, uiText("simulated_6h_offline_evolution_for")+ag.Name)
 	case "r":
 		affect.LoadAffectSchema(true)
 		m.syncLayout()
-		return m, m.showToast(toastSuccess, "Reloaded affect_schema.json")
+		return m, m.showToast(toastSuccess, uiText("reloaded_affect_schema_json"))
 	case "x":
 		affect.ResetTransientState(m.orch.Paths, ag.Name, isNoMem, sid)
 		m.syncLayout()
-		return m, m.showToast(toastWarn, "Reset transient Layers 1-3 & relations for "+ag.Name)
+		return m, m.showToast(toastWarn, uiText("reset_transient_layers_1_3")+ag.Name)
 	case "e":
 		ag.EnableEmotions = !ag.EnableEmotions
 		saveAndRefreshAgent(ag)
-		return m, m.showToast(toastSuccess, fmt.Sprintf("%s emotions: %v", ag.Name, ag.EnableEmotions))
+		return m, m.showToast(toastSuccess, fmt.Sprintf(uiText("s_emotions_v"), ag.Name, ag.EnableEmotions))
 	case "v":
 		switch ag.EmotionalExpressiveness {
 		case "subtle":
@@ -439,7 +439,7 @@ func (m *Model) handleInnerLifeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			ag.EmotionalExpressiveness = "subtle"
 		}
 		saveAndRefreshAgent(ag)
-		return m, m.showToast(toastSuccess, fmt.Sprintf("%s expressiveness: %s", ag.Name, ag.EmotionalExpressiveness))
+		return m, m.showToast(toastSuccess, fmt.Sprintf(uiText("s_expressiveness_s"), ag.Name, ag.EmotionalExpressiveness))
 	}
 	return m, nil
 }

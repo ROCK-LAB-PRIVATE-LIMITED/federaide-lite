@@ -93,11 +93,11 @@ func (m *Model) openIDE(path string) tea.Cmd {
 		}
 	}
 	if len(m.ideScreens) >= limit {
-		return m.showToast(toastWarn, fmt.Sprintf("Close an IDE tab first (%d open)", limit))
+		return m.showToast(toastWarn, fmt.Sprintf(uiText("close_an_ide_tab_first"), limit))
 	}
 	screen := &ideScreen{path: textinput.New()}
 	screen.ctx, screen.cancel = context.WithCancel(context.Background())
-	screen.path.Placeholder = "Path relative to the workspace"
+	screen.path.Placeholder = uiText("path_relative_to_the_workspace")
 	screen.path.Prompt = "Path  "
 	screen.path.Width = max(1, m.width-8)
 	screen.path.CharLimit = 4096
@@ -149,13 +149,13 @@ func (m *Model) loadIDEFile(path string) tea.Cmd {
 	screen := m.ide
 	path = strings.TrimSpace(path)
 	if path == "" {
-		screen.message = "Enter a file path"
+		screen.message = uiText("enter_a_file_path")
 		return nil
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(m.orch.Paths.WorkspaceDir(), path)
 	}
-	screen.pending, screen.message = true, "Opening file…"
+	screen.pending, screen.message = true, uiText("opening_file")
 	limit := ideFileLimit()
 	loadPreferences := m.idePreferences == nil
 	return func() tea.Msg {
@@ -216,7 +216,7 @@ func (m *Model) saveIDE(run bool) tea.Cmd {
 	buffer := screen.buffer
 	if screen.diskConflict && !screen.confirmOverwrite {
 		screen.confirmOverwrite = true
-		screen.message = "File changed on disk. Ctrl+S again replaces it with your local version."
+		screen.message = uiText("file_changed_on_disk_ctrl")
 		return nil
 	}
 	disk, opened, draft := screen.disk, screen.opened, screen.tableDraft
@@ -226,14 +226,14 @@ func (m *Model) saveIDE(run bool) tea.Cmd {
 	overwrite := screen.confirmOverwrite && !run
 	screen.confirmOverwrite = false
 	if screen.diskConflict && !overwrite {
-		screen.message = "Resolve the disk change with Ctrl+S before running"
+		screen.message = uiText("resolve_the_disk_change_with")
 		return nil
 	}
 	width, height := max(1, m.width), max(1, m.ideBodyRows(m.ideViewHeight()))
 	team := m.orch.Paths.TeamDir()
-	screen.pending, screen.message = true, "Saving file…"
+	screen.pending, screen.message = true, uiText("saving_file")
 	if run {
-		screen.message = "Starting execution…"
+		screen.message = uiText("starting_execution")
 	}
 	return func() tea.Msg {
 		current, err := readIDEDiskFile(disk.path, ideFileLimit())
@@ -348,7 +348,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			return nil
 		case "ctrl+z", "ctrl+y":
 			if s.diskConflict {
-				s.message = "Local edits kept. Close the diff to edit the buffer."
+				s.message = uiText("local_edits_kept_close_the")
 				return nil
 			}
 		case "ctrl+s":
@@ -367,7 +367,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			key.Type = tea.KeyCtrlC // Send the foreground program's interrupt byte.
 		case "ctrl+e":
 			if !finished {
-				s.message = "Stopping…"
+				s.message = uiText("stopping")
 				return func() tea.Msg { t.process.Stop(); return nil }
 			}
 			return nil
@@ -398,14 +398,14 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		if !finished {
 			if input := t.keyBytes(key); len(input) > 0 {
 				if len(input) > 64<<10 {
-					s.message = "Paste is too large for terminal input"
+					s.message = uiText("paste_is_too_large_for")
 					return nil
 				}
 				select {
 				case t.input <- input:
 					s.message = ""
 				default:
-					s.message = "Terminal input is busy"
+					s.message = uiText("terminal_input_is_busy")
 				}
 			}
 		}
@@ -430,7 +430,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		}
 		if (s.buffer != nil && s.buffer.dirty || s.tableDraft != nil) && !s.confirmExit {
 			s.confirmExit = true
-			s.message = "Unsaved changes. Ctrl+S saves. Esc again closes."
+			s.message = uiText("unsaved_changes_ctrl_s_saves")
 		} else if s.returnBrowser != nil && s.disk.path != "" {
 			terminal := s.terminal
 			s.browser, s.returnBrowser = s.returnBrowser, nil
@@ -515,7 +515,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		b.deleteAtCursor(key.Type == tea.KeyBackspace)
 	case "ctrl+z", "ctrl+y":
 		if !b.applyHistory(key.Type == tea.KeyCtrlY) {
-			s.message = "No more edits"
+			s.message = uiText("no_more_edits")
 		} else {
 			b.manualScroll = false
 			if s.showDiff {
@@ -527,7 +527,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	case "tab", "shift+tab", "ctrl+]":
 		if key.Type == tea.KeyShiftTab || b.selection() != nil {
 			if !b.indent(key.Type == tea.KeyShiftTab) {
-				s.message = "Edit exceeds the buffer limit"
+				s.message = uiText("edit_exceeds_the_buffer_limit")
 			} else {
 				b.manualScroll = false
 			}
@@ -545,7 +545,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		if b.insert(insert, width, !key.Paste) {
 			b.manualScroll = false
 		} else {
-			s.message = "Edit exceeds the buffer limit"
+			s.message = uiText("edit_exceeds_the_buffer_limit")
 		}
 	}
 	return nil
@@ -568,7 +568,7 @@ func (m *Model) handleIDEJumpKey(key tea.KeyMsg) tea.Cmd {
 	case tea.KeyEnter:
 		line, err := strconv.Atoi(strings.TrimSpace(s.jump.Value()))
 		if err != nil || line < 1 || line > len(s.buffer.lines) {
-			s.message = "Enter a line number in range"
+			s.message = uiText("enter_a_line_number_in")
 			return nil
 		}
 		b := s.buffer
@@ -594,7 +594,7 @@ func (m *Model) ideClipboard(key tea.KeyType) tea.Cmd {
 	}
 	selection := screen.buffer.selection()
 	if selection == nil {
-		screen.message = "Select text to copy"
+		screen.message = uiText("select_text_to_copy")
 		return nil
 	}
 	text := screen.buffer.textRange(selection.start, selection.end)
@@ -614,42 +614,42 @@ func (m *Model) finishIDEClipboard(msg ideClipboardMsg) {
 	switch {
 	case msg.paste:
 		if !screen.buffer.insert(msg.text, max(1, m.width-screen.buffer.gutterWidth()), false) {
-			screen.message = "Edit exceeds the buffer limit"
+			screen.message = uiText("edit_exceeds_the_buffer_limit")
 		} else {
 			screen.buffer.manualScroll = false
 		}
 	case msg.cut:
 		screen.buffer.deleteAtCursor(false)
 		screen.buffer.manualScroll = false
-		screen.message = "Cut selection"
+		screen.message = uiText("cut_selection")
 	default:
-		screen.message = "Copied selection"
+		screen.message = uiText("copied_selection")
 	}
 }
 
 func (m *Model) renderIDE(width, height int) string {
 	s := m.ide
-	title, footer := "IDE", "Enter Open   Esc Close"
+	title, footer := "IDE", uiText("enter_open_esc_close")
 	var body []string
 	rows := m.ideBodyRows(height)
 	switch {
 	case s.inExecution():
-		title = "Execution · " + filepath.Base(s.buffer.path)
-		footer = "Ctrl+T Editor   Ctrl+A Interrupt   Ctrl+E Stop   exit or Ctrl+D closes the shell"
+		title = uiText("execution") + filepath.Base(s.buffer.path)
+		footer = uiText("ctrl_t_editor_ctrl_a")
 		if finished, err := s.terminal.status(); finished {
-			footer = "Exit 0   Ctrl+R Run again   Esc Editor"
+			footer = uiText("exit_0_ctrl_r_run")
 			if err != nil {
-				footer = fmt.Sprintf("%v   Ctrl+R Run again   Esc Editor", err)
+				footer = fmt.Sprintf(uiText("v_ctrl_r_run_again"), err)
 			}
 		}
 		body, s.outputOffset = s.terminal.output(width, rows, s.outputOffset)
 	case s.showingDiff():
-		title = "Changes since open · " + filepath.Base(s.disk.path)
-		footer = "Ctrl+D Hide diff   Ctrl+Z Undo   Ctrl+Y Redo   ↑/↓ Scroll"
+		title = uiText("changes_since_open") + filepath.Base(s.disk.path)
+		footer = uiText("ctrl_d_hide_diff_ctrl_138")
 		switch {
 		case s.change.csv != nil:
 			title += " · " + s.change.csv.summary()
-			footer = "Ctrl+D Hide diff   Ctrl+Z Undo   Ctrl+Y Redo   Arrows Scroll   B Borders"
+			footer = uiText("ctrl_d_hide_diff_ctrl_137")
 			body = s.renderCSVChanges(m.sty, width, rows, m.idePreferences.CSVBorders)
 		case s.change.csvError != "":
 			body = []string{m.sty.DialogHint.Render(cleanMCPText(s.change.csvError))}
@@ -660,15 +660,15 @@ func (m *Model) renderIDE(width, height int) string {
 			body = s.renderDiff(m.sty, width, rows)
 		}
 	case s.table != nil:
-		title = "CSV · " + filepath.Base(s.disk.path)
+		title = uiText("csv") + filepath.Base(s.disk.path)
 		if s.tableDraft != nil {
 			title += " ●"
 		}
-		footer = "Shift+Arrows Select   Space Mark   R Row   C Column   B Borders   Ctrl+C Copy"
+		footer = uiText("shift_arrows_select_space_mark")
 		body = s.table.render(m.sty, width, rows, m.idePreferences.CSVBorders)
 	case s.buffer != nil:
 		b := s.buffer
-		title = "IDE · " + filepath.Base(b.path)
+		title = uiText("ide") + filepath.Base(b.path)
 		if b.dirty {
 			title += " ●"
 		}
@@ -676,14 +676,14 @@ func (m *Model) renderIDE(width, height int) string {
 		if b.hardWrap {
 			wrap = "Hard"
 		}
-		footer = wrap + " wrap [Ctrl+W]  Ctrl+L Line  Ctrl+F Find/Replace  Shift+Arrows Select  Ctrl+R Run  Ctrl+S Save"
+		footer = wrap + uiText("wrap_ctrl_w_ctrl_l")
 		if s.search != nil {
 			title += " · Find and Replace"
 			matchCase := "off"
 			if m.idePreferences.MatchCase {
 				matchCase = "on"
 			}
-			footer = "Match Case " + matchCase + " [Ctrl+T]  Tab Field  Ctrl+F/N Next  Ctrl+P Previous  Ctrl+R Replace"
+			footer = uiText("match_case") + matchCase + uiText("ctrl_t_tab_field_ctrl")
 			perField := min(2, rows/2)
 			if perField > 0 {
 				body = b.render(m.sty, width, rows-2*perField, s.search.match)

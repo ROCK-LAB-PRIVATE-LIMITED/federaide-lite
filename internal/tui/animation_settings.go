@@ -68,7 +68,7 @@ func (m *Model) applyAnimationSettings(a config.AnimationSettings) {
 
 func (m *Model) saveAnimationSettings(gs config.GlobalSettings, message string) tea.Cmd {
 	if err := config.SaveGlobalSettings(gs); err != nil {
-		return m.showToast(toastError, "Save failed: "+err.Error())
+		return m.showToast(toastError, uiText("save_failed")+err.Error())
 	}
 	m.applyAnimationSettings(gs.Animation)
 	return m.showToast(toastSuccess, message)
@@ -97,18 +97,18 @@ func (m *Model) handleAnimationSettings(args []string) tea.Cmd {
 		return m.openSettingsForm(sf)
 	}
 	if len(args) == 0 || len(args) == 1 && strings.EqualFold(args[0], "list") {
-		m.appendLog("Settings", formatAnimationSettings(gs.Animation))
+		m.appendLog(uiText("settings"), formatAnimationSettings(gs.Animation))
 		return nil
 	}
 	if len(args) > 2 {
-		return m.showToast(toastError, "Usage "+animationSettingsUsage)
+		return m.showToast(toastError, uiText("usage")+animationSettingsUsage)
 	}
 	for _, p := range animationParameters(&gs.Animation) {
 		if !strings.EqualFold(p.key, args[0]) {
 			continue
 		}
 		if len(args) == 1 {
-			m.appendLog("Settings", fmt.Sprintf("%s = %d ms\n/settings animation parameters %s <ms>", p.key, *p.value, p.key))
+			m.appendLog(uiText("settings"), fmt.Sprintf(uiText("s_d_ms_settings_animation"), p.key, *p.value, p.key))
 			return nil
 		}
 		n, err := p.parse(args[1])
@@ -118,5 +118,5 @@ func (m *Model) handleAnimationSettings(args []string) tea.Cmd {
 		*p.value = n
 		return m.saveAnimationSettings(gs, fmt.Sprintf("Updated %s = %d ms", p.key, n))
 	}
-	return m.showToast(toastError, "Unknown animation parameter "+args[0])
+	return m.showToast(toastError, uiText("unknown_animation_parameter")+args[0])
 }

@@ -197,7 +197,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 	for _, preset := range agentColorPresets {
 		colorOpts = append(colorOpts, huh.NewOption(preset.Name+" ("+preset.Hex+")", preset.Hex))
 	}
-	colorOpts = append(colorOpts, huh.NewOption("Custom hex / ANSI...", "custom"))
+	colorOpts = append(colorOpts, huh.NewOption(uiText("custom_hex_ansi"), "custom"))
 	colorChoice := "custom"
 	curColor := normalizeAgentColor(cfg.Color, "#00FFFF")
 	for _, opt := range colorOpts {
@@ -265,7 +265,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 
 	var presetOpts []huh.Option[string]
 	if editExisting {
-		presetOpts = append(presetOpts, huh.NewOption(fmt.Sprintf("Keep Current (%s)", cfg.BaseURL), "keep"))
+		presetOpts = append(presetOpts, huh.NewOption(fmt.Sprintf(uiText("keep_current_s"), cfg.BaseURL), "keep"))
 	}
 	for _, p := range providerPresets {
 		presetOpts = append(presetOpts, huh.NewOption(fmt.Sprintf("%s (%s)", p.label, p.baseURL), p.id))
@@ -295,8 +295,8 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 	af.form = huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Agent Name").
-				Description("Display name and @mention identifier for this specialist.").
+				Title(uiText("agent_name")).
+				Description(uiText("display_name_and_mention_identifier")).
 				Value(&af.name).
 				Validate(func(s string) error {
 					trimmed := strings.TrimSpace(s)
@@ -314,16 +314,16 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				}),
 
 			huh.NewSelect[string]().
-				Title("LLM Provider Preset").
-				Description("Select the API provider or ChatGPT OAuth subscription.").
+				Title(uiText("llm_provider_preset")).
+				Description(uiText("select_the_api_provider_or")).
 				Options(presetOpts...).
 				Height(minInt(len(presetOpts)+1, 8)).
 				Value(&af.presetChoice),
-		).Title("Step 1/6 · Identity & Provider"),
+		).Title(uiText("step_1_6_identity_provider")),
 
 		huh.NewGroup(
 			huh.NewInput().
-				Title("API Base URL").
+				Title(uiText("api_base_url")).
 				DescriptionFunc(func() string {
 					for _, p := range providerPresets {
 						if p.id == af.presetChoice {
@@ -343,7 +343,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Value(&af.baseURL),
 
 			huh.NewInput().
-				Title("Model Identifier").
+				Title(uiText("model_identifier")).
 				DescriptionFunc(func() string {
 					for _, p := range providerPresets {
 						if p.id == af.presetChoice {
@@ -361,11 +361,11 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 					return af.origModel
 				}, &af.presetChoice).
 				Value(&af.model),
-		).Title("Step 2/6 · Endpoint & Model"),
+		).Title(uiText("step_2_6_endpoint_model")),
 
 		huh.NewGroup(
 			huh.NewInput().
-				Title("API Key").
+				Title(uiText("api_key")).
 				Description(func() string {
 					if af.isEdit {
 						return "Hidden input. Pre-populated from keystore; clear to remove or enter a new key."
@@ -374,69 +374,69 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				}()).
 				EchoMode(huh.EchoModePassword).
 				Value(&af.apiKey),
-		).Title("Step 3/6 · Credentials").WithHideFunc(func() bool {
+		).Title(uiText("step_3_6_credentials")).WithHideFunc(func() bool {
 			return af.isOAuthSelected()
 		}),
 
 		huh.NewGroup(
 			huh.NewText().
-				Title("Backstory & Persona").
-				Description("System persona instructions for this agent.").
+				Title(uiText("backstory_persona")).
+				Description(uiText("system_persona_instructions_for_this")).
 				Lines(4).
 				Value(&af.backstory),
 
 			huh.NewSelect[string]().
-				Title("Pronouns").
+				Title(uiText("pronouns")).
 				Options(
-					huh.NewOption("She/Her (female persona)", "she/her"),
-					huh.NewOption("He/Him (male persona)", "he/him"),
-					huh.NewOption("Neither (neutral)", "neither"),
+					huh.NewOption(uiText("she_her_female_persona"), "she/her"),
+					huh.NewOption(uiText("he_him_male_persona"), "he/him"),
+					huh.NewOption(uiText("neither_neutral"), "neither"),
 				).
 				Value(&af.pronouns),
 
 			huh.NewSelect[string]().
-				Title("Accent Color").
+				Title(uiText("accent_color")).
 				Options(colorOpts...).
 				Height(6).
 				Value(&af.colorChoice),
 
 			huh.NewConfirm().
-				Title("Vision Capable?").
-				Description("Enable image/screenshot attachment forwarding for this model.").
+				Title(uiText("vision_capable")).
+				Description(uiText("enable_image_screenshot_attachment_forward")).
 				Affirmative("Yes").
 				Negative("No").
 				Value(&af.visionCapable),
-		).Title("Step 4/6 · Persona & Appearance"),
+		).Title(uiText("step_4_6_persona_appearance")),
 
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Custom Accent Color").
-				Description("Hex (#00FFFF), ANSI 0-255, or color name.").
+				Title(uiText("custom_accent_color")).
+				Description(uiText("hex_00ffff_ansi_0_255")).
 				Value(&af.customColor),
-		).Title("Step 4b/6 · Custom Accent Color").WithHideFunc(func() bool {
+		).Title(uiText("step_4b_6_custom_accent")).WithHideFunc(func() bool {
 			return af.colorChoice != "custom"
 		}),
 
 		huh.NewGroup(
 			huh.NewConfirm().
-				Title("Stream Responses?").
-				Description("Stream tokens live as they arrive (disable for non-streaming Invoke).").
+				Title(uiText("stream_responses")).
+				Description(uiText("stream_tokens_live_as_they")).
 				Affirmative("Yes").
 				Negative("No").
 				Value(&af.enableStreaming),
 
 			huh.NewSelect[string]().
-				Title("Reasoning Effort").
+				Title(uiText("reasoning_effort")).
 				Options(
-					huh.NewOption("None / Default", "none"),
-					huh.NewOption("Low", "low"),
-					huh.NewOption("Medium", "medium"),
-					huh.NewOption("High", "high"),
+					huh.NewOption(uiText("none_default"), "none"),
+					huh.NewOption(uiText("low"), "low"),
+					huh.NewOption(uiText("medium"), "medium"),
+					huh.NewOption(uiText("high"), "high"),
 				).
 				Value(&af.reasoningEffort),
 
 			huh.NewInput().
-				Title("Temperature").
+				Title(uiText("temperature")).
 				Value(&af.temperatureStr).
 				Validate(func(s string) error {
 					if _, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err != nil {
@@ -446,7 +446,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				}),
 
 			huh.NewInput().
-				Title("Context Window Max Tokens").
+				Title(uiText("context_window_max_tokens")).
 				Value(&af.maxTokensStr).
 				Validate(func(s string) error {
 					n, err := strconv.Atoi(strings.TrimSpace(s))
@@ -457,7 +457,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				}),
 
 			huh.NewInput().
-				Title("Chars per Token Estimate").
+				Title(uiText("chars_per_token_estimate")).
 				Value(&af.tokenCharStr).
 				Validate(func(s string) error {
 					f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -466,30 +466,30 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 					}
 					return nil
 				}),
-		).Title("Step 5/6 · Inference Parameters"),
+		).Title(uiText("step_5_6_inference_parameters")),
 
 		huh.NewGroup(
 			huh.NewConfirm().
-				Title("Enable Emotions & 4-Timescale Inner Life?").
-				Description("Tracks moods, drives, relational feelings, desires, and sentiments.").
+				Title(uiText("enable_emotions_4_timescale_inner")).
+				Description(uiText("tracks_moods_drives_relational_feelings")).
 				Affirmative("Yes").
 				Negative("No").
 				Value(&af.enableEmotions),
-		).Title("Step 5b/6 · Inner Life"),
+		).Title(uiText("step_5b_6_inner_life")),
 
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Emotional Expressiveness").
+				Title(uiText("emotional_expressiveness")).
 				Options(
-					huh.NewOption("Subtle", "subtle"),
-					huh.NewOption("Balanced", "balanced"),
-					huh.NewOption("Expressive", "expressive"),
+					huh.NewOption(uiText("subtle"), "subtle"),
+					huh.NewOption(uiText("balanced"), "balanced"),
+					huh.NewOption(uiText("expressive"), "expressive"),
 				).
 				Value(&af.expressiveness),
 
 			huh.NewInput().
-				Title("Emotional Sensitivity").
-				Description("Multiplier for acute shifts (default 1.0, range 0.2–3.0).").
+				Title(uiText("emotional_sensitivity")).
+				Description(uiText("multiplier_for_acute_shifts_default")).
 				Value(&af.sensitivityStr).
 				Validate(func(s string) error {
 					f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -500,8 +500,8 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				}),
 
 			huh.NewInput().
-				Title("Mood Resilience").
-				Description("Recovery speed for negative moods (default 1.0, range 0.25–4.0).").
+				Title(uiText("mood_resilience")).
+				Description(uiText("recovery_speed_for_negative_moods")).
 				Value(&af.resilienceStr).
 				Validate(func(s string) error {
 					f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -512,61 +512,61 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				}),
 
 			huh.NewConfirm().
-				Title("Enable NSFW Affect (Romance / Desire)?").
-				Description("Disabled automatically if pronouns are set to 'neither'.").
+				Title(uiText("enable_nsfw_affect_romance_desire")).
+				Description(uiText("disabled_automatically_if_pronouns_are")).
 				Affirmative("Yes").
 				Negative("No").
 				Value(&af.enableNSFW),
-		).Title("Step 5c/6 · Emotion Tuning").WithHideFunc(func() bool {
+		).Title(uiText("step_5c_6_emotion_tuning")).WithHideFunc(func() bool {
 			return !af.enableEmotions
 		}),
 
 		huh.NewGroup(
 			huh.NewConfirm().
-				Title("Disable All External Tools?").
-				Description("Restricts agent to memory/intercom primitives only.").
+				Title(uiText("disable_all_external_tools")).
+				Description(uiText("restricts_agent_to_memory_intercom")).
 				Affirmative("Yes").
 				Negative("No").
 				Value(&af.disableAllTools),
 
 			huh.NewConfirm().
-				Title("Configure Backup Provider?").
+				Title(uiText("configure_backup_provider")).
 				Affirmative("Yes").
 				Negative("No").
 				Value(&af.useBackup),
-		).Title("Step 6/6 · Tools & Failover"),
+		).Title(uiText("step_6_6_tools_failover")),
 
 		huh.NewGroup(
 			huh.NewMultiSelect[string]().
-				Title("Safe-Mode (PLAN) Allowed Tools").
-				Description("High-privilege tools allowed with confirmation in SAFE mode.").
+				Title(uiText("safe_mode_plan_allowed_tools")).
+				Description(uiText("high_privilege_tools_allowed_with")).
 				Options(safeOpts...).
 				Height(minInt(len(safeOpts)+1, 7)).
 				Value(&af.enabledTools),
 
 			huh.NewMultiSelect[string]().
-				Title("Force-Disabled Tools").
-				Description("Tools blocked in all permission modes.").
+				Title(uiText("force_disabled_tools")).
+				Description(uiText("tools_blocked_in_all_permission")).
 				Options(disableOpts...).
 				Height(minInt(len(disableOpts)+1, 7)).
 				Value(&af.disabledTools),
-		).Title("Step 6b/6 · Tool Permissions").WithHideFunc(func() bool {
+		).Title(uiText("step_6b_6_tool_permissions")).WithHideFunc(func() bool {
 			return af.disableAllTools
 		}),
 
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Backup Model").
+				Title(uiText("backup_model")).
 				Value(&af.backupModel),
 			huh.NewInput().
-				Title("Backup Base URL").
+				Title(uiText("backup_base_url")).
 				Placeholder("https://openrouter.ai/api/v1").
 				Value(&af.backupBaseURL),
 			huh.NewInput().
-				Title("Backup API Key").
+				Title(uiText("backup_api_key")).
 				EchoMode(huh.EchoModePassword).
 				Value(&af.backupAPIKey),
-		).Title("Step 6c/6 · Backup Provider").WithHideFunc(func() bool {
+		).Title(uiText("step_6c_6_backup_provider")).WithHideFunc(func() bool {
 			return !af.useBackup
 		}),
 	).
@@ -659,9 +659,9 @@ func (m *Model) finishAgentForm() tea.Cmd {
 	}
 
 	if err := m.orch.Agents.SaveAgent(draft); err != nil {
-		m.appendLog("System", "Failed to save agent: "+err.Error())
+		m.appendLog(uiText("system"), uiText("failed_to_save_agent_227")+err.Error())
 		m.syncLayout()
-		return m.showToast(toastError, "Failed to save agent")
+		return m.showToast(toastError, uiText("failed_to_save_agent_226"))
 	}
 	if af.isEdit && af.origName != "" && af.origName != draft.Name {
 		m.orch.Agents.DeleteAgent(af.origName)
@@ -670,9 +670,9 @@ func (m *Model) finishAgentForm() tea.Cmd {
 	}
 	if apiKey != "" {
 		if err := m.orch.Keystore.SetAgentAPIKey(draft.Name, false, apiKey); err != nil {
-			m.appendLog("Keystore", "Save failed: "+err.Error())
+			m.appendLog(uiText("keystore"), uiText("save_failed")+err.Error())
 			m.syncLayout()
-			return m.showToast(toastError, "Keyring save failed")
+			return m.showToast(toastError, uiText("keyring_save_failed"))
 		}
 	}
 	if af.useBackup {
@@ -686,7 +686,7 @@ func (m *Model) finishAgentForm() tea.Cmd {
 	m.syncLayout()
 
 	var cmds []tea.Cmd
-	cmds = append(cmds, m.showToast(toastSuccess, "Saved "+draft.Name))
+	cmds = append(cmds, m.showToast(toastSuccess, uiText("saved")+draft.Name))
 	if isOAuth && !m.orch.OAuth.HasValidToken(context.Background()) {
 		cmds = append(cmds, m.runOAuthCmd(""))
 	} else if apiKey != "" || m.orch.Keystore.GetAgentAPIKey(draft.Name, false) != "" {
@@ -722,16 +722,16 @@ func (m *Model) renderAgentFormOverlay(w, h int) string {
 		return ""
 	}
 	modalW, innerW, _ := m.huhModalBoxSize()
-	title := "Create Specialist Agent"
+	title := uiText("create_specialist_agent")
 	if m.agentForm.isOnboarding {
-		title = "Welcome to FED-LITE · Agent Onboarding"
+		title = uiText("welcome_to_fed_lite_agent")
 	} else if m.agentForm.isEdit {
-		title = "Edit Agent · " + m.agentForm.origName
+		title = uiText("edit_agent") + m.agentForm.origName
 	}
 	hdr := RenderGradient(title, m.sty.Palette.Primary, m.sty.Palette.Secondary) + " " +
 		RenderGradient("╱╱╱", m.sty.Palette.Secondary, m.sty.Palette.Accent)
 	rule := m.sty.Divider.Render(strings.Repeat("─", innerW))
-	footer := m.sty.DialogHint.Render("enter / tab next  •  shift+tab prev  •  esc cancel")
+	footer := m.sty.DialogHint.Render(uiText("enter_tab_next_shift_tab"))
 
 	body := hdr + "\n" + rule + "\n" + m.agentForm.form.View() + "\n" + rule + "\n" + footer
 	modal := m.sty.DialogBox.Width(modalW).Render(body)

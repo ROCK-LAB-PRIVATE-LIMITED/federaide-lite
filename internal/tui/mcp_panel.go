@@ -95,7 +95,7 @@ func (m *Model) finishMCPLoad(msg mcpPanelLoadedMsg) {
 	panel.report = mcpToolReport(msg.tools)
 	panel.updateResults()
 	if msg.err != nil {
-		panel.status = "Load failed: " + msg.err.Error()
+		panel.status = uiText("load_failed") + msg.err.Error()
 		return
 	}
 	panel.editor.SetValue(msg.raw)
@@ -125,11 +125,11 @@ func (m *Model) handleMCPPanelKey(msg tea.KeyMsg) tea.Cmd {
 	case "esc":
 		if panel.cancel != nil {
 			panel.cancel()
-			panel.status = "Canceling…"
+			panel.status = uiText("canceling")
 			return nil
 		}
 		if panel.loaded && panel.editor.Value() != panel.saved && !panel.confirmClose {
-			panel.status = "Unsaved edits. Press Esc again to discard."
+			panel.status = uiText("unsaved_edits_press_esc_again")
 			panel.confirmClose = true
 			return nil
 		}
@@ -170,9 +170,9 @@ func (m *Model) saveMCPPanel(refresh bool) tea.Cmd {
 	orch := m.orch
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	panel.cancel = cancel
-	panel.status = "Saving configuration…"
+	panel.status = uiText("saving_configuration")
 	if refresh {
-		panel.status = "Saving and querying MCP servers…"
+		panel.status = uiText("saving_and_querying_mcp_servers")
 	}
 	return func() tea.Msg {
 		defer cancel()
@@ -201,18 +201,18 @@ func (m *Model) finishMCPSave(msg mcpPanelDoneMsg) {
 	}
 	panel.cancel = nil
 	if !msg.saved {
-		panel.status = "Save failed: " + msg.err.Error()
+		panel.status = uiText("save_failed") + msg.err.Error()
 		panel.showTools = false
 		return
 	}
 	panel.saved = msg.raw
-	panel.status = "Saved. Ctrl+R applies the config and refreshes tools."
+	panel.status = uiText("saved_ctrl_r_applies_the")
 	if msg.refresh {
 		panel.report = mcpToolReport(msg.tools)
-		panel.status = "Saved and refreshed."
+		panel.status = uiText("saved_and_refreshed")
 		if msg.err != nil {
 			panel.report = "Refresh issues\n" + msg.err.Error() + "\n\n" + panel.report
-			panel.status = "Saved. See refresh issues under Tools."
+			panel.status = uiText("saved_see_refresh_issues_under")
 		}
 		panel.report = cleanMCPText(panel.report)
 		panel.showTools = true
@@ -230,7 +230,7 @@ func (m *Model) renderMCPPanel(w int) string {
 	} else {
 		body = panel.editor.View()
 	}
-	title := "MCP · " + tab
+	title := uiText("mcp") + tab
 	if panel.team != "" {
 		title += " · " + panel.team
 	}
