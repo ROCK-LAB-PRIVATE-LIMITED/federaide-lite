@@ -117,10 +117,11 @@ agent. PDFs, images, and GIF frames use the same PNG attachment pipeline as
 `&file`. With no marks, **Ctrl+F** forwards the highlighted item.
 
 The editor shows line numbers and syntax highlighting. **Ctrl+O** opens a new
-browser tab inside the IDE, and **Alt+Left/Right** switches tabs. You can also
+browser tab inside the IDE. Click a filename in the tab strip or use
+**Ctrl+P/N** to switch tabs. You can also
 use `/ide path` from chat to open another file. Each text tab keeps its own
 buffer and interactive shell. **Ctrl+I** switches between the IDE and chat.
-On terminals that send Ctrl+I as Tab, **Alt+I** also works, including in Find
+On terminals that send Ctrl+I as Tab, **Ctrl+\\** also works, including in Find
 and in the execution view.
 
 - **Ctrl+S** saves. **Ctrl+R** saves and runs the file in an interactive shell
@@ -144,7 +145,7 @@ and in the execution view.
   view. **Ctrl+wheel** pans the editor horizontally in hard wrap mode.
 - In the execution view, **Ctrl+A** interrupts the foreground program.
   Type `exit` to close the shell normally, or press **Ctrl+E** to stop the
-  session. **Alt+Enter** switches between the editor and a live shell.
+  session. **Ctrl+T** switches between the editor and a live shell.
   Once the shell closes, **Esc** returns to the editor.
 
 CSV files open in a read-only table. Use the arrow keys or mouse to move between
@@ -154,10 +155,12 @@ cells. **Shift+Arrows** or **Space** followed by arrows extends a rectangle.
 borders. **Esc** clears the selection before it closes the file.
 
 When an agent shell command or file tool changes an open file, chat shows a
-summary and **Ctrl+D** opens the file's diff. Clean tabs load the change as an
-undoable edit. **Ctrl+Z** restores the previous version in the viewer or editor,
-and **Ctrl+S** saves it. If a text tab has unsaved changes, the editor keeps
-them and asks before replacing the changed version on disk. The iPhone/iSH IDE
+summary and the IDE opens the diff automatically. **Ctrl+D** hides or shows
+the diff. It compares against the version from when the tab opened. CSV diffs
+highlight added and removed columns and rows and show changed cell values side
+by side. Each external change on a clean tab is a separate **Ctrl+Z** undo step.
+**Ctrl+S** saves the version you restore. If a text tab has unsaved changes, the
+editor keeps them and asks before replacing the changed version on disk. The iPhone/iSH IDE
 keeps up to three tabs open and bounds file sizes, row counts, and PTY scrollback.
 
 Run `/runsettings [language]` in chat to edit an executable and its flags

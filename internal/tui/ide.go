@@ -26,10 +26,17 @@ type ideScreen struct {
 	buffer           *ideBuffer
 	table            *ideTable
 	disk             ideDiskFile
+	opened           ideDiskFile
 	tableDraft       *ideDiskFile
+	tableUndo        []ideDiskFile
+	tableRedo        []ideDiskFile
 	change           *ideExternalChange
 	showDiff         bool
+	diffHidden       bool
+	diffUpdating     bool
+	diffKeys         []tea.KeyMsg
 	diffOffset       int
+	diffColumn       int
 	diskConflict     bool
 	confirmOverwrite bool
 	refreshAfterSave bool
@@ -58,6 +65,7 @@ type ideSavedMsg struct {
 	screen   *ideScreen
 	saved    bool
 	disk     ideDiskFile
+	change   *ideExternalChange
 	terminal *ideTerminal
 	err      error
 }
@@ -117,9 +125,9 @@ func (m *Model) activateIDE(screen *ideScreen) tea.Cmd {
 	m.ide, m.overlay = screen, overlayIDE
 	screen.path.Width = max(1, m.width-8)
 	if screen.inExecution() {
-		return tea.Batch(m.watchIDETerminal(screen.terminal), resizeIDETerminal(screen.terminal, m.width, m.height), m.checkIDEChanges(nil))
+		return tea.Batch(m.watchIDETerminal(screen.terminal), resizeIDETerminal(screen.terminal, m.width, m.ideBodyRows(m.ideViewHeight())), m.checkIDEChanges(nil), m.queuedIDEDiffKey(screen))
 	}
-	return m.checkIDEChanges(nil)
+	return tea.Batch(m.checkIDEChanges(nil), m.queuedIDEDiffKey(screen))
 }
 
 func (s *ideScreen) inExecution() bool {
@@ -210,7 +218,7 @@ func (m *Model) saveIDE(run bool) tea.Cmd {
 		screen.message = "File changed on disk. Ctrl+S again replaces it with your local version."
 		return nil
 	}
-	disk, draft := screen.disk, screen.tableDraft
+	disk, opened, draft := screen.disk, screen.opened, screen.tableDraft
 	if buffer == nil && draft == nil {
 		return nil
 	}
@@ -220,7 +228,7 @@ func (m *Model) saveIDE(run bool) tea.Cmd {
 		screen.message = "Resolve the disk change with Ctrl+S before running"
 		return nil
 	}
-	width, height := max(1, m.width), max(1, m.height-2)
+	width, height := max(1, m.width), max(1, m.ideBodyRows(m.ideViewHeight()))
 	team := m.orch.Paths.TeamDir()
 	screen.pending, screen.message = true, "Saving file…"
 	if run {
@@ -232,7 +240,7 @@ func (m *Model) saveIDE(run bool) tea.Cmd {
 			return ideSavedMsg{screen: screen, err: err}
 		}
 		if !sameIDEDiskContent(disk, current) {
-			return ideExternalMsg{results: []ideExternalResult{buildIDEExternal(ideExternalResult{screen: screen, fromSave: true}, disk, current, buffer == nil)}}
+			return ideExternalMsg{results: []ideExternalResult{buildIDEExternal(ideExternalResult{screen: screen, fromSave: true}, disk, current, opened, buffer == nil, false)}}
 		}
 		if draft != nil || buffer.dirty {
 			if draft != nil {
@@ -248,7 +256,8 @@ func (m *Model) saveIDE(run bool) tea.Cmd {
 				current.mod = info.ModTime()
 			}
 		}
-		msg := ideSavedMsg{screen: screen, saved: true, disk: current}
+		msg := ideSavedMsg{screen: screen, saved: true, disk: current,
+			change: describeIDEDiff(screen.ctx, opened, current, buffer == nil, nil)}
 		if run && screen.ctx.Err() == nil {
 			msg.terminal, msg.err = startIDETerminal(screen.ctx, disk.path, team, width, height)
 		}
@@ -270,9 +279,9 @@ func (m *Model) watchIDETerminal(terminal *ideTerminal) tea.Cmd {
 	})
 }
 
-func resizeIDETerminal(terminal *ideTerminal, width, height int) tea.Cmd {
+func resizeIDETerminal(terminal *ideTerminal, width, rows int) tea.Cmd {
 	return func() tea.Msg {
-		_ = terminal.process.Resize(max(1, width), max(1, height-2))
+		_ = terminal.process.Resize(max(1, width), max(1, rows))
 		return nil
 	}
 }
@@ -286,43 +295,65 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+o":
 		return m.openIDE("")
-	case "alt+enter":
-		if s.terminal != nil {
+	case "alt+enter", "ctrl+t":
+		if s.terminal != nil && s.search == nil && s.jump == nil {
 			s.editorVisible = !s.editorVisible
 			return m.activateIDE(s)
 		}
-	case "alt+left", "alt+right":
+	case "alt+left", "alt+right", "ctrl+p", "ctrl+n":
 		if index := slices.Index(m.ideScreens, s); index >= 0 {
-			step := 1
-			if key.String() == "alt+left" {
-				step = -1
+			if len(m.ideScreens) > 1 && s.search == nil && s.jump == nil {
+				step := 1
+				if key.String() == "alt+left" || key.String() == "ctrl+p" {
+					step = -1
+				}
+				return m.activateIDE(m.ideScreens[(index+step+len(m.ideScreens))%len(m.ideScreens)])
 			}
-			return m.activateIDE(m.ideScreens[(index+step+len(m.ideScreens))%len(m.ideScreens)])
 		}
 	}
 	if s.pending {
+		if s.diffUpdating {
+			switch key.String() {
+			case "ctrl+z", "ctrl+y", "ctrl+s":
+				if len(s.diffKeys) < 32 {
+					s.diffKeys = append(s.diffKeys, key)
+				}
+			case "ctrl+d":
+				s.diffHidden, s.showDiff = s.showDiff, !s.showDiff
+			}
+		}
 		if s.browser != nil && key.Type == tea.KeyEsc {
 			m.closeIDE()
 		}
 		return nil
 	}
-	if key.String() == "ctrl+d" && s.change != nil && !s.inExecution() && s.search == nil && s.jump == nil {
-		s.showDiff, s.message = !s.showDiff, ""
+	if key.String() == "ctrl+d" && !s.inExecution() && s.search == nil && s.jump == nil && s.disk.path != "" {
+		s.diffHidden, s.showDiff, s.message = s.showingDiff(), !s.showingDiff(), ""
+		if s.showDiff && !s.diskConflict && s.buffer != nil && s.buffer.dirty {
+			return m.refreshIDEUndoDiff()
+		}
 		return nil
 	}
-	if s.showDiff && !s.inExecution() {
+	if s.showingDiff() {
 		switch key.String() {
 		case "esc":
-			s.showDiff = false
+			s.showDiff, s.diffHidden = false, true
+			return nil
+		case "ctrl+b":
+			if s.change.csv != nil {
+				m.idePreferences.CSVBorders = !m.idePreferences.CSVBorders
+				return m.saveIDEPreferences()
+			}
 			return nil
 		case "ctrl+z", "ctrl+y":
 			if s.diskConflict {
 				s.message = "Local edits kept. Close the diff to edit the buffer."
 				return nil
 			}
-			s.showDiff = false
+		case "ctrl+s":
+			return m.saveIDE(false)
 		default:
-			s.diffKey(key.String(), max(1, m.height-2))
+			s.diffKey(key.String(), max(1, m.ideBodyRows(m.ideViewHeight())))
 			return nil
 		}
 	}
@@ -358,9 +389,9 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			case "down":
 				s.outputOffset = max(0, s.outputOffset-1)
 			case "pgup":
-				s.outputOffset += max(1, m.height-2)
+				s.outputOffset += max(1, m.ideBodyRows(m.ideViewHeight()))
 			case "pgdown":
-				s.outputOffset = max(0, s.outputOffset-max(1, m.height-2))
+				s.outputOffset = max(0, s.outputOffset-max(1, m.ideBodyRows(m.ideViewHeight())))
 			}
 		}
 		if !finished {
@@ -404,7 +435,9 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			s.browser, s.returnBrowser = s.returnBrowser, nil
 			s.buffer, s.table, s.search = nil, nil, nil
 			s.terminal, s.editorVisible = nil, false
-			s.disk = ideDiskFile{}
+			s.disk, s.opened = ideDiskFile{}, ideDiskFile{}
+			s.showDiff, s.diffHidden, s.tableUndo, s.tableRedo = false, false, nil, nil
+			s.diffKeys = nil
 			s.tableDraft, s.change, s.diskConflict, s.confirmOverwrite = nil, nil, false, false
 			s.confirmExit, s.message = false, ""
 			if terminal != nil {
@@ -445,7 +478,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 
 	b := s.buffer
 	width := max(1, m.width-b.gutterWidth())
-	if b.moveForKey(key, width, max(1, m.height-2)) {
+	if b.moveForKey(key, width, max(1, m.ideBodyRows(m.ideViewHeight()))) {
 		b.manualScroll = false
 		return nil
 	}
@@ -484,6 +517,9 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			s.message = "No more edits"
 		} else {
 			b.manualScroll = false
+			if s.showDiff {
+				return m.refreshIDEUndoDiff()
+			}
 		}
 	case "enter":
 		insert = "\n"
@@ -594,11 +630,11 @@ func (m *Model) renderIDE(width, height int) string {
 	s := m.ide
 	title, footer := "IDE", "Enter Open   Esc Close"
 	var body []string
-	rows := max(0, height-2)
+	rows := m.ideBodyRows(height)
 	switch {
 	case s.inExecution():
 		title = "Execution · " + filepath.Base(s.buffer.path)
-		footer = "Alt+Enter Editor   Ctrl+A Interrupt   Ctrl+E Stop   exit or Ctrl+D closes the shell"
+		footer = "Ctrl+T Editor   Ctrl+A Interrupt   Ctrl+E Stop   exit or Ctrl+D closes the shell"
 		if finished, err := s.terminal.status(); finished {
 			footer = "Exit 0   Ctrl+R Run again   Esc Editor"
 			if err != nil {
@@ -606,13 +642,22 @@ func (m *Model) renderIDE(width, height int) string {
 			}
 		}
 		body, s.outputOffset = s.terminal.output(width, rows, s.outputOffset)
-	case s.showDiff && s.change != nil:
-		title = "Changes on disk · " + filepath.Base(s.disk.path)
-		if !s.change.tooManyLines {
-			title += fmt.Sprintf(" (+%d / −%d)", s.change.added, s.change.removed)
+	case s.showingDiff():
+		title = "Changes since open · " + filepath.Base(s.disk.path)
+		footer = "Ctrl+D Hide diff   Ctrl+Z Undo   Ctrl+Y Redo   ↑/↓ Scroll"
+		switch {
+		case s.change.csv != nil:
+			title += " · " + s.change.csv.summary()
+			footer = "Ctrl+D Hide diff   Ctrl+Z Undo   Ctrl+Y Redo   Arrows Scroll   Ctrl+B Borders"
+			body = s.renderCSVChanges(m.sty, width, rows, m.idePreferences.CSVBorders)
+		case s.change.csvError != "":
+			body = []string{m.sty.DialogHint.Render(cleanMCPText(s.change.csvError))}
+		default:
+			if !s.change.tooManyLines {
+				title += fmt.Sprintf(" (+%d / −%d)", s.change.added, s.change.removed)
+			}
+			body = s.renderDiff(m.sty, width, rows)
 		}
-		footer = "↑/↓ Scroll   Ctrl+Z Undo   Esc Back"
-		body = s.renderDiff(m.sty, width, rows)
 	case s.table != nil:
 		title = "CSV · " + filepath.Base(s.disk.path)
 		if s.tableDraft != nil {
@@ -656,11 +701,11 @@ func (m *Model) renderIDE(width, height int) string {
 			body = b.render(m.sty, width, rows, b.selection())
 		}
 	case s.browser != nil:
-		title, footer, body = m.renderIDEBrowser(s.browser, width, height)
+		title, footer, body = m.renderIDEBrowser(s.browser, width, height-m.ideTabRows(height))
 	default:
 		body = []string{s.path.View()}
 	}
-	if s.change != nil && !s.showDiff && !s.inExecution() {
+	if s.change != nil && !s.showingDiff() && !s.inExecution() {
 		title += " · Ctrl+D Diff"
 	}
 	if s.jump != nil {
@@ -672,12 +717,15 @@ func (m *Model) renderIDE(width, height int) string {
 	} else if s.message != "" {
 		footer = s.message
 	}
-	if len(m.ideScreens) > 1 {
-		title += fmt.Sprintf("  ·  %d/%d · Alt+←/→ Tabs", slices.Index(m.ideScreens, s)+1, len(m.ideScreens))
-	} else if s.jump == nil && s.search == nil {
+	if len(m.ideScreens) <= 1 && s.jump == nil && s.search == nil {
 		title += "  ·  Ctrl+O New tab"
+	} else if len(m.ideScreens) > 1 && s.jump == nil && s.search == nil {
+		title += "  ·  Ctrl+P/N Tabs"
 	}
 	lines := []string{m.sty.HeaderTitle.Render(TruncateANSI(title, width, "…"))}
+	if m.ideTabRows(height) != 0 {
+		lines = append(lines, m.renderIDETabs(width))
+	}
 	for i := 0; i < rows; i++ {
 		if i < len(body) {
 			lines = append(lines, TruncateANSI(body[i], width, "…"))

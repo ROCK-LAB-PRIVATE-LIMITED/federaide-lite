@@ -172,9 +172,9 @@ func (m *Model) handleIDEBrowserKey(key tea.KeyMsg) tea.Cmd {
 	case "down":
 		b.cursor = min(max(0, len(entries)-1), b.cursor+1)
 	case "pgup":
-		b.cursor = max(0, b.cursor-max(1, m.height-3))
+		b.cursor = max(0, b.cursor-max(1, m.ideBodyRows(m.ideViewHeight())-1))
 	case "pgdown":
-		b.cursor = min(max(0, len(entries)-1), b.cursor+max(1, m.height-3))
+		b.cursor = min(max(0, len(entries)-1), b.cursor+max(1, m.ideBodyRows(m.ideViewHeight())-1))
 	case "home":
 		b.cursor = 0
 	case "end":

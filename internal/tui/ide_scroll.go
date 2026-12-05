@@ -19,17 +19,22 @@ func (m *Model) handleIDEMouse(event tea.MouseEvent) {
 	if s == nil {
 		return
 	}
-	if s.table != nil && !s.inExecution() && !s.showDiff {
+	if s.table != nil && !s.inExecution() && !s.showingDiff() {
 		m.handleIDETableMouse(event)
 		return
 	}
-	if s.showDiff && !s.inExecution() {
+	if s.showingDiff() {
 		if event.IsWheel() && event.Action != tea.MouseActionRelease {
 			delta := 3
-			if event.Button == tea.MouseButtonWheelUp {
+			if event.Button == tea.MouseButtonWheelUp || event.Button == tea.MouseButtonWheelLeft {
 				delta = -3
 			}
-			s.diffOffset = max(0, s.diffOffset+delta)
+			horizontal := event.Ctrl || event.Button == tea.MouseButtonWheelLeft || event.Button == tea.MouseButtonWheelRight
+			if horizontal && s.change.csv != nil {
+				s.diffColumn = max(0, s.diffColumn+delta)
+			} else if !horizontal {
+				s.diffOffset = max(0, s.diffOffset+delta)
+			}
 		}
 		return
 	}
@@ -53,7 +58,7 @@ func (m *Model) handleIDEMouse(event tea.MouseEvent) {
 	case s.buffer != nil:
 		b := s.buffer
 		width := max(1, m.width-b.gutterWidth())
-		rows := max(1, m.height-2)
+		rows := max(1, m.ideBodyRows(m.ideViewHeight()))
 		if s.search != nil {
 			rows = max(1, rows-2*min(2, rows/2))
 		}
@@ -66,7 +71,7 @@ func (m *Model) handleIDEMouse(event tea.MouseEvent) {
 		}
 	case s.browser != nil && !horizontal && !s.pending:
 		b := s.browser
-		rows := max(1, m.height-3)
+		rows := max(1, m.ideBodyRows(m.ideViewHeight())-1)
 		b.top = min(max(0, b.top+delta), max(0, len(b.dir.entries)-rows))
 		b.cursor = min(max(b.cursor, b.top), b.top+rows-1)
 	}

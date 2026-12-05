@@ -1083,6 +1083,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if msg == nil {
 		return m, nil
 	}
+	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlBackslash && !key.Alt && !key.Paste && (inIDE || canOpenIDE) {
+		msg = openIDEShortcutMsg{}
+	}
 	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlQ && !key.Alt && !key.Paste {
 		if m.onb != nil {
 			m.onb.cancelAuth()
@@ -1181,7 +1184,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.idePreferences = msg.prefs
 				m.idePreferencesWriter = &idePreferencesWriter{}
 			}
-			s.disk, s.buffer, s.table = msg.disk, msg.buffer, msg.table
+			s.disk, s.opened, s.buffer, s.table = msg.disk, msg.disk, msg.buffer, msg.table
 			if s.buffer != nil {
 				s.buffer.hardWrap = m.idePreferences.HardWrap
 			}
@@ -1236,6 +1239,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var refresh tea.Cmd
 		if msg.saved {
 			s.disk = msg.disk
+			s.setIDEDiff(msg.change)
 			if s.buffer != nil {
 				s.buffer.dirty, s.buffer.newFile = false, false
 				s.buffer.saved = s.buffer.revision
@@ -1247,12 +1251,13 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.refreshAfterSave = false
 			refresh = m.checkIDEChanges(nil)
 		}
+		refresh = tea.Batch(refresh, m.queuedIDEDiffKey(s))
 		if msg.err != nil {
 			s.message = msg.err.Error()
 		} else if msg.terminal != nil {
 			s.terminal, s.outputOffset, s.message, s.editorVisible = msg.terminal, 0, "", false
 			if m.overlay == overlayIDE && m.ide == s {
-				return m, tea.Batch(refresh, m.watchIDETerminal(msg.terminal), resizeIDETerminal(msg.terminal, m.width, m.height))
+				return m, tea.Batch(refresh, m.watchIDETerminal(msg.terminal), resizeIDETerminal(msg.terminal, m.width, m.ideBodyRows(m.ideViewHeight())))
 			}
 		} else {
 			s.message = "Saved " + filepath.Base(s.disk.path)
@@ -1265,15 +1270,55 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ideTableRestoreMsg:
 		s := msg.screen
 		if slices.Contains(m.ideScreens, s) {
-			s.pending = false
+			s.pending, s.diffUpdating = false, false
 			if msg.err != nil {
 				s.message = msg.err.Error()
 			} else {
-				s.table, s.tableDraft = msg.table, msg.draft
-				if msg.draft != nil {
+				current := s.disk
+				if s.tableDraft != nil {
+					current = *s.tableDraft
+				}
+				from, to := &s.tableUndo, &s.tableRedo
+				if msg.redo {
+					from, to = to, from
+				}
+				*from = slices.Delete(*from, len(*from)-1, len(*from))
+				*to = pushIDETableVersion(*to, current)
+				s.table, s.tableDraft = msg.table, nil
+				if !sameIDEDiskContent(msg.target, s.disk) {
+					s.tableDraft = &msg.target
 					s.message = "Restored in viewer · Ctrl+S Save"
 				}
+				s.setIDEDiff(msg.change)
 			}
+			if s.refreshAfterSave {
+				s.refreshAfterSave = false
+				return m, tea.Batch(m.checkIDEChanges(nil), m.queuedIDEDiffKey(s))
+			}
+			return m, m.queuedIDEDiffKey(s)
+		}
+		return m, nil
+
+	case ideUndoDiffMsg:
+		s := msg.screen
+		if slices.Contains(m.ideScreens, s) {
+			s.pending, s.diffUpdating = false, false
+			s.setIDEDiff(msg.change)
+			if s.refreshAfterSave {
+				s.refreshAfterSave = false
+				return m, tea.Batch(m.checkIDEChanges(nil), m.queuedIDEDiffKey(s))
+			}
+			return m, m.queuedIDEDiffKey(s)
+		}
+		return m, nil
+
+	case ideDiffKeyMsg:
+		s := msg.screen
+		if s == m.ide && m.overlay == overlayIDE && !s.pending && len(s.diffKeys) != 0 {
+			key := s.diffKeys[0]
+			s.diffKeys = s.diffKeys[1:]
+			cmd := m.handleIDEKey(key)
+			return m, tea.Batch(cmd, m.queuedIDEDiffKey(s))
 		}
 		return m, nil
 
@@ -1357,7 +1402,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ide != nil {
 			m.ide.path.Width = max(1, m.width-8)
 			if m.ide.terminal != nil {
-				cmds = append(cmds, resizeIDETerminal(m.ide.terminal, m.width, m.height))
+				cmds = append(cmds, resizeIDETerminal(m.ide.terminal, m.width, m.ideBodyRows(m.ideViewHeight())))
 			}
 		}
 		if m.chatViewport != nil && resized {
@@ -1826,6 +1871,18 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if m.overlay == overlayIDE {
+			if m.ideTabRows(m.ideViewHeight()) != 0 && msg.Y == 1 && !tea.MouseEvent(msg).IsWheel() {
+				if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+					if tab := m.ideTabAtColumn(msg.X); tab != nil {
+						m.ide.dragging = false
+						return m, m.activateIDE(tab)
+					}
+				}
+				if msg.Action == tea.MouseActionRelease {
+					m.ide.dragging = false
+				}
+				return m, nil
+			}
 			m.handleIDEMouse(tea.MouseEvent(msg))
 			return m, nil
 		}

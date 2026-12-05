@@ -122,9 +122,9 @@ func (m *Model) handleIDETableKey(key tea.KeyMsg) tea.Cmd {
 	case "right", "shift+right":
 		point.col++
 	case "pgup":
-		point.row -= max(1, m.height-4)
+		point.row -= max(1, m.ideBodyRows(m.ideViewHeight())-2)
 	case "pgdown":
-		point.row += max(1, m.height-4)
+		point.row += max(1, m.ideBodyRows(m.ideViewHeight())-2)
 	case "home":
 		point.col = 0
 	case "end":
@@ -245,34 +245,14 @@ func (t *ideTable) render(sty Styles, width, rows int, borders bool) []string {
 	cellStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase))
 	selectedStyle := cellStyle.Background(lipgloss.Color(sty.Palette.BgLessVisible))
 	cursorStyle := cellStyle.Bold(true).Reverse(true)
-	cellText := func(value string) string {
-		// Avoid measuring or sanitizing a giant cell on every redraw.
-		var text strings.Builder
-		count := 0
-		for _, r := range value {
-			if count == 2*cellWidth {
-				text.WriteRune('…')
-				break
-			}
-			switch {
-			case r == '\n' || r == '\r':
-				r = '↵'
-			case unicode.IsControl(r):
-				r = ' '
-			}
-			text.WriteRune(r)
-			count++
-		}
-		clipped := TruncateANSI(text.String(), cellWidth, "…")
-		return clipped + strings.Repeat(" ", max(0, cellWidth-lipgloss.Width(clipped)))
-	}
+
 	lastCol := min(t.left+columns, t.columns)
 	var lines []string
 	var line strings.Builder
 	line.WriteString(strings.Repeat(" ", gutter))
 	for col := t.left; col < lastCol; col++ {
 		line.WriteString(separator)
-		line.WriteString(sty.DialogHint.Render(cellText(strconv.Itoa(col + 1))))
+		line.WriteString(sty.DialogHint.Render(ideTableCellText(strconv.Itoa(col+1), cellWidth)))
 	}
 	lines = append(lines, line.String())
 	if header == 2 {
@@ -289,11 +269,33 @@ func (t *ideTable) render(sty Styles, width, rows int, borders bool) []string {
 			} else if t.selected && row >= top && row <= bottom && col >= left && col <= right {
 				style = selectedStyle
 			}
-			line.WriteString(style.Render(cellText(t.cell(row, col))))
+			line.WriteString(style.Render(ideTableCellText(t.cell(row, col), cellWidth)))
 		}
 		lines = append(lines, line.String())
 	}
 	return lines
+}
+
+func ideTableCellText(value string, cellWidth int) string {
+	// Avoid measuring or sanitizing a giant cell on every redraw.
+	var text strings.Builder
+	count := 0
+	for _, r := range value {
+		if count == 2*cellWidth {
+			text.WriteRune('…')
+			break
+		}
+		switch {
+		case r == '\n' || r == '\r':
+			r = '↵'
+		case unicode.IsControl(r):
+			r = ' '
+		}
+		text.WriteRune(r)
+		count++
+	}
+	clipped := TruncateANSI(text.String(), cellWidth, "…")
+	return clipped + strings.Repeat(" ", max(0, cellWidth-lipgloss.Width(clipped)))
 }
 
 func (m *Model) handleIDETableMouse(event tea.MouseEvent) {
@@ -302,7 +304,7 @@ func (m *Model) handleIDETableMouse(event tea.MouseEvent) {
 	if len(t.rows) == 0 || m.idePreferences == nil || s.pending {
 		return
 	}
-	gutter, cellWidth, columns, dataRows, header := t.layout(m.width, max(1, m.height-2), m.idePreferences.CSVBorders)
+	gutter, cellWidth, columns, dataRows, header := t.layout(m.width, max(1, m.ideBodyRows(m.ideViewHeight())), m.idePreferences.CSVBorders)
 	lastRow, lastCol := t.limits()
 	if event.IsWheel() {
 		if event.Action == tea.MouseActionRelease {
@@ -323,9 +325,10 @@ func (m *Model) handleIDETableMouse(event tea.MouseEvent) {
 		t.cursor = point
 		return
 	}
-	x, y := event.X-gutter, event.Y-1-header
+	bodyY := event.Y - m.ideTabRows(m.ideViewHeight())
+	x, y := event.X-gutter, bodyY-1-header
 	if event.Action == tea.MouseActionPress && event.Button == tea.MouseButtonLeft {
-		if event.Y < 1 || y >= dataRows || x >= columns*(cellWidth+1) || y < 0 && (x < 0 || event.Y != 1) {
+		if bodyY < 1 || y >= dataRows || x >= columns*(cellWidth+1) || y < 0 && (x < 0 || bodyY != 1) {
 			return
 		}
 		s.dragging = true

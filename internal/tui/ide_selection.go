@@ -37,8 +37,8 @@ func (m *Model) handleIDESelection(event tea.MouseEvent) {
 	}
 	b := s.buffer
 	gutter := b.gutterWidth()
-	width, rows := max(1, m.width-gutter), m.height-2
-	x, y := min(event.X-gutter, width-1), event.Y-1
+	width, rows := max(1, m.width-gutter), m.ideBodyRows(m.ideViewHeight())
+	x, y := min(event.X-gutter, width-1), event.Y-1-m.ideTabRows(m.ideViewHeight())
 	switch event.Action {
 	case tea.MouseActionPress:
 		s.dragging = false

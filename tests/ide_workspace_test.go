@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
 
@@ -99,25 +100,54 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	press(tea.KeyTab) // The legacy Ctrl+I byte toggles from the table.
 	output = capture.waitForAfter(t, "Message, &file", len(output))
 	p.Send(csiKey("105;5u"))
-	output = capture.waitForAfter(t, "CSV · table.csv", len(output))
-	p.Send(tea.KeyMsg{Type: tea.KeyLeft, Alt: true})
+	start := len(output)
+	output = capture.waitForAfter(t, "▸ table.csv", start)
+	strip := ansi.Strip(output[start:])
+	visible := false
+	for _, line := range strings.Split(strip, "\n") {
+		visible = visible || strings.Contains(line, "notes.txt") && strings.Contains(line, "▸ table.csv")
+	}
+	if !visible {
+		t.Fatalf("tab strip did not show both files and the active tab: %q", strip)
+	}
+	p.Send(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 5, Y: 1})
 	output = capture.waitForAfter(t, "draft note retained", len(output))
 	p.Send(tea.KeyMsg{Type: tea.KeyRight, Alt: true})
 	output = capture.waitForAfter(t, "CSV · table.csv", len(output))
 	agent := orch.ActiveAgent()
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
-	if err := os.WriteFile(csvPath, []byte(strings.Replace(csvText, "alpha", "beta", 1)), 0600); err != nil {
+	const newCSV = "name,team,count,tag\n\"Ada, L\",QA,2,beta\nBea,Ops,3,\n"
+	if err := os.WriteFile(csvPath, []byte(newCSV), 0600); err != nil {
 		t.Fatal(err)
 	}
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
-	output = capture.waitForAfter(t, "Disk changed", len(output))
+	start = len(output)
+	output = capture.waitForAfter(t, "Columns +1 / −0 · Rows +0 / −0", start)
+	output = capture.waitForAfter(t, "+ 2", start)
+	output = capture.waitForAfter(t, "alpha → beta", start)
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
+	if err := os.WriteFile(csvPath, []byte(strings.Replace(newCSV, "name,team,count,tag", "name,team,count,tag,extra", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
+	output = capture.waitForAfter(t, "Columns +2 / −0", len(output))
 	press(tea.KeyCtrlZ)
-	output = capture.waitForAfter(t, "Restored in viewer", len(output))
+	output = capture.waitForAfter(t, "Columns +1 / −0", len(output))
+	press(tea.KeyCtrlZ)
+	output = capture.waitForAfter(t, "CSV · table.csv", len(output))
 	press(tea.KeyCtrlS)
-	capture.waitForAfter(t, "Saved table.csv", len(output))
+	output = capture.waitForAfter(t, "Saved table.csv", len(output))
 	if got, err := os.ReadFile(csvPath); err != nil || string(got) != csvText {
 		t.Fatalf("CSV undo saved %q, %v", got, err)
 	}
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
+	if err := os.WriteFile(csvPath, []byte("name,tag\n\"Ada, L\",alpha\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
+	start = len(output)
+	capture.waitForAfter(t, "Columns +0 / −1 · Rows +0 / −1", start)
+	capture.waitForAfter(t, "− 2", start)
 }
 
 func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
@@ -145,12 +175,20 @@ func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
 	output = capture.waitFor(t, `Modified "external.txt" (+2 / −2)`)
 	p.Send(csiKey("105;5u"))
-	output = capture.waitForAfter(t, "new text", len(output))
+	output = capture.waitForAfter(t, "Changes since open", len(output))
 	press(tea.KeyCtrlD)
-	output = capture.waitForAfter(t, "Changes on disk", len(output))
+	output = capture.waitForAfter(t, "IDE · external.txt", len(output))
+	press(tea.KeyCtrlD)
+	output = capture.waitForAfter(t, "Changes since open", len(output))
 	if !strings.Contains(output, "- old text") || !strings.Contains(output, "+ new text") || !strings.Contains(output, "+ last edit") {
 		t.Fatalf("actual diff was not rendered: %q", output[len(output)-min(len(output), 1200):])
 	}
+	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
+	write("again text\n" + middle + "last edit\n")
+	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
+	output = capture.waitForAfter(t, "+ again text", len(output))
+	press(tea.KeyCtrlZ)
+	output = capture.waitForAfter(t, "+ new text", len(output))
 	press(tea.KeyCtrlZ)
 	press(tea.KeyCtrlS)
 	capture.waitForAfter(t, "Saved external.txt", len(output))
@@ -169,10 +207,9 @@ func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
 	hooks.OnToolResult(agent.Name, agent.Color, "edit_file", "Successfully edited external.txt")
 	output = capture.waitForAfter(t, "+ remote text", len(output))
 	p.Send(csiKey("105;5u"))
-	output = capture.waitForAfter(t, "Disk changed", len(output))
-	if !strings.Contains(output, "old text local") {
-		t.Fatal("local edits were lost")
-	}
+	output = capture.waitForAfter(t, "Changes since open", len(output))
+	press(tea.KeyCtrlD)
+	output = capture.waitForAfter(t, "old text local", len(output))
 	press(tea.KeyCtrlS)
 	capture.waitForAfter(t, "Ctrl+S again replaces it", len(output))
 	if got, err := os.ReadFile(path); err != nil || string(got) != external {
@@ -206,11 +243,11 @@ func TestIDEWorkspaceKeepsSeparateLiveExecutions(t *testing.T) {
 			output = capture.waitForAfter(t, "Message, &file", len(output))
 		}
 	}
-	p.Send(tea.KeyMsg{Type: tea.KeyLeft, Alt: true})
+	press(tea.KeyCtrlP)
 	output = capture.waitForAfter(t, "Execution · first.sh", len(output))
-	p.Send(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	press(tea.KeyCtrlT)
 	output = capture.waitForAfter(t, "IDE · first.sh", len(output))
-	p.Send(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	press(tea.KeyCtrlT)
 	output = capture.waitForAfter(t, "Execution · first.sh", len(output))
 	sendIDEWorkspaceText(p, "coffee")
 	press(tea.KeyEnter)
@@ -218,7 +255,7 @@ func TestIDEWorkspaceKeepsSeparateLiveExecutions(t *testing.T) {
 	sendIDEWorkspaceText(p, "exit")
 	press(tea.KeyEnter)
 	output = capture.waitForAfter(t, "Exit 0", len(output))
-	p.Send(tea.KeyMsg{Type: tea.KeyRight, Alt: true})
+	press(tea.KeyCtrlN)
 	output = capture.waitForAfter(t, "Execution · second.sh", len(output))
 	sendIDEWorkspaceText(p, "tea")
 	press(tea.KeyEnter)
@@ -252,8 +289,8 @@ func TestIPhoneIDEKeepsOpenFileAndChatSummary(t *testing.T) {
 	}
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
 	output := capture.waitFor(t, "Disk changed")
-	press(tea.KeyTab)
+	press(tea.KeyCtrlBackslash)
 	output = capture.waitForAfter(t, `Modified "phone.txt" (+1 / −1)`, len(output))
-	press(tea.KeyTab)
+	press(tea.KeyCtrlBackslash)
 	capture.waitForAfter(t, "new content", len(output))
 }
