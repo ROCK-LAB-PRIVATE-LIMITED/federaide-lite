@@ -28,6 +28,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rock-lab/fedlite"
 )
 
 type ToolStatus int
@@ -846,6 +847,28 @@ func (s *SystemLogItem) Render(sty Styles, width int, _ bool) string {
 }
 
 // --- Banner Item ---
+
+type brandLine struct {
+	cachedOut   string
+	cachedWidth int
+	cachedTheme string
+}
+
+func (b *brandLine) render(sty Styles, width int) string {
+	if b.cachedOut != "" && b.cachedWidth == width && b.cachedTheme == sty.ThemeName {
+		return b.cachedOut
+	}
+	w := max(1, width)
+	label := "FED-LITE " + fedlite.Version()
+	out := TruncateANSI(RenderGradient(label, sty.Palette.Primary, sty.Palette.Secondary), w, "…")
+	if remaining := w - len(label); remaining > 0 {
+		out += RenderGradient(" "+strings.Repeat("╱", remaining-1), sty.Palette.Secondary, sty.Palette.Accent)
+	}
+	b.cachedOut = out
+	b.cachedWidth = width
+	b.cachedTheme = sty.ThemeName
+	return out
+}
 
 type BannerItem struct {
 	cachedOut   string

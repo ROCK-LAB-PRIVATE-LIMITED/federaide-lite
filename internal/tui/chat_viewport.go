@@ -108,9 +108,6 @@ func (m *Model) renderChatViewport() string {
 		rowIndex := 0
 		clear(vp.overflow)
 		for _, it := range m.items {
-			if _, banner := it.(*BannerItem); banner {
-				continue
-			}
 			rendered := it.Render(m.sty, w, m.expanded)
 			if strings.TrimSpace(rendered) != "" {
 				if item, ok := it.(chatOverflowItem); ok {

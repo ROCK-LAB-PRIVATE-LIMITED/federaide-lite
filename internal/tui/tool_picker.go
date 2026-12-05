@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/mesh"
 )
 
 type manageableTool struct {
@@ -16,6 +17,7 @@ type manageableTool struct {
 }
 
 var externalBuiltinTools = []manageableTool{
+	{id: "dispatch_subagent", label: "dispatch_subagent", description: "Run a task in a private context and return its report", alwaysSafe: true},
 	{id: "read", label: "read", description: "Read workspace files, folders, and media"},
 	{id: "search_web", label: "search_web", description: "Search the web", alwaysSafe: true},
 	{id: "fetch_url", label: "fetch_url", description: "Fetch web pages"},
@@ -23,11 +25,13 @@ var externalBuiltinTools = []manageableTool{
 	{id: "edit_file", label: "edit_file", description: "Edit workspace files"},
 	{id: "renderpdf", label: "renderpdf", description: "Render Markdown to PDF"},
 	{id: "run_terminal_command", label: "run_terminal_command", description: "Run and resume terminal commands"},
-	{id: "send_team_dispatch", label: "send_team_dispatch", description: "Send encrypted team messages", alwaysSafe: true},
 }
 
 func (m *Model) manageableTools() []manageableTool {
 	items := slices.Clone(externalBuiltinTools)
+	if len(mesh.PeerTeamNames(m.orch.Paths, "")) > 0 {
+		items = append(items, manageableTool{id: "send_team_dispatch", label: "send_team_dispatch", description: "Send a message to another team on the relay", alwaysSafe: true})
+	}
 	for _, tool := range m.orch.MCP.AllTools() {
 		items = append(items, manageableTool{
 			id: tool.Name, label: cleanMCPText(tool.ServerName + " / " + tool.RemoteName), description: tool.ServerName + " MCP",

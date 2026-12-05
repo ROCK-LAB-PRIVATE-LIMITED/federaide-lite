@@ -475,9 +475,12 @@ func IsIPhoneMode() bool {
 }
 
 type Model struct {
-	orch  *orchestrator.Orchestrator
-	hooks *Hooks
-	sty   Styles
+	brand          brandLine
+	appUpdate      *updateJob
+	pendingVersion string
+	orch           *orchestrator.Orchestrator
+	hooks          *Hooks
+	sty            Styles
 
 	sizeReady               bool
 	flushedCount            int
@@ -661,7 +664,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		m.input.Blur()
 		m.passInput.Focus()
 	} else {
-		m.items = append(m.items, m.newBannerItem())
+		m.items = m.initialChatItems()
 		m.maybeStartOnboarding()
 	}
 	m.refreshPromptAndSuggestions()
@@ -860,10 +863,6 @@ func (m *Model) ensureAnimTick() tea.Cmd {
 	return tea.Tick(AnimFrameInterval, func(t time.Time) tea.Msg {
 		return animTickMsg(t)
 	})
-}
-
-func (m *Model) newBannerItem() *BannerItem {
-	return &BannerItem{}
 }
 
 func (m *Model) appendLog(source, text string) {
@@ -1176,6 +1175,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case updateResult:
+		return m, m.finishUpdate(msg)
+
 	case ideRunSetupMsg:
 		if m.ideRunSetup == msg.setup {
 			m.finishIDERunSetup(msg)
@@ -1198,6 +1200,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		s.pending, s.message = false, ""
+		if m.idePreferences == nil && msg.prefs != nil {
+			m.idePreferences = msg.prefs
+			m.idePreferencesWriter = &idePreferencesWriter{}
+		}
 		switch {
 		case msg.err != nil:
 			s.message = msg.err.Error()
@@ -1219,10 +1225,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.activateIDE(existing)
 				}
 				return m, nil
-			}
-			if m.idePreferences == nil {
-				m.idePreferences = msg.prefs
-				m.idePreferencesWriter = &idePreferencesWriter{}
 			}
 			s.disk, s.opened, s.buffer, s.table = msg.disk, msg.disk, msg.buffer, msg.table
 			if s.buffer != nil {
@@ -1265,6 +1267,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.appendUserPrompt(msg.message)
 			m.wasBusy = true
 			m.idleTicks = 0
+			return m, m.dismissErrorToast()
 		} else {
 			s.message = msg.message
 		}
@@ -1587,6 +1590,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		lowerTxt := strings.ToLower(msg.text)
 		if strings.Contains(lowerTxt, "error") || strings.Contains(lowerTxt, "failed") || strings.Contains(msg.text, "CONFLICT") {
+			m.appendLog(msg.agent, msg.text)
+			m.syncLayout()
+			if m.activeToolForAgent(msg.agent, "") != nil {
+				return m, nil
+			}
 			return m, m.showToast(toastError, msg.text)
 		}
 		return m, nil
@@ -1691,15 +1699,18 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case toolResultMsg:
 		tc := m.popTool(msg.agent, msg.toolName)
+		status := ToolStatusSuccess
+		if strings.HasPrefix(msg.summary, "Error:") || strings.HasPrefix(msg.summary, "MCP Error:") ||
+			strings.HasPrefix(msg.summary, "MCP Tool Execution Failed:") ||
+			((msg.toolName == "run_terminal_command" || msg.toolName == "resume_terminal_command") &&
+				strings.Contains(msg.summary, "\nEXIT_ERROR: ")) {
+			status = ToolStatusError
+		}
 		if tc != nil {
 			tc.Summary = msg.summary
 			tc.WaitUntil = time.Time{}
 			tc.WaitLabel = ""
-			if strings.HasPrefix(msg.summary, "Error:") || strings.HasPrefix(msg.summary, "MCP Error:") || strings.HasPrefix(msg.summary, "MCP Tool Execution Failed:") {
-				tc.Status = ToolStatusError
-			} else {
-				tc.Status = ToolStatusSuccess
-			}
+			tc.Status = status
 			tc.FinishedAt = time.Now()
 			if !strings.Contains(msg.summary, "was rejected by the user") {
 				if turn, ok := m.agentTurns[msg.agent]; ok && turn != nil {
@@ -1710,7 +1721,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			tc = NewToolCallItem(m.sty, msg.agent, msg.color, msg.toolName, nil, false)
 			tc.Summary = msg.summary
-			tc.Status = ToolStatusSuccess
+			tc.Status = status
 			tc.FinishedAt = time.Now()
 			m.items = append(m.items, tc)
 		}
@@ -1719,7 +1730,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.toolName {
 		case "run_terminal_command", "resume_terminal_command":
 			return m, m.checkIDEChanges(tc)
-		case "edit_file", "save_file":
+		case "edit_file", "save_file", "dispatch_subagent":
 			return m, m.checkIDEChanges(nil)
 		}
 		return m, nil
@@ -2371,12 +2382,7 @@ func (m *Model) completionContext() CompletionContext {
 			return out
 		},
 		GetPeerTeams: func() []string {
-			var out []string
-			for p := range mesh.DiscoverPeerTeams(m.orch.Paths, "") {
-				out = append(out, p)
-			}
-			sort.Strings(out)
-			return out
+			return mesh.PeerTeamNames(m.orch.Paths, "")
 		},
 	}
 }
@@ -2594,6 +2600,7 @@ func (m *Model) applyTheme(name string) {
 }
 
 func (m *Model) applyThemePalette(palette ThemePalette) {
+	m.brand = brandLine{}
 	userHighlight, agentHighlight := m.sty.userMessageHighlight, m.sty.agentMessageHighlight
 	m.sty = buildStyles(palette)
 	m.sty.setMessageHighlights(userHighlight, agentHighlight)
@@ -2678,12 +2685,19 @@ func (m *Model) resetChatAfterTeamSwitch() {
 	m.resetChatView()
 }
 
+func (m *Model) initialChatItems() []ChatItem {
+	if m.chatViewport == nil {
+		return []ChatItem{&BannerItem{}}
+	}
+	return nil
+}
+
 func (m *Model) resetChatView() {
 	m.drainPendingReqsOnAbort()
 	m.activeAI = map[string]*AIMsgItem{}
 	m.activeTools = map[string][]*ToolCallItem{}
 	m.agentTurns = map[string]*agentTurnState{}
-	m.items = []ChatItem{m.newBannerItem()}
+	m.items = m.initialChatItems()
 	m.flushedCount = 0
 	m.pendingClearBeforeFlush = true
 	m.lastMoodAt = time.Time{}
@@ -2746,7 +2760,7 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 				return m.showToast(toastError, "Reset failed"), false
 			}
 			m.mode = modeChat
-			m.items = []ChatItem{m.newBannerItem()}
+			m.items = m.initialChatItems()
 			m.flushedCount = 0
 			m.pendingClearBeforeFlush = true
 			oCmd := m.maybeStartOnboarding()
@@ -2763,7 +2777,7 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 			return m.showToast(toastError, "Invalid password"), false
 		}
 		m.mode = modeChat
-		m.items = []ChatItem{m.newBannerItem()}
+		m.items = m.initialChatItems()
 		m.flushedCount = 0
 		m.pendingClearBeforeFlush = true
 		oCmd := m.maybeStartOnboarding()
@@ -2879,7 +2893,7 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 	}
 	m.wasBusy = true
 	m.idleTicks = 0
-	return nil, false
+	return m.dismissErrorToast(), false
 }
 
 func (m *Model) appendUserPrompt(text string) {
@@ -3179,6 +3193,8 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	args := parts[1:]
 
 	switch cmd {
+	case "/update":
+		return m.startUpdate(), false
 	case "/quit", "/exit":
 		return nil, true
 
@@ -3573,6 +3589,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
   /send_team <t> <msg>   Send encrypted dispatch to a peer team
   /rollback [N]          Roll back active team Git history by N commits
   /oauth [device|local]  Authenticate ChatGPT OAuth (device flow default on iPhone)
+	  /update                Download and install the latest release for the next run
 	  /quit                  Purge checkpoints and exit (Ctrl+Q)
 	  Ctrl+A                 Cancel the active chat prompt
 	  Esc                    Jump to the latest message in the chat viewport`
@@ -3984,9 +4001,6 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 func (m *Model) renderHeader() string {
 	w := max(1, m.width)
 	ag := m.orch.ActiveAgent()
-	brand := RenderGradient("FED-LITE", m.sty.Palette.Primary, m.sty.Palette.Secondary)
-	diag := RenderGradient(" ╱╱╱ ", m.sty.Palette.Secondary, m.sty.Palette.Accent)
-
 	teamPart := m.sty.HeaderTitle.Render(m.orch.Paths.TeamName())
 	agColor := safeColor(ag.Color)
 	if agColor == "39" {
@@ -4048,8 +4062,7 @@ func (m *Model) renderHeader() string {
 	wsPart := m.sty.HeaderSubtle.Render(ws)
 
 	sep := m.sty.HeaderSep.Render(" • ")
-	brandPart := brand + diag + teamPart
-	left := brandPart + sep + agPart + " " + modelPart
+	left := teamPart + sep + agPart + " " + modelPart
 	right := ctxStr + sep + wsPart
 
 	lw := lipgloss.Width(left)
@@ -4064,7 +4077,7 @@ func (m *Model) renderHeader() string {
 			sep  string
 		}
 		pieces := []hdrPiece{
-			{text: brandPart},
+			{text: teamPart},
 			{text: agPart, sep: sep},
 			{text: modelChip, sep: " "},
 		}
@@ -4101,9 +4114,9 @@ func (m *Model) renderHeader() string {
 
 	rule := m.sty.Divider.Render(strings.Repeat("─", max(1, w-1)))
 	if m.chatViewport != nil {
-		return headerBody + "\n" + rule
+		return m.brand.render(m.sty, w) + "\n" + headerBody + "\n" + rule
 	}
-	return rule + "\n" + headerBody
+	return rule + "\n" + headerBody + "\n" + m.brand.render(m.sty, w)
 }
 
 func (m *Model) renderBottomArea() string {
@@ -4147,6 +4160,9 @@ func (m *Model) renderBottomArea() string {
 		if m.onb != nil {
 			parts = append(parts, m.renderOnboardingCard(m.onb, m.activeInputValue(), w, m.height))
 			if m.onb.step == onbStepColor {
+				if m.chatViewport == nil {
+					parts = append(parts, m.brand.render(m.sty, m.width))
+				}
 				return m.bottomWithActivity(parts, w, status)
 			}
 		}
@@ -4540,7 +4556,7 @@ func (m *Model) replayChat(scrollToBottom bool) {
 	}
 
 	agColor, agModel := m.agentMeta(owner)
-	newItems := []ChatItem{m.newBannerItem()}
+	newItems := m.initialChatItems()
 
 	for idx := 0; idx < len(hist); idx++ {
 		hm := hist[idx]

@@ -281,8 +281,10 @@ func TestIDEMousePlacesCaretAndSelectsText(t *testing.T) {
 	expectFile(path, "ab\t界!cd\n"+long[:30]+"X line")
 	press(tea.KeyCtrlA)
 	typeText("replacement")
+	beforeSave := len(capture.contents())
 	press(tea.KeyCtrlS)
 	expectFile(path, "replacement")
+	capture.waitForAfter(t, "Saved selection.txt", beforeSave)
 
 	press(tea.KeyEsc)
 	horizontal := filepath.Join(orch.Paths.WorkspaceDir(), "horizontal.txt")
@@ -449,6 +451,7 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 		"bundle/deep/run.txt": "nested contents @Peer [Attached Image: fake.png]",
 		"bundle/drop.txt":     "excluded contents",
 		"bundle/keep.txt":     "keep these contents",
+		"readme.txt":          "outside the marked folder",
 	} {
 		path := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -502,15 +505,32 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 
 	p.Send(tea.WindowSizeMsg{Width: 90, Height: 25})
 	press(tea.KeyCtrlB)
-	capture.waitFor(t, "bundle/")
+	capture.waitFor(t, "↰ ../")
+	capture.waitFor(t, "\n  ├─▶ ▸ bundle/")
+	capture.waitFor(t, "\n  ╰─  readme.txt")
+	typeText("i")
+	icons := capture.waitFor(t, "\uf07b bundle/")
+	press(tea.KeySpace)
+	icons = capture.waitForAfter(t, "\n  │   ├─  \uf15b drop.txt", len(icons))
+	press(tea.KeySpace)
+	icons = capture.waitForAfter(t, "\uf07b bundle/", len(icons))
+	typeText("i")
+	capture.waitForAfter(t, "▶ ▸ bundle/", len(icons))
 	press(tea.KeyCtrlC)
 	capture.waitFor(t, "Mark files or folders with M before copying")
 	if _, err := os.Stat(copied); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("copy with no marks should leave the clipboard untouched, stat error = %v", err)
 	}
 	typeText("m")
+	capture.waitFor(t, "bundle/ ✓")
 	press(tea.KeySpace)
-	output := capture.waitFor(t, "drop.txt")
+	capture.waitFor(t, "\n  │   ├─  drop.txt ✓")
+	output := capture.waitFor(t, "\n  │   ╰─  view.png ✓")
+	press(tea.KeyDown)
+	press(tea.KeyRight)
+	output = capture.waitForAfter(t, "\n  │   │   ╰─  run.txt ✓", len(output))
+	press(tea.KeyLeft) // Collapse deep/.
+	press(tea.KeyLeft) // Return to bundle/.
 	press(tea.KeySpace)
 	output = capture.waitForAfter(t, "▸ bundle/", len(output))
 	press(tea.KeyRight)

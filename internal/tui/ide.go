@@ -159,22 +159,23 @@ func (m *Model) loadIDEFile(path string) tea.Cmd {
 	limit := ideFileLimit()
 	loadPreferences := m.idePreferences == nil
 	return func() tea.Msg {
+		msg := ideOpenedMsg{screen: screen}
+		if loadPreferences {
+			prefs := loadIDEPreferences()
+			msg.prefs = &prefs
+		}
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
-			dir, err := readIDEDirectory(screen.ctx, path, iphoneMode.Load())
-			return ideOpenedMsg{screen: screen, dir: dir, err: err}
+			msg.dir, msg.err = readIDEDirectory(screen.ctx, path, iphoneMode.Load())
+			return msg
 		}
 		disk, err := readIDEDiskFile(path, limit)
-		msg := ideOpenedMsg{screen: screen, disk: disk, err: err}
+		msg.disk, msg.err = disk, err
 		if err == nil {
 			if strings.EqualFold(filepath.Ext(path), ".csv") && disk.exists {
 				msg.table, msg.err = parseIDETable(screen.ctx, disk.text)
 			} else {
 				msg.buffer, msg.err = disk.openBuffer(limit)
 			}
-		}
-		if err == nil && loadPreferences {
-			prefs := loadIDEPreferences()
-			msg.prefs = &prefs
 		}
 		return msg
 	}

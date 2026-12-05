@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
@@ -22,7 +23,15 @@ type ideBrowserEntry struct {
 	parent     bool
 	depth      int
 	expanded   bool
+	treePrefix string
+	lastChild  bool
 }
+
+const (
+	ideBrowserCursorWidth = 2
+	ideBrowserBranchWidth = 2
+	ideBrowserLevelWidth  = ideBrowserBranchWidth + ideBrowserCursorWidth
+)
 
 type ideDirectory struct {
 	path    string
@@ -91,6 +100,9 @@ func readIDEDirectory(ctx context.Context, path string, lowMem bool) (*ideDirect
 		}
 		return a.name < b.name
 	})
+	if len(dir.entries) > 0 {
+		dir.entries[len(dir.entries)-1].lastChild = true
+	}
 	if parent := filepath.Dir(path); parent != path {
 		dir.entries = slices.Insert(dir.entries, 0, ideBrowserEntry{name: "..", path: parent, directory: true, parent: true})
 	}
@@ -203,6 +215,9 @@ func (m *Model) handleIDEBrowserKey(key tea.KeyMsg) tea.Cmd {
 		if b.cursor < len(entries) && !entries[b.cursor].parent {
 			b.toggleMark(entries[b.cursor].path)
 		}
+	case "i", "I":
+		m.idePreferences.NerdIcons = !m.idePreferences.NerdIcons
+		return m.saveIDEPreferences()
 	case "ctrl+c":
 		return m.useIDEBrowserSelection(false)
 	case "ctrl+f":
@@ -257,8 +272,18 @@ func (m *Model) finishIDEFolderExpansion(msg ideBrowserExpandMsg) {
 	}
 	entry := &b.dir.entries[msg.index]
 	entry.expanded = true
+	prefix := entry.treePrefix
+	if entry.depth > 0 || b.dir.entries[0].parent {
+		if entry.lastChild {
+			prefix += "    "
+		} else {
+			prefix += "│   "
+		}
+	}
 	for i := range children {
 		children[i].depth = entry.depth + 1
+		children[i].treePrefix = prefix
+		children[i].lastChild = i == len(children)-1
 	}
 	b.dir.entries = slices.Insert(b.dir.entries, msg.index+1, children...)
 }
@@ -340,6 +365,41 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 	}
 }
 
+func (e ideBrowserEntry) icon(nerd bool) string {
+	if e.parent {
+		return "↰ "
+	}
+	if !nerd {
+		if e.directory {
+			if e.expanded {
+				return "▾ "
+			}
+			return "▸ "
+		}
+		return ""
+	}
+	if e.directory {
+		if e.expanded {
+			return "\uf07c "
+		}
+		return "\uf07b "
+	}
+	switch strings.ToLower(filepath.Ext(e.name)) {
+	case ".pdf":
+		return "\uf1c1 "
+	case ".csv", ".tsv", ".xlsx", ".ods":
+		return "\uf1c3 "
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".svg", ".bmp":
+		return "\uf1c5 "
+	case ".zip", ".tar", ".gz", ".xz", ".7z":
+		return "\uf1c6 "
+	case ".go", ".py", ".js", ".ts", ".rs", ".c", ".cpp", ".h", ".java", ".sh", ".lua", ".html", ".css", ".json", ".yaml", ".yml", ".toml":
+		return "\uf1c9 "
+	default:
+		return "\uf15b "
+	}
+}
+
 func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, footer string, lines []string) {
 	title = "Files · " + cleanMCPText(b.dir.path)
 	rows := max(1, height-3)
@@ -355,32 +415,61 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 			marked++
 		}
 	}
+	markStyle := filledStyle(m.sty.Palette.BgLessVisible).Width(width)
+	pointerStyle := m.sty.DialogTitle.Bold(true)
+	guideStyle := m.sty.DialogHint.Foreground(lipgloss.Color(m.sty.Palette.FgMoreSubtle))
+	nerd := m.idePreferences.NerdIcons
+	hasParent := len(b.dir.entries) > 0 && b.dir.entries[0].parent
 	for i := b.top; i < min(len(b.dir.entries), b.top+rows); i++ {
 		entry := b.dir.entries[i]
-		pointer, mark := "  ", "  "
-		if i == b.cursor {
-			pointer = m.sty.DialogTitle.Render("› ")
+		guide := ""
+		depth := entry.depth
+		if hasParent && !entry.parent {
+			depth++
 		}
-		if !entry.parent && ideMarked(b.marks, entry.path) {
-			mark = m.sty.ToolSuccess.Render("✓ ")
+		if depth > 0 && width >= 10 {
+			branch := "├─"
+			if entry.lastChild {
+				branch = "╰─"
+			}
+			prefix := entry.treePrefix
+			columns := ideBrowserLevelWidth * (depth - 1)
+			visibleColumns := (width - 10) / ideBrowserLevelWidth * ideBrowserLevelWidth
+			if columns > visibleColumns {
+				prefix = ansi.Cut(prefix, columns-visibleColumns, columns)
+			}
+			// The branch starts in the icon column of its parent folder.
+			guide = guideStyle.Render("  " + prefix + branch)
+		}
+		pointer := "  "
+		focused := i == b.cursor
+		if focused {
+			pointer = pointerStyle.Render("▶ ")
 		}
 		name := strings.ReplaceAll(cleanMCPText(entry.name), "\n", "�")
-		branch := "  "
 		if entry.directory {
-			name = m.sty.DialogTitle.Render(name + "/")
-			if !entry.parent {
-				branch = "▸ "
-				if entry.expanded {
-					branch = "▾ "
-				}
-			}
+			name += "/"
 		}
-		indent := strings.Repeat("  ", min(entry.depth, max(0, (width-12)/2)))
-		prefix := pointer + mark + indent + branch
-		if i == b.cursor {
-			name = m.rollLine("browser.selected", name, width-ansi.StringWidth(prefix), false)
+		prefix := guide + pointer + entry.icon(nerd)
+		suffix := ""
+		isMarked := !entry.parent && ideMarked(b.marks, entry.path)
+		if isMarked {
+			suffix = " " + m.sty.ToolSuccess.Render("✓")
 		}
-		lines = append(lines, prefix+name)
+		available := width - ansi.StringWidth(prefix) - ansi.StringWidth(suffix)
+		if focused {
+			name = m.rollLine("browser.selected", name, available, false)
+		} else {
+			name = TruncateANSI(name, available, "…")
+		}
+		if entry.directory {
+			name = m.sty.DialogTitle.Render(name)
+		}
+		row := prefix + name + suffix
+		if isMarked {
+			row = markStyle.Render(TruncateANSI(row, width, ""))
+		}
+		lines = append(lines, row)
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "  Empty directory")
@@ -393,6 +482,6 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 		status += "  ·  Listing limited"
 	}
 	lines = append(lines, m.sty.DialogHint.Render(m.rollLine("browser.status", status, width, false)))
-	footer = "M Mark  Ctrl+C Copy  Ctrl+F Send"
+	footer = "M Mark  Ctrl+C Copy  Ctrl+F Send  I Nerd Font"
 	return title, footer, lines
 }

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,8 @@ import (
 	"github.com/rock-lab/fedlite/internal/store"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
+
+const recursionLimit = 5000
 
 type OperatingMode string
 
@@ -496,17 +499,30 @@ func BuildToolRegistry(
 		exec     func(ctx context.Context, args map[string]any) string
 	}
 
+	peerNames := mesh.PeerTeamNames(paths, "")
 	builtins := []builtinSpec{
+		{
+			def: subagentDefinition(),
+			exec: func(ctx context.Context, args map[string]any) string {
+				provider := agent
+				if am != nil {
+					if current, ok := am.GetAgent(agent.Name); ok {
+						provider.UseBackup = current.UseBackup
+					}
+				}
+				return runSubagent(ctx, args, paths.WorkspaceDir(), provider, client, pacer, reg, hooks, logForAgent)
+			},
+		},
 		{
 			def: llm.ToolDefinition{
 				Type: "function",
 				Function: llm.FunctionDefinition{
 					Name:        "send_team_dispatch",
-					Description: "Sends an encrypted single-message dispatch with optional attachments to the channel relay repo for a target peer team.",
+					Description: "Send an encrypted dispatch to a different registered team on the mesh relay. To contact an individual in TEAM COMPOSITION, address them with @AgentName in your visible reply.",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"target_team":      map[string]any{"type": "string", "description": "Name of the registered peer team on the relay."},
+							"target_team":      map[string]any{"type": "string", "enum": peerNames, "description": "External team name from the relay roster."},
 							"instruction":      map[string]any{"type": "string", "description": "Task or message to send."},
 							"file_attachments": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional workspace file paths to attach."},
 						},
@@ -517,6 +533,9 @@ func BuildToolRegistry(
 			highPriv: false,
 			exec: func(_ context.Context, args map[string]any) string {
 				target, _ := args["target_team"].(string)
+				if !slices.ContainsFunc(peerNames, func(peer string) bool { return strings.EqualFold(peer, strings.TrimSpace(target)) }) {
+					return "Error: Choose a registered external team. For a local colleague, send @AgentName and your message in your visible reply."
+				}
 				inst, _ := args["instruction"].(string)
 				var files []string
 				if rawFiles, ok := args["file_attachments"].([]any); ok {
@@ -780,6 +799,9 @@ func BuildToolRegistry(
 	}
 
 	for _, b := range builtins {
+		if b.def.Function.Name == "send_team_dispatch" && len(peerNames) == 0 {
+			continue
+		}
 		bCopy := b
 		registerCandidate(bCopy.def.Function.Name, bCopy.def, bCopy.highPriv, bCopy.exec)
 	}
@@ -1061,6 +1083,17 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	} else {
 		existing := cpState.Messages
 		stepCounter = cpState.Step
+		systemPromptChanged := false
+		if len(langchainMessages) > 0 && langchainMessages[0].Role == llm.RoleSystem {
+			system := langchainMessages[0]
+			if existing[0].Role != llm.RoleSystem {
+				existing = append([]llm.Message{system}, existing...)
+				systemPromptChanged = true
+			} else if existing[0].Content != system.Content {
+				existing[0] = system
+				systemPromptChanged = true
+			}
+		}
 
 		// Heal dangling tool_calls in checkpointer
 		needed := map[string]string{}
@@ -1118,7 +1151,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				missing = append(missing, m)
 			}
 		}
-		if len(missing) > 0 {
+		if len(missing) > 0 || systemPromptChanged {
 			existing = append(existing, missing...)
 			stepCounter++
 			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
@@ -1131,7 +1164,6 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	// 3. ReAct Loop with Stream Retries, Empty-Response Guardrail, and _rst_ Recovery
 	const maxConsecutiveFails = 5
 	const providerAttempts = 5
-	const recursionLimit = 5000
 	consecutiveFails := 0
 	providerFailures := 0
 
@@ -1332,25 +1364,9 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 							rawOut = fmt.Sprintf("Error: Tool '%s' is not registered.", tName)
 							return
 						}
-						if entry.RequiresConfirmation && tName == "edit_file" {
-							fp, _ := parsedArgs["filepath"].(string)
-							search, _ := parsedArgs["search"].(string)
-							if _, _, _, errMsg := tools.ValidateEditFile(r.paths.WorkspaceDir(), fp, search); errMsg != "" {
-								rawOut = errMsg
-								return
-							}
-						}
-						if entry.RequiresConfirmation && r.hooks != nil {
-							approved, comment := r.hooks.ConfirmToolExecution(ctx, agent.Name, tName, parsedArgs)
-							if ctx.Err() != nil {
-								rawOut = "Error: Tool execution aborted by user."
-								return
-							}
-							if !approved {
-								rawOut = fmt.Sprintf("Error: Tool execution of '%s' was rejected by the user.", tName)
-								if strings.TrimSpace(comment) != "" {
-									rawOut += " User comment: " + strings.TrimSpace(comment)
-								}
+						if entry.RequiresConfirmation {
+							if reason := entry.confirm(ctx, r.hooks, agent.Name, parsedArgs, r.paths.WorkspaceDir()); reason != "" {
+								rawOut = reason
 								return
 							}
 							if emotionsActive {
@@ -1393,6 +1409,11 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					if emotionsActive && !session.PrivateInternalTools[tName] {
 						var evName, tgtEnt string
 						switch {
+						case tName == "dispatch_subagent":
+							evName = "subagent_success"
+							if strings.HasPrefix(rawOut, "Error:") {
+								evName = "subagent_error"
+							}
 						case strings.Contains(rawOut, "was rejected by the user"):
 							if strings.Contains(rawOut, "User comment:") {
 								evName = "user_confirm_rejected_with_comment"

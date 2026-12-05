@@ -34,6 +34,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+add_config_line() {
+    local file="$1" backup="$2" comment="$3" line="$4"
+    if [[ -f "$file" ]] && grep -Fxq -- "$line" "$file"; then
+        return
+    fi
+    file=$(realpath -- "$file")
+    temporary_file=$(mktemp "$(dirname -- "$file")/.fedlite-config.XXXXXX")
+    if [[ -f "$file" ]]; then
+        cp -p -- "$file" "$backup"
+        cp -p -- "$file" "$temporary_file"
+    fi
+    printf '\n%s\n%s\n' "$comment" "$line" >> "$temporary_file"
+    mv -fT -- "$temporary_file" "$file"
+    temporary_file=
+}
+
 if [[ "$configure_only" == true ]]; then
     [[ -x "$local_bin/fedlite" ]] || die "FedLite is missing from $local_bin."
 else
@@ -94,7 +110,6 @@ desktop_bin="$integration_dir/bin"
 hyprland_config="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua"
 [[ -f "$hyprland_config" ]] ||
     die "FedLite is installed. Could not find the Omarchy Hyprland config at $hyprland_config."
-hyprland_config=$(realpath -- "$hyprland_config")
 
 shim_dirs=("$account_wrappers" "$mise_wrappers" "$desktop_bin")
 if [[ "$shim_dir" == "$local_bin" ]]; then
@@ -128,6 +143,8 @@ if [[ "$name" == omarchy ]]; then
         exec "$omarchy_bin/$name" "$@"
     fi
     shift
+    # Packaged agent subcommands launch omarchy-agent by name.
+    export PATH="$HOME/.local/share/fedlite/omarchy/bin:$PATH"
 fi
 
 agent=
@@ -153,7 +170,7 @@ while (( $# )); do
         --app-id=*) app_id=${1#--app-id=} ;;
         --prompt)
             (( $# >= 2 )) || { printf '%s\n' '--prompt requires text.' >&2; exit 2; }
-            prompt_args=(--prompt "$2")
+            prompt_args=(-p "$2")
             shift
             ;;
         *) exec "$omarchy_bin/$name" "${original_args[@]}" ;;
@@ -191,17 +208,23 @@ for dir in "${shim_dirs[@]}"; do
     done
 done
 
-# Omarchy prepends its packaged bin directory to Hyprland's PATH. Add just
-# the two FedLite launchers after the default config has set that PATH.
+# Omarchy prepends its packaged bin directory to Hyprland's PATH.
 path_override='hl.env("PATH", os.getenv("HOME") .. "/.local/share/fedlite/omarchy/bin:" .. (os.getenv("PATH") or "/usr/local/bin:/usr/bin"))'
-if ! grep -Fxq -- "$path_override" "$hyprland_config"; then
-    cp -p -- "$hyprland_config" "$integration_dir/previous-hyprland.lua"
-    temporary_file=$(mktemp "$(dirname -- "$hyprland_config")/.fedlite-hyprland.XXXXXX")
-    cp -p -- "$hyprland_config" "$temporary_file"
-    printf '\n-- FedLite launcher for Omarchy desktop shortcuts\n%s\n' "$path_override" >> "$temporary_file"
-    mv -fT -- "$temporary_file" "$hyprland_config"
-    temporary_file=
-fi
+add_config_line "$hyprland_config" "$integration_dir/previous-hyprland.lua" \
+    "-- FedLite launcher for Omarchy desktop shortcuts" "$path_override"
+
+# The Omarchy shell runs prompt actions through a Bash login shell. The
+# generated Mise and account wrapper directories can be reset by Omarchy.
+login_profile="$HOME/.bash_profile"
+for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [[ -r "$profile" ]]; then
+        login_profile="$profile"
+        break
+    fi
+done
+add_config_line "$login_profile" "$integration_dir/previous-${login_profile##*/}" \
+    "# FedLite launcher for Omarchy prompt actions" \
+    'case "$PATH" in "$HOME/.local/share/fedlite/omarchy/bin:"*) ;; *) export PATH="$HOME/.local/share/fedlite/omarchy/bin:$PATH" ;; esac'
 
 if [[ -f "$agent_file" ]] && ! grep -qx fedlite "$agent_file"; then
     cp -p -- "$agent_file" "$integration_dir/previous-agent"

@@ -410,26 +410,30 @@ func AutoPublishManifest(paths *config.Paths, ks *config.Keystore, teamDir strin
 	return PublishTeamManifest(paths, ks, paths.TeamName(), string(readmeBytes), teamDir, "", onAlert)
 }
 
-func DiscoverPeerTeams(paths *config.Paths, teamDir string) map[string]string {
-	if teamDir == "" {
-		teamDir = paths.TeamDir()
+// PeerTeamNames reads the local relay roster without fetching or loading charters.
+// os.ReadDir returns names in a stable order for tool schemas.
+func PeerTeamNames(paths *config.Paths, teamDir string) []string {
+	if url, _, _ := GetRelayCredentials(paths, nil, teamDir); url == "" {
+		return nil
 	}
-	relayDir := RelayLocalDir(paths, teamDir)
-	teamsDir := filepath.Join(relayDir, "teams")
-	entries, err := os.ReadDir(teamsDir)
+	entries, err := os.ReadDir(filepath.Join(RelayLocalDir(paths, teamDir), "teams"))
 	if err != nil {
 		return nil
 	}
+	var names []string
 	myTeam := paths.TeamName()
-	peers := map[string]string{}
 	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
+		if ent.IsDir() && !strings.EqualFold(ent.Name(), myTeam) {
+			names = append(names, ent.Name())
 		}
-		tName := ent.Name()
-		if strings.EqualFold(tName, myTeam) {
-			continue
-		}
+	}
+	return names
+}
+
+func DiscoverPeerTeams(paths *config.Paths, teamDir string) map[string]string {
+	teamsDir := filepath.Join(RelayLocalDir(paths, teamDir), "teams")
+	peers := map[string]string{}
+	for _, tName := range PeerTeamNames(paths, teamDir) {
 		charter := "No charter description provided."
 		if raw, err := os.ReadFile(filepath.Join(teamsDir, tName, "README.md")); err == nil {
 			if s := strings.TrimSpace(string(raw)); s != "" {

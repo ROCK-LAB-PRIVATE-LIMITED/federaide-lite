@@ -442,3 +442,31 @@ func TestAgentSpinnerRendersAboveNotification(t *testing.T) {
 		})
 	}
 }
+
+func TestLongErrorBannerClearsWhenUserSendsPrompt(t *testing.T) {
+	transport := http.DefaultTransport
+	http.DefaultTransport = embeddingTransport(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	m, orch, hooks := newChatTestModel(t)
+	agent := orch.ActiveAgent()
+	if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	p, capture := startChatRenderer(t, &m, hooks, false, 64)
+	defer orch.Abort()
+	hooks.OnLog(agent.Name, "Execution Error ("+agent.Name+"): terminal launch failed "+strings.Repeat("details ", 60))
+	capture.waitForOutput(t, regexp.MustCompile(`ERROR +Execution Error`).MatchString, 0)
+
+	notice := regexp.MustCompile(`WARN +Provider connection notice`)
+	hooks.OnLog(agent.Name, "Provider connection notice")
+	time.Sleep(2200 * time.Millisecond)
+	if notice.MatchString(ansi.Strip(capture.contents())) {
+		t.Fatal("error banner was replaced before the user sent a prompt")
+	}
+	sendChatCommand(p, "My next prompt")
+	capture.waitForOutput(t, notice.MatchString, 0)
+}

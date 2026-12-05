@@ -14,6 +14,7 @@ type idePreferences struct {
 	HardWrap   bool `json:"hard_wrap"`
 	MatchCase  bool `json:"match_case"`
 	CSVBorders bool `json:"csv_borders"`
+	NerdIcons  bool `json:"nerd_icons"`
 }
 
 type idePreferencesWriter struct {

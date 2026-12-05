@@ -102,7 +102,7 @@ func (m *Model) ensureRollTick(probe bool) tea.Cmd {
 		return nil
 	}
 	interval := m.rollRedrawInterval()
-	if m.embeddingDownload.Model != "" {
+	if m.embeddingDownload.Model != "" || m.appUpdate != nil {
 		interval = downloadFrameInterval()
 	}
 	m.rollTickPending = true
@@ -120,7 +120,10 @@ func (m *Model) showToast(kind toastKind, text string) tea.Cmd {
 		return nil
 	}
 	notice := toastNotice{kind, text}
-	if m.toastText == "" {
+	if kind == toastError || m.toastText == "" {
+		if m.toastType == kind && m.toastText == text {
+			return nil
+		}
 		return m.beginToast(notice)
 	}
 	if len(m.toastQueue) > 0 {
@@ -139,6 +142,9 @@ func (m *Model) beginToast(notice toastNotice) tea.Cmd {
 	m.toastText, m.toastType = notice.text, notice.kind
 	m.toastShownAt = time.Time{}
 	delete(m.rollingLines, "toast")
+	if notice.kind == toastError {
+		return m.ensureRollTick(true)
+	}
 	return toastTimer(m.toastSeq, toastMinTime)
 }
 
@@ -147,7 +153,7 @@ func toastTimer(seq uint64, delay time.Duration) tea.Cmd {
 }
 
 func (m *Model) advanceToast(seq uint64) tea.Cmd {
-	if seq != m.toastSeq || m.toastText == "" {
+	if seq != m.toastSeq || m.toastText == "" || m.toastType == toastError {
 		return nil
 	}
 	if m.toastShownAt.IsZero() {
@@ -156,8 +162,6 @@ func (m *Model) advanceToast(seq uint64) tea.Cmd {
 	deadline := m.toastShownAt.Add(toastMinTime)
 	if track, ok := m.rollingLines["toast"]; ok {
 		if track.tailShown.IsZero() {
-			// Recheck while scrolling so a timing edit can take effect without
-			// waiting for a timer based on the previous speed.
 			return toastTimer(seq, time.Second)
 		}
 		if end := track.tailShown.Add(toastTailPause); end.After(deadline) {
@@ -167,7 +171,19 @@ func (m *Model) advanceToast(seq uint64) tea.Cmd {
 	if delay := time.Until(deadline); delay > 0 {
 		return toastTimer(seq, delay)
 	}
+	return m.dismissToast()
+}
+
+func (m *Model) dismissErrorToast() tea.Cmd {
+	if m.toastText == "" || m.toastType != toastError {
+		return nil
+	}
+	return m.dismissToast()
+}
+
+func (m *Model) dismissToast() tea.Cmd {
 	m.toastText = ""
+	delete(m.rollingLines, "toast")
 	if len(m.toastQueue) == 0 {
 		return nil
 	}
@@ -195,10 +211,13 @@ func (m *Model) renderToastLine(width int) string {
 	default:
 		badge = m.sty.ToastInfo.Render("INFO")
 	}
-	if prefix := badge + " "; ansi.StringWidth(prefix) < width {
-		return prefix + m.sty.HeaderMeta.Render(m.rollLine("toast", m.toastText, width-ansi.StringWidth(prefix), true))
+	prefix := badge + " "
+	if prefixWidth := ansi.StringWidth(prefix); prefixWidth < width {
+		width -= prefixWidth
+	} else {
+		prefix = ""
 	}
-	return m.sty.HeaderMeta.Render(m.rollLine("toast", m.toastText, width, true))
+	return prefix + m.sty.HeaderMeta.Render(m.rollLine("toast", m.toastText, width, m.toastType != toastError))
 }
 
 var lineWhitespace = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ")
@@ -215,6 +234,9 @@ func (m *Model) activityRows() int {
 	if m.embeddingDownload.Model != "" {
 		rows++
 	}
+	if m.appUpdate != nil {
+		rows++
+	}
 	return rows
 }
 
@@ -225,6 +247,11 @@ func (m *Model) appendActivity(lines []string, width, rows int) []string {
 	}
 	if rows > 0 && m.embeddingDownload.Model != "" {
 		lines = append(lines, m.renderEmbeddingDownload(width))
+		rows--
+	}
+	if rows > 0 && m.appUpdate != nil {
+		j := m.appUpdate
+		lines = append(lines, m.renderDownload(width, "app-update", "Updating FED-LITE", j.started, j.progress.Bytes.Load(), j.progress.Total.Load()))
 	}
 	return lines
 }
@@ -276,28 +303,33 @@ func (m *Model) renderOverlayWithActivity(width, height int) string {
 
 func (m *Model) renderEmbeddingDownload(width int) string {
 	p := m.embeddingDownload
+	label := fmt.Sprintf("Embedding model %d/%d · %s · %s", p.Index, p.Files, p.Model, p.File)
+	return m.renderDownload(width, "embedding", label, m.downloadStarted, p.Bytes, p.Total)
+}
+
+func (m *Model) renderDownload(width int, slot, label string, started time.Time, bytes, totalBytes int64) string {
 	m.rollVisible = true
-	frame := int(m.rollNow.Sub(m.downloadStarted) / downloadFrameInterval())
+	frame := int(max(0, m.rollNow.Sub(started)) / downloadFrameInterval())
 	spinner := m.sty.DialogTitle.Render(brailleFrames[frame%len(brailleFrames)])
-	byteCount := formatDownloadBytes(p.Bytes)
+	byteCount := formatDownloadBytes(bytes)
 	var numbers string
 	percent := 0
-	if p.Total > 0 {
-		percent = int(min(p.Bytes, p.Total) * 100 / p.Total)
+	if totalBytes > 0 {
+		percent = int(min(bytes, totalBytes) * 100 / totalBytes)
 		numbers = fmt.Sprintf("%3d%%", percent)
 		if width >= 70 {
-			total := formatDownloadBytes(p.Total)
+			total := formatDownloadBytes(totalBytes)
 			numbers += fmt.Sprintf("  %*s/%s", len(total), byteCount, total)
 		}
-	} else if p.Bytes > 0 {
+	} else if bytes > 0 {
 		numbers = fmt.Sprintf("%10s", byteCount)
 	}
 
 	meter := ""
-	if width >= 42 {
+	if width >= 42 || slot == "app-update" && width >= 18 {
 		barWidth := min(14, width/6)
 		filled := percent * barWidth / 100
-		if p.Total <= 0 {
+		if totalBytes <= 0 {
 			pos := frame % barWidth
 			meter = m.sty.DialogHint.Render(strings.Repeat("░", pos)) +
 				m.sty.DialogTitle.Render("━") +
@@ -317,7 +349,6 @@ func (m *Model) renderEmbeddingDownload(width int) string {
 		}
 		right += numbers
 	}
-	label := fmt.Sprintf("Embedding model %d/%d · %s · %s", p.Index, p.Files, p.Model, p.File)
 	available := width - ansi.StringWidth(right) - 2
 	if right != "" {
 		available -= 2
@@ -326,7 +357,7 @@ func (m *Model) renderEmbeddingDownload(width int) string {
 	if available < 4 {
 		return ansi.Truncate(spinner+" "+strings.TrimSpace(numbers), width, "")
 	}
-	line := m.rollLine("embedding", oneLine(label), available, false)
+	line := m.rollLine(slot, oneLine(label), available, false)
 	return spinner + " " + line + strings.Repeat(" ", max(0, available-ansi.StringWidth(line))) + right
 }
 

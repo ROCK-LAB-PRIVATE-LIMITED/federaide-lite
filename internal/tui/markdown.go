@@ -987,8 +987,10 @@ func PrettyToolName(raw string) string {
 		return "Fetch"
 	case "search_web":
 		return "Search"
+	case "dispatch_subagent":
+		return "Private Subagent"
 	case "send_team_dispatch":
-		return "Team Dispatch"
+		return "Cross-team Dispatch"
 	case "update_core_memory":
 		return "Core Memory"
 	case "search_episodic_memory":

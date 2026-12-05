@@ -63,7 +63,7 @@ type cmdNode struct {
 }
 
 var builtinToolNames = []string{
-	"read", "search_web", "fetch_url", "save_file", "edit_file", "renderpdf",
+	"dispatch_subagent", "read", "search_web", "fetch_url", "save_file", "edit_file", "renderpdf",
 	"run_terminal_command", "resume_terminal_command", "send_team_dispatch",
 	"visual_computer_operation", "send_file_to_telegram",
 }
@@ -187,6 +187,9 @@ func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNod
 		seen := map[string]bool{}
 		var out []cmdNode
 		for _, t := range builtinToolNames {
+			if t == "send_team_dispatch" && (ctx.GetPeerTeams == nil || len(ctx.GetPeerTeams()) == 0) {
+				continue
+			}
 			if !seen[t] {
 				seen[t] = true
 				out = append(out, cmdNode{Name: t, Desc: "Built-in tool", AutoGo: true})
@@ -477,6 +480,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 		{Name: "/expand", Desc: "Toggle expanded tool & thinking blocks", AutoGo: true},
 		{Name: "/copy", Desc: "Copy last AI response to clipboard", AutoGo: true},
 		{Name: "/mouse", Desc: "Toggle mouse wheel capture", AutoGo: true},
+		{Name: "/update", Desc: "Install the latest release for the next run", AutoGo: true},
 		{Name: "/quit", Desc: "Exit FED-LITE", AutoGo: true},
 	}
 }
