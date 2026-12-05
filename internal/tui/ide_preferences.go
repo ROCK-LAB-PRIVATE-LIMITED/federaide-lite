@@ -32,7 +32,7 @@ func idePreferencesPath() string {
 }
 
 func loadIDEPreferences() idePreferences {
-	defaults := idePreferences{MatchCase: true}
+	defaults := idePreferences{MatchCase: true, NerdIcons: !iphoneMode.Load()}
 	raw, err := os.ReadFile(idePreferencesPath())
 	if err == nil {
 		prefs := defaults

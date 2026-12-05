@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 type ideBrowserEntry struct {
 	name, path string
+	fileGlyph  string
 	directory  bool
 	parent     bool
 	depth      int
@@ -79,12 +81,32 @@ func readIDEDirectory(ctx context.Context, path string, lowMem bool) (*ideDirect
 			}
 			path := filepath.Join(path, entry.Name())
 			isDirectory := entry.IsDir()
+			var info os.FileInfo
 			if entry.Type()&os.ModeSymlink != 0 {
-				if target, err := os.Stat(path); err == nil {
-					isDirectory = target.IsDir()
+				info, _ = os.Stat(path)
+				isDirectory = info != nil && info.IsDir()
+			}
+			var glyph string
+			if !isDirectory {
+				glyph = ideFileIcon(entry.Name())
+				if glyph == "" {
+					if info == nil && entry.Type().IsRegular() {
+						info, _ = entry.Info()
+					}
+					switch {
+					case info != nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0:
+						glyph = "\ueae8"
+					case entry.Type()&os.ModeSymlink != 0:
+						glyph = "\uf481"
+					default:
+						glyph = "\uf15b"
+					}
 				}
 			}
-			dir.entries = append(dir.entries, ideBrowserEntry{name: entry.Name(), path: path, directory: isDirectory})
+			dir.entries = append(dir.entries, ideBrowserEntry{name: entry.Name(), path: path, directory: isDirectory, fileGlyph: glyph})
+		}
+		if lowMem {
+			runtime.Gosched()
 		}
 		if err == io.EOF || dir.limited {
 			break
@@ -384,20 +406,7 @@ func (e ideBrowserEntry) icon(nerd bool) string {
 		}
 		return "\uf07b "
 	}
-	switch strings.ToLower(filepath.Ext(e.name)) {
-	case ".pdf":
-		return "\uf1c1 "
-	case ".csv", ".tsv", ".xlsx", ".ods":
-		return "\uf1c3 "
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".svg", ".bmp":
-		return "\uf1c5 "
-	case ".zip", ".tar", ".gz", ".xz", ".7z":
-		return "\uf1c6 "
-	case ".go", ".py", ".js", ".ts", ".rs", ".c", ".cpp", ".h", ".java", ".sh", ".lua", ".html", ".css", ".json", ".yaml", ".yml", ".toml":
-		return "\uf1c9 "
-	default:
-		return "\uf15b "
-	}
+	return e.fileGlyph + " "
 }
 
 func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, footer string, lines []string) {
@@ -416,6 +425,7 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 		}
 	}
 	markStyle := filledStyle(m.sty.Palette.BgLessVisible).Width(width)
+	tick := lipgloss.NewStyle().Foreground(lipgloss.Color("#22C55E")).Bold(true).Render("✓")
 	pointerStyle := m.sty.DialogTitle.Bold(true)
 	guideStyle := m.sty.DialogHint.Foreground(lipgloss.Color(m.sty.Palette.FgMoreSubtle))
 	nerd := m.idePreferences.NerdIcons
@@ -428,9 +438,9 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 			depth++
 		}
 		if depth > 0 && width >= 10 {
-			branch := "├─"
+			branch := "├── "
 			if entry.lastChild {
-				branch = "╰─"
+				branch = "╰── "
 			}
 			prefix := entry.treePrefix
 			columns := ideBrowserLevelWidth * (depth - 1)
@@ -439,22 +449,24 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 				prefix = ansi.Cut(prefix, columns-visibleColumns, columns)
 			}
 			// The branch starts in the icon column of its parent folder.
-			guide = guideStyle.Render("  " + prefix + branch)
+			if hasParent {
+				prefix = "  " + prefix
+			}
+			guide = guideStyle.Render(prefix + branch)
 		}
-		pointer := "  "
 		focused := i == b.cursor
-		if focused {
-			pointer = pointerStyle.Render("▶ ")
-		}
 		name := strings.ReplaceAll(cleanMCPText(entry.name), "\n", "�")
 		if entry.directory {
 			name += "/"
 		}
-		prefix := guide + pointer + entry.icon(nerd)
+		prefix := guide + entry.icon(nerd)
 		suffix := ""
 		isMarked := !entry.parent && ideMarked(b.marks, entry.path)
 		if isMarked {
-			suffix = " " + m.sty.ToolSuccess.Render("✓")
+			suffix = " " + tick
+		}
+		if focused {
+			suffix += pointerStyle.Render(" ◀")
 		}
 		available := width - ansi.StringWidth(prefix) - ansi.StringWidth(suffix)
 		if focused {

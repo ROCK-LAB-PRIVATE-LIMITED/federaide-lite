@@ -461,6 +461,15 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, name := range []string{"main.GO", "go.mod", "lib.rs", "main.py", "image.heic", "bundle.tar.gz", "unknown.fedlitefixture", "launcher"} {
+		mode := os.FileMode(0o644)
+		if name == "launcher" {
+			mode = 0o755
+		}
+		if err := os.WriteFile(filepath.Join(root, name), nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var picture bytes.Buffer
 	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 2, 1))); err != nil {
 		t.Fatal(err)
@@ -506,16 +515,17 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	p.Send(tea.WindowSizeMsg{Width: 90, Height: 25})
 	press(tea.KeyCtrlB)
 	capture.waitFor(t, "↰ ../")
-	capture.waitFor(t, "\n  ├─▶ ▸ bundle/")
-	capture.waitFor(t, "\n  ╰─  readme.txt")
-	typeText("i")
-	icons := capture.waitFor(t, "\uf07b bundle/")
+	icons := capture.waitFor(t, "\n  ├── \uf07b bundle/ ◀")
+	capture.waitFor(t, "\n  ╰── \uf15b unknown.fedlitefixture")
+	for _, row := range []string{" main.GO", " go.mod", " lib.rs", " main.py", " image.heic", " bundle.tar.gz", "\uf15b unknown.fedlitefixture", "\ueae8 launcher"} {
+		capture.waitFor(t, row)
+	}
 	press(tea.KeySpace)
-	icons = capture.waitForAfter(t, "\n  │   ├─  \uf15b drop.txt", len(icons))
+	icons = capture.waitForAfter(t, "\n  │   ├── \U000f0219 drop.txt", len(icons))
 	press(tea.KeySpace)
 	icons = capture.waitForAfter(t, "\uf07b bundle/", len(icons))
 	typeText("i")
-	capture.waitForAfter(t, "▶ ▸ bundle/", len(icons))
+	capture.waitForAfter(t, "▸ bundle/ ◀", len(icons))
 	press(tea.KeyCtrlC)
 	capture.waitFor(t, "Mark files or folders with M before copying")
 	if _, err := os.Stat(copied); !errors.Is(err, os.ErrNotExist) {
@@ -524,11 +534,11 @@ func TestIDEFileBrowserMarksCopiesForwardsAndOpens(t *testing.T) {
 	typeText("m")
 	capture.waitFor(t, "bundle/ ✓")
 	press(tea.KeySpace)
-	capture.waitFor(t, "\n  │   ├─  drop.txt ✓")
-	output := capture.waitFor(t, "\n  │   ╰─  view.png ✓")
+	capture.waitFor(t, "\n  │   ├── drop.txt ✓")
+	output := capture.waitFor(t, "\n  │   ╰── view.png ✓")
 	press(tea.KeyDown)
 	press(tea.KeyRight)
-	output = capture.waitForAfter(t, "\n  │   │   ╰─  run.txt ✓", len(output))
+	output = capture.waitForAfter(t, "\n  │   │   ╰── run.txt ✓", len(output))
 	press(tea.KeyLeft) // Collapse deep/.
 	press(tea.KeyLeft) // Return to bundle/.
 	press(tea.KeySpace)
