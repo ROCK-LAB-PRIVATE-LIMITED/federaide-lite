@@ -233,17 +233,17 @@ func (s *ideScreen) renderCSVChanges(sty Styles, width, rows int, borders bool) 
 		separator = sty.Divider.Render("│")
 	}
 	current := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgBase))
-	added := filledStyle(sty.Palette.DiffInsertCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffInsertFg))
-	removed := filledStyle(sty.Palette.DiffDeleteCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg))
+	added := filledStyle(sty.Palette.DiffInsertCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Bold(true)
+	removed := filledStyle(sty.Palette.DiffDeleteCodeBg).Foreground(lipgloss.Color(sty.Palette.DiffDeleteFg)).Bold(true)
 	var line strings.Builder
 	line.WriteString(strings.Repeat(" ", page.gutter))
 	for _, col := range page.columns {
-		label, style := strconv.Itoa(col.current+1), sty.DialogHint
+		label, style := ideCSVColumnLabel(col.current), sty.DialogHint
 		switch {
 		case col.old < 0:
 			label, style = "+ "+label, added
 		case col.current < 0:
-			label, style = "− "+strconv.Itoa(col.old+1), removed
+			label, style = "− "+ideCSVColumnLabel(col.old), removed
 		}
 		line.WriteString(separator)
 		line.WriteString(style.Render(ideTableCellText(label, page.cellWidth)))
@@ -256,7 +256,7 @@ func (s *ideScreen) renderCSVChanges(sty Styles, width, rows int, borders bool) 
 		edited := change.rowHasCellEdits(row, page.columns)
 		if page.bodyRows > 1 && edited {
 			line.Reset()
-			line.WriteString(sty.DialogHint.Render(fmt.Sprintf("−%*d ", page.gutter-2, row.old+1)))
+			line.WriteString(removed.Render(fmt.Sprintf("−%*d ", page.gutter-2, row.old+1)))
 			for _, col := range page.columns {
 				line.WriteString(separator)
 				old := ideCSVSide(change.before, row.old, col.old)

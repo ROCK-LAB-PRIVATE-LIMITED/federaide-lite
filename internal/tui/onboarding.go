@@ -325,7 +325,7 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 		}
 		if o.existingName != "" {
 			if !strings.EqualFold(value, o.existingName) {
-				return m.showToast(toastWarn, uiText("this_setup_is_for")+o.existingName+". Use /onboarding to add a different agent.")
+				return m.showToast(toastWarn, uiText("this_setup_is_for")+o.existingName+uiText("onboarding_use_for_different_agent"))
 			}
 			value = o.existingName
 		} else if err := m.orch.Agents.CheckNewAgentName(value); err != nil {
@@ -524,9 +524,9 @@ func (m *Model) completeGuidedOnboarding(msg onboardingSavedMsg) tea.Cmd {
 		return m.showToast(toastError, uiText("failed_to_save_agent_227")+msg.err.Error())
 	}
 	draft := o.draft
-	verb := "Added"
+	verb := uiText("onboarding_added")
 	if o.existingName != "" {
-		verb = "Configured"
+		verb = uiText("onboarding_configured")
 	}
 	m.orch.SelectAgent(draft.Name)
 

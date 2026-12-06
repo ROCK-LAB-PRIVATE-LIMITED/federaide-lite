@@ -82,7 +82,7 @@ func parseCLIArgsFull(args []string) (workspace string, resumeOffset int, initia
 			idePath = &path
 		case arg == "-p" || arg == "--prompt":
 			if i+1 >= len(args) {
-				return "", 0, "", false, false, nil, "-p/--prompt requires a prompt string"
+				return "", 0, "", false, false, nil, uiText("cli_prompt_requires_string")
 			}
 			hasPrompt = true
 			initialPrompt = args[i+1]

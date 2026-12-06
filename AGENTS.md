@@ -2,6 +2,10 @@ FEDERaiDE-LITE Architecture & iPhone/iSH Rules
 
 This repository builds both the desktop CLI (`./cmd/fedlite`) and the iPhone/iSH binary (`./cmd/iphone` -> `./fedlite-iphone`). Never break `./cmd/iphone` or regress iSH compatibility when modifying shared packages.
 
+## Required UI Text Catalog
+
+Every UI update must route all new or changed user-facing text through `internal/tui/ui_text.csv`. This rule applies on every platform and covers labels, menus, prompts, placeholders, shortcut descriptions, tooltips, status lines, notifications, errors, and CLI output. Use a stable catalog key and the existing lookup for each message. Keep complete sentences and format strings in the catalog, preserving format placeholders and literal command syntax across translations. Pass user content, filenames, tool output, and other dynamic values as data.
+
 ## 1. Build & Runtime Target (`buildiphone.sh`)
 - Build command:
   ```sh

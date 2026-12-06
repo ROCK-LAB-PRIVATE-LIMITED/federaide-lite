@@ -38,7 +38,7 @@ func assetName(tag string, iphone bool) (string, error) {
 	switch {
 	case iphone:
 		return "fedlite-iphone-" + tag, nil
-	case runtime.GOOS == "android" && (runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"),
+	case (runtime.GOOS == "android" || runtime.GOOS == "linux") && (runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"),
 		runtime.GOOS == "darwin" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64"):
 		return "fedlite-" + runtime.GOOS + "-" + runtime.GOARCH + "-" + tag, nil
 	case runtime.GOOS == "windows" && runtime.GOARCH == "amd64":

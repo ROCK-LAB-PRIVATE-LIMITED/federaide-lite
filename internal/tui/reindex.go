@@ -93,7 +93,7 @@ func (m *Model) finishReindex(msg reindexDoneMsg) tea.Cmd {
 		tool.Status = ToolStatusError
 		tool.Summary = fmt.Sprintf(uiText("stopped_at_d_d_error_v"), done, res.Total, msg.err)
 		level = toastError
-		notice = "Re-index stopped. Run /reindex_memory to resume."
+		notice = uiText("reindex_stopped_hint")
 	}
 	m.syncLayout()
 	return m.showToast(level, notice)
@@ -120,7 +120,7 @@ func (m *Model) renderReindexProgress(width int) string {
 	line := m.sty.ToolPending.Render(spinner) + " " + m.sty.HeaderMeta.Render(text)
 	if !job.canceling {
 		if delay := time.Until(retryAt); delay > 0 {
-			line += m.sty.DialogHint.Render(fmt.Sprintf(" · retry in %ds", int((delay+time.Second-1)/time.Second)))
+			line += m.sty.DialogHint.Render(fmt.Sprintf(uiText("reindex_retry_in_ds"), int((delay+time.Second-1)/time.Second)))
 		} else if p.Total > 0 && !p.Preparing {
 			if barWidth := min(14, width-ansi.StringWidth(line)-2); barWidth >= 4 {
 				filled := int(int64(barWidth) * int64(min(p.Done, p.Total)) / int64(p.Total))
@@ -128,7 +128,7 @@ func (m *Model) renderReindexProgress(width int) string {
 					m.sty.DialogHint.Render(strings.Repeat("░", barWidth-filled))
 			}
 		}
-		const hint = "  ctrl+a to abort"
+		hint := "  " + uiText("abort_keys")
 		if ansi.StringWidth(line)+len(hint) <= width {
 			line += m.sty.DialogHint.Render(hint)
 		}

@@ -133,7 +133,8 @@ agent. PDFs, images, and GIF frames use the same PNG attachment pipeline as
 `&file`. With no marks, **Ctrl+F** forwards the highlighted item.
 
 The editor shows line numbers and syntax highlighting. **Ctrl+O** opens a new
-browser tab inside the IDE. Click a filename in the tab strip or use
+browser tab inside the IDE. **Ctrl+U** opens a blank file after you enter its
+path. Press **Ctrl+S** to create it on disk. Click a filename in the tab strip or use
 **Ctrl+P/N** to switch tabs. You can also
 use `/ide path` from chat to open another file. Each text tab keeps its own
 buffer and interactive shell. **Ctrl+B** switches between the IDE and chat,
@@ -185,6 +186,17 @@ source path, `{file_no_ext}` for that path without its extension, and
 
 ---
 
+## Cross-build for Linux ARM
+
+```bash
+bash build.sh linux-arm64
+bash build.sh linux-arm
+```
+
+These targets produce `build/fedlite-linux-arm64` and `build/fedlite-linux-arm`
+(32-bit ARMv7) and are included in `bash build.sh all`. Both use pure Go
+and can be cross-built without a C compiler.
+
 ## Cross-build for Android from Linux
 
 Install Go 1.27.4 or newer and the [Android NDK](https://developer.android.com/ndk/downloads).
@@ -203,7 +215,7 @@ The outputs are `build/fedlite-android-arm64` and `build/fedlite-android-arm`
 ## Publishing a release
 
 Update [VERSION](VERSION) to the next release tag, for example `v1.0.7`,
-and push the change to `main`. GitHub Actions builds the seven binaries and
+and push the change to `main`. GitHub Actions builds the nine binaries and
 creates the matching Git tag and release for that commit. Release filenames
 include the version, for example `fedlite-darwin-arm64-v1.0.7` for Apple
 Silicon or `fedlite-v1.0.7.exe` for Windows. The installers still install

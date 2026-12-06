@@ -396,12 +396,12 @@ func (m *Model) finishIDEChanges(msg ideExternalMsg) tea.Cmd {
 		}
 		s.message = uiText("disk_changed")
 		if s.diskConflict {
-			s.message += " · local edits kept"
+			s.message += uiText("ide_local_edits_kept")
 		}
 		if s.showingDiff() {
-			s.message += " · Ctrl+D Hide diff · Ctrl+Z Undo step"
+			s.message += uiText("ide_hide_diff_undo")
 		} else if s.change != nil {
-			s.message += " · Ctrl+D Show diff"
+			s.message += uiText("ide_show_diff")
 		}
 		if msg.tool != nil {
 			m.addOpenFileSummary(msg.tool, change)

@@ -36,6 +36,7 @@ import (
 	"github.com/rock-lab/fedlite/internal/compress"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/rock-lab/fedlite/internal/mcp"
 	"github.com/rock-lab/fedlite/internal/memory"
@@ -509,7 +510,7 @@ func (o *Orchestrator) dispatchAgents(ctx context.Context, agents []config.Agent
 func (o *Orchestrator) launchReservedAgents(ctx context.Context, toLaunch, agents []config.AgentConfig, skipped []string, prompt string, batchID int64) {
 
 	for _, name := range skipped {
-		o.log(name, fmt.Sprintf("Agent %s is already working on a task.", name))
+		o.log(name, i18n.Tf("log_agent_already_working", "Agent %s is already working on a task.", name))
 	}
 	for _, a := range toLaunch {
 		agent := a
@@ -554,7 +555,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, agent config.AgentConfi
 	if !preReserved {
 		if o.runningAgents[agent.Name] {
 			o.turnLock.Unlock()
-			o.log(agent.Name, fmt.Sprintf("Agent %s is already working on a task.", agent.Name))
+			o.log(agent.Name, i18n.Tf("log_agent_already_working", "Agent %s is already working on a task.", agent.Name))
 			return
 		}
 		o.runningAgents[agent.Name] = true
@@ -618,20 +619,20 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, agent config.AgentConfi
 			return
 		}
 		if didPauseAskUser {
-			o.log("System", "Queue paused by agent (@askuser). Waiting for user input. Type @resume to continue.")
+			o.log(i18n.T("system", "System"), i18n.T("log_queue_paused_askuser", "Queue paused by agent (@askuser). Waiting for user input. Type @resume to continue."))
 		}
 		for _, sName := range skippedPar {
-			o.log(sName, fmt.Sprintf("Agent %s is already working on a task.", sName))
+			o.log(sName, i18n.Tf("log_agent_already_working", "Agent %s is already working on a task.", sName))
 		}
 		allAgents := o.Agents.AllAgents()
 		for _, mAgent := range parToDispatch {
-			o.log(mAgent.Name, fmt.Sprintf(">> Parallel hand-off to %s...", mAgent.Name))
+			o.log(mAgent.Name, i18n.Tf("log_parallel_handoff", ">> Parallel hand-off to %s...", mAgent.Name))
 			o.Sessions.JoinConversation(agent.Name, mAgent, allAgents)
 			a := mAgent
 			go o.runAgentTask(ctx, a, prompt, "", batchID, true)
 		}
 		if seqToDispatch != nil {
-			o.log(seqToDispatch.Name, fmt.Sprintf(">> Sequential hand-off to %s...", seqToDispatch.Name))
+			o.log(seqToDispatch.Name, i18n.Tf("log_sequential_handoff", ">> Sequential hand-off to %s...", seqToDispatch.Name))
 			o.Sessions.JoinConversation(agent.Name, *seqToDispatch, allAgents)
 			go o.runAgentTask(ctx, *seqToDispatch, prompt, "", batchID, true)
 		}
@@ -641,7 +642,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, agent config.AgentConfi
 		agent = current
 	}
 	if llm.IsChatGPTOAuthAgent(agent) && !o.OAuth.HasValidToken(ctx) {
-		o.log(agent.Name, fmt.Sprintf("ChatGPT OAuth authentication required for %s. Run /oauth first. Task cancelled.", agent.Name))
+		o.log(agent.Name, i18n.Tf("log_oauth_required_for", "ChatGPT OAuth authentication required for %s. Run /oauth first. Task cancelled.", agent.Name))
 		return
 	}
 
@@ -665,11 +666,11 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, agent config.AgentConfi
 		}
 		if ctx.Err() != nil || res.Aborted {
 			debuglog.Log("agentTask aborted agent=%s batch=%d", agent.Name, batchID)
-			o.log(agent.Name, "Operation Aborted by User. Partial tool results saved.")
+			o.log(agent.Name, i18n.T("log_aborted_by_user", "Operation Aborted by User. Partial tool results saved."))
 			return
 		}
 		debuglog.Log("agentTask failed agent=%s batch=%d err=%s", agent.Name, batchID, debuglog.CompactErr(err))
-		o.log(agent.Name, fmt.Sprintf("Execution Error (%s): %v", agent.Name, err))
+		o.log(agent.Name, i18n.Tf("log_exec_error", "Execution Error (%s): %v", agent.Name, err))
 		return
 	}
 	debuglog.Log("agentTask finished agent=%s batch=%d", agent.Name, batchID)
@@ -790,7 +791,7 @@ func (o *Orchestrator) TranslateTeamBackstories(ctx context.Context, host config
 		if entry, ok := cache[a.Name]; ok && entry.Original == a.Backstory && entry.Translated != "" {
 			continue
 		}
-		o.log("System", fmt.Sprintf("Translating backstory for %s to 3rd person...", a.Name))
+		o.log(i18n.T("system", "System"), i18n.Tf("log_translating_backstory", "Translating backstory for %s to 3rd person...", a.Name))
 		pronounInst := " Use gender-neutral pronouns (they/them) when referring to this agent."
 		if a.Pronouns != "" && a.Pronouns != "neither" {
 			pronounInst = fmt.Sprintf(" Use '%s' pronouns when referring to this agent.", a.Pronouns)
@@ -806,7 +807,7 @@ func (o *Orchestrator) TranslateTeamBackstories(ctx context.Context, host config
 			Temperature: 0,
 		}, func(m string) { o.log("System", m) })
 		if err != nil {
-			o.log("System", fmt.Sprintf("Translation failed for %s: %v", a.Name, err))
+			o.log(i18n.T("system", "System"), i18n.Tf("log_translation_failed", "Translation failed for %s: %v", a.Name, err))
 			continue
 		}
 		if translated := strings.TrimSpace(res.Content); translated != "" {
@@ -823,20 +824,20 @@ func (o *Orchestrator) TranslateTeamBackstories(ctx context.Context, host config
 }
 
 func (o *Orchestrator) ForceUpdateAllBackstories(ctx context.Context) {
-	o.log("System", "Force updating backstories for all agents...")
+	o.log(i18n.T("system", "System"), i18n.T("log_force_updating_backstories", "Force updating backstories for all agents..."))
 	o.backstoryLock.Lock()
 	defer o.backstoryLock.Unlock()
 
 	host := o.ActiveAgent()
 	model, baseURL, apiKey := o.LLMClient.ResolveEndpoint(host)
 	if apiKey == "" {
-		o.log("System", "No API key available to translate backstories.")
+		o.log(i18n.T("system", "System"), i18n.T("log_no_api_key_backstories", "No API key available to translate backstories."))
 		return
 	}
 	cache := o.Agents.LoadTranslatedBackstories()
 	updated := false
 	for _, a := range o.Agents.AllAgents() {
-		o.log("System", fmt.Sprintf("Translating backstory for %s to 3rd person...", a.Name))
+		o.log(i18n.T("system", "System"), i18n.Tf("log_translating_backstory", "Translating backstory for %s to 3rd person...", a.Name))
 		pronounInst := " Use gender-neutral pronouns (they/them) when referring to this agent."
 		if a.Pronouns != "" && a.Pronouns != "neither" {
 			pronounInst = fmt.Sprintf(" Use '%s' pronouns when referring to this agent.", a.Pronouns)
@@ -851,7 +852,7 @@ func (o *Orchestrator) ForceUpdateAllBackstories(ctx context.Context) {
 			Temperature: 0,
 		}, func(m string) { o.log("System", m) })
 		if err != nil {
-			o.log("System", fmt.Sprintf("Translation failed for %s: %v", a.Name, err))
+			o.log(i18n.T("system", "System"), i18n.Tf("log_translation_failed", "Translation failed for %s: %v", a.Name, err))
 			continue
 		}
 		if translated := strings.TrimSpace(res.Content); translated != "" {
@@ -865,7 +866,7 @@ func (o *Orchestrator) ForceUpdateAllBackstories(ctx context.Context) {
 	if updated {
 		_ = o.Agents.SaveTranslatedBackstories(cache)
 	}
-	o.log("System", "All agent backstories have been translated and updated.")
+	o.log(i18n.T("system", "System"), i18n.T("log_all_backstories_updated", "All agent backstories have been translated and updated."))
 }
 
 func (o *Orchestrator) triggerBackgroundNaming(userPrompt, agentResponse string) {
@@ -910,7 +911,7 @@ func (o *Orchestrator) triggerBackgroundNaming(userPrompt, agentResponse string)
 	if name != "" {
 		nameMap[sessID] = name
 		_ = o.Sessions.SaveSessionNameMap(nameMap)
-		o.log("System", fmt.Sprintf("Session Named: %s", name))
+		o.log(i18n.T("system", "System"), i18n.Tf("log_session_named", "Session Named: %s", name))
 	}
 }
 
@@ -1115,7 +1116,7 @@ func (o *Orchestrator) LoadChatFile(fp string) error {
 		}
 	}
 	o.SelectAgent(ownerName)
-	o.log("System", fmt.Sprintf("Restored Session: %s (agent: %s)", sessID, ownerName))
+	o.log(i18n.T("system", "System"), i18n.Tf("log_restored_session", "Restored Session: %s (agent: %s)", sessID, ownerName))
 	return nil
 }
 
@@ -1150,7 +1151,7 @@ func (o *Orchestrator) CheckMeshInbox() {
 	disp, err := mesh.PollInbox(o.Paths, o.Keystore, "", o.alertFn())
 	if err != nil {
 		debuglog.Log("mesh.PollInbox failed: %s", debuglog.CompactErr(err))
-		o.log("Mesh", fmt.Sprintf("Relay verification failed: %v", err))
+		o.log(i18n.T("mesh", "Mesh"), i18n.Tf("log_relay_verify_failed", "Relay verification failed: %v", err))
 		return
 	}
 	if disp == nil {
@@ -1168,7 +1169,7 @@ func (o *Orchestrator) CheckMeshInbox() {
 		accepted = o.Hooks.ConfirmTeamDispatch(ctx, disp.SenderTeam, disp.Instruction, disp.Attachments)
 	}
 	if !accepted {
-		o.log("Mesh", fmt.Sprintf("Dismissed dispatch from Team '%s'. Staged files preserved in .inbox_artifacts/%s", disp.SenderTeam, disp.MsgID))
+		o.log(i18n.T("mesh", "Mesh"), i18n.Tf("log_dismissed_dispatch", "Dismissed dispatch from Team '%s'. Staged files preserved in .inbox_artifacts/%s", disp.SenderTeam, disp.MsgID))
 		return
 	}
 	prompt := fmt.Sprintf("[Dispatch from Team %s]: %s\n\nNote: To send a response back to Team %s, use send_team_dispatch(target_team='%s', instruction='...').\nNote: You are responding on behalf of your team.",
@@ -1236,7 +1237,7 @@ func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 		_ = mesh.AutoPublishManifest(o.Paths, o.Keystore, absDir, o.alertFn())
 	}()
 
-	o.log("System", fmt.Sprintf("Switched active team to '%s' (%s)", o.Paths.TeamName(), absDir))
+	o.log(i18n.T("system", "System"), i18n.Tf("log_switched_team", "Switched active team to '%s' (%s)", o.Paths.TeamName(), absDir))
 	return nil
 }
 
@@ -1250,7 +1251,7 @@ func (o *Orchestrator) RollbackTeam(stepsOrTarget string) (string, error) {
 	o.Sessions.ClearAllContexts(false)
 	go o.Sessions.SyncAllSessions()
 	o.selectDefaultAgent()
-	o.log("System", fmt.Sprintf("Rolled back team repository to %s.", target))
+	o.log(i18n.T("system", "System"), i18n.Tf("log_rolled_back_team", "Rolled back team repository to %s.", target))
 	return target, nil
 }
 
@@ -1284,7 +1285,7 @@ STRICT CONSTRAINTS:
 	}() + `
 - When finished, provide a concise summary of changes made.`
 
-	o.log("System", fmt.Sprintf("Starting memory consolidation for %s...", agent.Name))
+	o.log(i18n.T("system", "System"), i18n.Tf("log_starting_consolidation", "Starting memory consolidation for %s...", agent.Name))
 	allAgents := o.Agents.AllAgents()
 	o.Sessions.InitAgentSession(agent, allAgents)
 	return o.SubmitPrompt("[Memory Consolidation Task]\n" + prompt)

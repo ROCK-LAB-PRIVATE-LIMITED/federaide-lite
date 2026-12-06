@@ -301,7 +301,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Validate(func(s string) error {
 					trimmed := strings.TrimSpace(s)
 					if trimmed == "" {
-						return errors.New("agent name cannot be empty")
+						return errors.New(uiText("agent_name_empty"))
 					}
 					if !af.isEdit || !strings.EqualFold(trimmed, af.origName) {
 						for _, existing := range allAgents {
@@ -403,8 +403,8 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 			huh.NewConfirm().
 				Title(uiText("vision_capable")).
 				Description(uiText("enable_image_screenshot_attachment_forward")).
-				Affirmative("Yes").
-				Negative("No").
+				Affirmative(uiText("yes")).
+				Negative(uiText("no")).
 				Value(&af.visionCapable),
 		).Title(uiText("step_4_6_persona_appearance")),
 
@@ -421,8 +421,8 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 			huh.NewConfirm().
 				Title(uiText("stream_responses")).
 				Description(uiText("stream_tokens_live_as_they")).
-				Affirmative("Yes").
-				Negative("No").
+				Affirmative(uiText("yes")).
+				Negative(uiText("no")).
 				Value(&af.enableStreaming),
 
 			huh.NewSelect[string]().
@@ -440,7 +440,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Value(&af.temperatureStr).
 				Validate(func(s string) error {
 					if _, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err != nil {
-						return errors.New("must be a valid number (e.g. 1.0)")
+						return errors.New(uiText("err_valid_number_example"))
 					}
 					return nil
 				}),
@@ -451,7 +451,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Validate(func(s string) error {
 					n, err := strconv.Atoi(strings.TrimSpace(s))
 					if err != nil || n < 1000 {
-						return errors.New("must be an integer >= 1000")
+						return fmt.Errorf(uiText("must_be_an_integer_d"), 1000)
 					}
 					return nil
 				}),
@@ -462,7 +462,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Validate(func(s string) error {
 					f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 					if err != nil || f <= 0 {
-						return errors.New("must be a positive number (default 3.9)")
+						return errors.New(uiText("err_positive_number_default_39"))
 					}
 					return nil
 				}),
@@ -472,8 +472,8 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 			huh.NewConfirm().
 				Title(uiText("enable_emotions_4_timescale_inner")).
 				Description(uiText("tracks_moods_drives_relational_feelings")).
-				Affirmative("Yes").
-				Negative("No").
+				Affirmative(uiText("yes")).
+				Negative(uiText("no")).
 				Value(&af.enableEmotions),
 		).Title(uiText("step_5b_6_inner_life")),
 
@@ -494,7 +494,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Validate(func(s string) error {
 					f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 					if err != nil || f <= 0 {
-						return errors.New("must be > 0")
+						return errors.New(uiText("must_be_0"))
 					}
 					return nil
 				}),
@@ -506,7 +506,7 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 				Validate(func(s string) error {
 					f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 					if err != nil || f <= 0 {
-						return errors.New("must be > 0")
+						return errors.New(uiText("must_be_0"))
 					}
 					return nil
 				}),
@@ -514,8 +514,8 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 			huh.NewConfirm().
 				Title(uiText("enable_nsfw_affect_romance_desire")).
 				Description(uiText("disabled_automatically_if_pronouns_are")).
-				Affirmative("Yes").
-				Negative("No").
+				Affirmative(uiText("yes")).
+				Negative(uiText("no")).
 				Value(&af.enableNSFW),
 		).Title(uiText("step_5c_6_emotion_tuning")).WithHideFunc(func() bool {
 			return !af.enableEmotions
@@ -525,14 +525,14 @@ func (m *Model) startAgentForm(agentName string, editExisting bool, isOnboarding
 			huh.NewConfirm().
 				Title(uiText("disable_all_external_tools")).
 				Description(uiText("restricts_agent_to_memory_intercom")).
-				Affirmative("Yes").
-				Negative("No").
+				Affirmative(uiText("yes")).
+				Negative(uiText("no")).
 				Value(&af.disableAllTools),
 
 			huh.NewConfirm().
 				Title(uiText("configure_backup_provider")).
-				Affirmative("Yes").
-				Negative("No").
+				Affirmative(uiText("yes")).
+				Negative(uiText("no")).
 				Value(&af.useBackup),
 		).Title(uiText("step_6_6_tools_failover")),
 

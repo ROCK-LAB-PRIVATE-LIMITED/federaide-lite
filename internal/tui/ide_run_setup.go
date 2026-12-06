@@ -36,7 +36,7 @@ func (m *Model) startIDERunSetup(args []string) tea.Cmd {
 	if len(args) == 1 {
 		return m.advanceIDERunSetup(args[0])
 	}
-	m.appendLog(uiText("run_settings"), uiText("1_3_language")+strings.Join(ideRunLanguages(), ", ")+". Enter a language, or Esc to cancel.")
+	m.appendLog(uiText("run_settings"), uiText("1_3_language")+strings.Join(ideRunLanguages(), ", ")+uiText("runsettings_enter_lang_cancel"))
 	m.setActiveInputValue("python")
 	return nil
 }
@@ -101,7 +101,7 @@ func (m *Model) advanceIDERunSetup(input string) tea.Cmd {
 			return nil
 		}
 		setup.draft.Executable, setup.step = value, 2
-		m.appendLog(uiText("run_settings"), uiText("3_3_flags_for")+setup.language+". Use {file}, {file_no_ext}, or {output}. Enter saves.")
+		m.appendLog(uiText("run_settings"), uiText("3_3_flags_for")+setup.language+uiText("runsettings_flags_hint"))
 		m.setActiveInputValue(setup.draft.Flags)
 	case 2:
 		setup.pending = true
@@ -148,7 +148,7 @@ func (m *Model) finishIDERunSetup(msg ideRunSetupMsg) {
 	default:
 		setup.draft = msg.draft
 		setup.step = 1
-		m.appendLog(uiText("run_settings"), uiText("2_3_executable_for")+setup.language+". Enter continues.")
+		m.appendLog(uiText("run_settings"), uiText("2_3_executable_for")+setup.language+uiText("runsettings_enter_continues"))
 		m.setActiveInputValue(setup.draft.Executable)
 	}
 	m.syncLayout()

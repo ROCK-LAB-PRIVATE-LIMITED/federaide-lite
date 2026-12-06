@@ -738,13 +738,13 @@ func codePreviewLines(sty Styles, content string, width, maxLines int, expanded 
 		out = append(out, chatLine{text: num + sepSt + highlightCodeLine(sty, raw, false)})
 	}
 	if hidden := total - limit; hidden > 0 {
-		out = append(out, expandHintLine(sty, hidden, "lines", width))
+		out = append(out, expandHintLine(sty, hidden, uiText("expand_unit_lines"), width))
 	}
 	return out
 }
 
 func FormatCondensedDiffHeader(sty Styles, filePath string, added, removed, width int) string {
-	label := "~ Edit "
+	label := uiText("diff_hdr_edit")
 	if path := oneLine(safeChatText(filePath)); path != "" {
 		label = "~ " + path + " "
 	}
@@ -787,13 +787,13 @@ func FormatNewFileDiffHeader(sty Styles, filePath, content string, width int) st
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	added := len(lines)
 	barLen := minInt(20, maxInt(1, added))
-	label := "+ New File "
+	label := uiText("diff_hdr_new_file")
 	if path := oneLine(safeChatText(filePath)); path != "" {
 		label = "+ " + path + " "
 	}
 	addSt := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.DiffInsertFg)).Bold(true)
 	cntSt := lipgloss.NewStyle().Foreground(lipgloss.Color(sty.Palette.FgMoreSubtle))
-	line := addSt.Render(label) + cntSt.Render(fmt.Sprintf("(+%d lines) ", added)) + addSt.Render(strings.Repeat("+", barLen))
+	line := addSt.Render(label) + cntSt.Render(fmt.Sprintf(uiText("diff_hdr_d_lines"), added)) + addSt.Render(strings.Repeat("+", barLen))
 	return TruncateANSI(line, maxInt(16, width), "…")
 }
 
@@ -901,7 +901,7 @@ func diffPreviewLines(sty Styles, filePath, oldText, newText string, width int, 
 		}
 	}
 	if hidden := len(rows) - limit; hidden > 0 {
-		out = append(out, expandHintLine(sty, hidden, "diff lines", width))
+		out = append(out, expandHintLine(sty, hidden, uiText("expand_unit_diff_lines"), width))
 	}
 	return out
 }
@@ -966,7 +966,7 @@ func appendToolOutput(out []chatLine, sty Styles, content string, width int, exp
 		}
 	}
 	if hidden := len(lines) - limit; hidden > 0 {
-		out = append(out, expandHintLine(sty, hidden, "lines", lineWidth))
+		out = append(out, expandHintLine(sty, hidden, uiText("expand_unit_lines"), lineWidth))
 	}
 	return out
 }

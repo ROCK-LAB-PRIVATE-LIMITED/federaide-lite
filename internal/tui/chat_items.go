@@ -321,9 +321,11 @@ func (a *AIMsgItem) Restyle(sty Styles) {
 	a.cachedBodyOut = ""
 	a.cachedFinalOut = ""
 	if a.ThinkAnim != nil {
+		a.ThinkAnim.SetLabel(uiText("thinking"))
 		a.ThinkAnim.SetColors(sty.Palette.FgMoreSubtle, sty.Palette.Primary, sty.Palette.Secondary, sty.Palette.FgMostSubtle)
 	}
 	if a.GenAnim != nil {
+		a.GenAnim.SetLabel(uiText("responding"))
 		a.GenAnim.SetColors(sty.Palette.FgSubtle, sty.Palette.Primary, sty.Palette.Accent, sty.Palette.FgMostSubtle)
 	}
 }
@@ -432,12 +434,12 @@ func (a *AIMsgItem) renderFooter(sty Styles, rendered, bar string, onRight bool,
 
 	const diamond = "◇ "
 	available := max(1, cw-ansi.StringWidth(bar))
-	done := "done in " + formatDur(dur)
+	done := fmt.Sprintf(uiText("done_in_s"), formatDur(dur))
 	labels := []string{done}
 	if a.ToolCount > 0 {
-		toolWord := "tools"
+		toolWord := uiText("tool_plural")
 		if a.ToolCount == 1 {
-			toolWord = "tool"
+			toolWord = uiText("tool_singular")
 		}
 		tools := fmt.Sprintf(uiText("d_s_in_s"), a.ToolCount, toolWord, formatDur(a.ToolDuration))
 		if combined := done + "  " + diamond + tools; ansi.StringWidth(diamond+combined) <= available {
@@ -554,7 +556,7 @@ func (t *ToolCallItem) Advance() bool {
 		if t.WaitLabel != "" {
 			t.Anim.SetLabel(t.WaitLabel)
 		} else {
-			t.Anim.SetLabel("Rate-limit cooldown:")
+			t.Anim.SetLabel(uiText("rate_limit_cooldown"))
 		}
 	} else if t.WaitLabel != "" {
 		t.Anim.SetLabel(t.WaitLabel)
@@ -567,6 +569,7 @@ func (t *ToolCallItem) Advance() bool {
 func (t *ToolCallItem) Restyle(sty Styles) {
 	t.cachedBodyOut = nil
 	t.cachedBodyW = 0
+	t.PrettyName = PrettyToolName(t.ToolName)
 	t.cachedFinalOut = ""
 	if t.Anim != nil {
 		t.Anim.SetColors(sty.Palette.FgSubtle, sty.Palette.Primary, sty.Palette.Secondary, sty.Palette.Attention)

@@ -52,7 +52,7 @@ func (m *Model) loadMCPAfterUnlock() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := orch.InitMCP(ctx, true); err != nil {
-			return cmdOutputMsg{title: "MCP", text: "Load failed: " + err.Error()}
+			return cmdOutputMsg{title: "MCP", text: uiText("load_failed") + err.Error()}
 		}
 		return nil
 	}
@@ -226,7 +226,7 @@ func (m *Model) renderMCPPanel(w int) string {
 	tab := "JSON"
 	var body string
 	if panel.showTools {
-		tab, body = "Tools", panel.results.View()
+		tab, body = uiText("tools"), panel.results.View()
 	} else {
 		body = panel.editor.View()
 	}

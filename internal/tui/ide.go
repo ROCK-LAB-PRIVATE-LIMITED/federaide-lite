@@ -21,6 +21,7 @@ type ideScreen struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	path             textinput.Model
+	creating         bool
 	browser          *ideBrowser
 	returnBrowser    *ideBrowser
 	buffer           *ideBuffer
@@ -80,11 +81,15 @@ type ideClipboardMsg struct {
 type ideTickMsg struct{ terminal *ideTerminal }
 
 func (m *Model) openIDE(path string) tea.Cmd {
+	return m.openIDEScreen(path, false)
+}
+
+func (m *Model) openIDEScreen(path string, creating bool) tea.Cmd {
 	limit := 8
 	if iphoneMode.Load() {
 		limit = 3
 	}
-	if path != "" {
+	if path != "" && !creating {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(m.orch.Paths.WorkspaceDir(), path)
 		}
@@ -98,13 +103,17 @@ func (m *Model) openIDE(path string) tea.Cmd {
 	screen := &ideScreen{path: textinput.New()}
 	screen.ctx, screen.cancel = context.WithCancel(context.Background())
 	screen.path.Placeholder = uiText("path_relative_to_the_workspace")
-	screen.path.Prompt = "Path  "
+	screen.path.Prompt = uiText("ide_new_file_prompt")
 	screen.path.Width = max(1, m.width-8)
 	screen.path.CharLimit = 4096
 	m.ide = screen
 	m.ideScreens = append(m.ideScreens, screen)
 	m.overlay = overlayIDE
 	focus := screen.path.Focus()
+	if creating {
+		screen.beginNewFile(path)
+		return focus
+	}
 	if path == "" {
 		path = m.orch.Paths.WorkspaceDir()
 	}
@@ -145,8 +154,18 @@ func (m *Model) toggleIDE() tea.Cmd {
 	return m.openIDE("")
 }
 
+func (s *ideScreen) beginNewFile(dir string) {
+	s.creating = true
+	s.message = ""
+	s.path.Prompt = uiText("ide_new_file_prompt")
+	s.path.Placeholder = uiText("ide_new_file_placeholder")
+	s.path.SetValue(dir + string(filepath.Separator))
+	s.path.CursorEnd()
+}
+
 func (m *Model) loadIDEFile(path string) tea.Cmd {
 	screen := m.ide
+	creating := screen.creating
 	path = strings.TrimSpace(path)
 	if path == "" {
 		screen.message = uiText("enter_a_file_path")
@@ -164,12 +183,25 @@ func (m *Model) loadIDEFile(path string) tea.Cmd {
 			prefs := loadIDEPreferences()
 			msg.prefs = &prefs
 		}
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
+		if creating {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				if err == nil {
+					err = fmt.Errorf(uiText("ide_new_file_exists"), path)
+				}
+				msg.err = err
+				return msg
+			}
+		}
+		if info, err := os.Stat(path); !creating && err == nil && info.IsDir() {
 			msg.dir, msg.err = readIDEDirectory(screen.ctx, path, iphoneMode.Load())
 			return msg
 		}
 		disk, err := readIDEDiskFile(path, limit)
 		msg.disk, msg.err = disk, err
+		if creating && disk.exists {
+			msg.err = fmt.Errorf(uiText("ide_new_file_exists"), path)
+			return msg
+		}
 		if err == nil {
 			if strings.EqualFold(filepath.Ext(path), ".csv") && disk.exists {
 				msg.table, msg.err = parseIDETable(screen.ctx, disk.text)
@@ -293,6 +325,38 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	s.dragging = false
+	if s.creating && !s.pending {
+		switch key.Type {
+		case tea.KeyEsc:
+			if s.browser == nil {
+				m.closeIDE()
+				if m.ide != nil {
+					return m.activateIDE(m.ide)
+				}
+			} else {
+				s.creating = false
+				s.message = ""
+				s.path.Blur()
+			}
+			return nil
+		case tea.KeyEnter:
+			return m.loadIDEFile(s.path.Value())
+		}
+		var cmd tea.Cmd
+		s.path, cmd = s.path.Update(key)
+		return cmd
+	}
+	if key.Type == tea.KeyCtrlU && !s.pending && !s.inExecution() && s.search == nil && s.jump == nil {
+		if s.browser != nil {
+			s.beginNewFile(s.browser.dir.path)
+			return s.path.Focus()
+		}
+		dir := m.orch.Paths.WorkspaceDir()
+		if s.disk.path != "" {
+			dir = filepath.Dir(s.disk.path)
+		}
+		return m.openIDEScreen(dir, true)
+	}
 	switch key.String() {
 	case "ctrl+o":
 		return m.openIDE("")
@@ -633,6 +697,10 @@ func (m *Model) renderIDE(width, height int) string {
 	var body []string
 	rows := m.ideBodyRows(height)
 	switch {
+	case s.creating:
+		title = uiText("ide_new_file_title")
+		footer = uiText("ide_new_file_keys")
+		body = []string{s.path.View()}
 	case s.inExecution():
 		title = uiText("execution") + filepath.Base(s.buffer.path)
 		footer = uiText("ctrl_t_editor_ctrl_a")
@@ -672,16 +740,16 @@ func (m *Model) renderIDE(width, height int) string {
 		if b.dirty {
 			title += " ●"
 		}
-		wrap := "Soft"
+		wrap := uiText("wrap_soft")
 		if b.hardWrap {
-			wrap = "Hard"
+			wrap = uiText("wrap_hard")
 		}
 		footer = wrap + uiText("wrap_ctrl_w_ctrl_l")
 		if s.search != nil {
-			title += " · Find and Replace"
-			matchCase := "off"
+			title += uiText("ide_find_replace_title")
+			matchCase := uiText("match_case_off")
 			if m.idePreferences.MatchCase {
-				matchCase = "on"
+				matchCase = uiText("match_case_on")
 			}
 			footer = uiText("match_case") + matchCase + uiText("ctrl_t_tab_field_ctrl")
 			perField := min(2, rows/2)
@@ -707,7 +775,7 @@ func (m *Model) renderIDE(width, height int) string {
 		body = []string{s.path.View()}
 	}
 	if s.change != nil && !s.showingDiff() && !s.inExecution() {
-		title += " · Ctrl+D Diff"
+		title += uiText("ide_diff_shortcut")
 	}
 	if s.jump != nil {
 		s.jump.Width = max(1, min(s.jump.CharLimit, width-len(s.jump.Prompt)-1))
@@ -718,10 +786,15 @@ func (m *Model) renderIDE(width, height int) string {
 	} else if s.message != "" {
 		footer = s.message
 	}
-	if len(m.ideScreens) <= 1 && s.jump == nil && s.search == nil {
-		title += "  ·  Ctrl+O New tab"
-	} else if len(m.ideScreens) > 1 && s.jump == nil && s.search == nil {
-		title += "  ·  Ctrl+P/N Tabs"
+	if !s.creating && s.jump == nil && s.search == nil {
+		if !s.inExecution() {
+			title += uiText("ide_new_file_shortcut")
+		}
+		if len(m.ideScreens) <= 1 {
+			title += uiText("ide_new_tab_shortcut")
+		} else {
+			title += uiText("ide_switch_tabs_shortcut")
+		}
 	}
 	lines := []string{m.sty.HeaderTitle.Render(m.rollLine("ide.title", oneLine(title), width, false))}
 	if m.ideTabRows(height) != 0 {

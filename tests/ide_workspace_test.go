@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
 
@@ -37,6 +39,9 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		t.Skip("uses a POSIX clipboard fixture")
 	}
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
 	m, orch, hooks := newChatTestModel(t)
 	root := orch.Paths.WorkspaceDir()
 	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("draft note\n"), 0600); err != nil {
@@ -124,7 +129,7 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
 	start = len(output)
 	output = capture.waitForAfter(t, "Columns +1 / −0 · Rows +0 / −0", start)
-	output = capture.waitForAfter(t, "+ 2", start)
+	output = capture.waitForAfter(t, "+ B", start)
 	output = capture.waitForAfter(t, "beta", start)
 	diffFrame := ansi.Strip(output[start:])
 	var oldRow, newRow string
@@ -142,6 +147,23 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 		ansi.StringWidth(oldPrefix) != ansi.StringWidth(newPrefix) ||
 		strings.Contains(oldRow, "Ada, L") || !strings.Contains(newRow, "Ada, L") {
 		t.Fatalf("expected old and new cell values on separate aligned rows: %q, %q", oldRow, newRow)
+	}
+	var oldStyle, newStyle string
+	for _, line := range strings.Split(output[start:], "\n") {
+		for _, cell := range []struct {
+			value string
+			style *string
+		}{{"alpha", &oldStyle}, {"beta", &newStyle}} {
+			before, _, found := strings.Cut(line, cell.value)
+			if found {
+				if pos := strings.LastIndex(before, "\x1b["); pos >= 0 {
+					*cell.style = before[pos:]
+				}
+			}
+		}
+	}
+	if oldStyle == newStyle || !strings.Contains(oldStyle, "48;2;") || !strings.Contains(newStyle, "48;2;") {
+		t.Fatalf("previous and replacement cells should both have distinct highlights: %q, %q", oldStyle, newStyle)
 	}
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
 	if err := os.WriteFile(csvPath, []byte(strings.Replace(newCSV, "name,team,count,tag", "name,team,count,tag,extra", 1)), 0600); err != nil {
@@ -165,7 +187,7 @@ func TestIDEWorkspaceCSVSelectionAndChatToggle(t *testing.T) {
 	hooks.OnToolResult(agent.Name, agent.Color, "run_terminal_command", "OUTPUT:\n")
 	start = len(output)
 	capture.waitForAfter(t, "Columns +0 / −1 · Rows +0 / −1", start)
-	capture.waitForAfter(t, "− 2", start)
+	capture.waitForAfter(t, "− B", start)
 }
 
 func TestIDEWorkspaceExternalChangesShowDiffAndCanBeUndone(t *testing.T) {
@@ -347,4 +369,48 @@ func TestTabStaysInChatAndIndentsInIDE(t *testing.T) {
 
 	press(tea.KeyCtrlB)
 	capture.waitForAfter(t, "Message, &file", len(output))
+}
+
+func TestIDECreateBlankFileAndWideCSVHeaders(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	root := orch.Paths.WorkspaceDir()
+	if err := os.WriteFile(filepath.Join(root, "wide.csv"), []byte(strings.Repeat("value,", 27)+"last\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, capture := startIDEWorkspaceTest(t, &m, hooks)
+	press := func(key tea.KeyType) { p.Send(tea.KeyMsg{Type: key}) }
+
+	press(tea.KeyCtrlB)
+	capture.waitFor(t, "wide.csv")
+	press(tea.KeyCtrlU)
+	capture.waitFor(t, "New blank file")
+	sendIDEWorkspaceText(p, "wide.csv")
+	press(tea.KeyEnter)
+	capture.waitFor(t, "A file or directory already exists")
+	press(tea.KeyEsc)
+	press(tea.KeyCtrlU)
+	sendIDEWorkspaceText(p, "blank.txt")
+	press(tea.KeyEnter)
+	capture.waitFor(t, "IDE · blank.txt")
+	path := filepath.Join(root, "blank.txt")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unsaved file should be an empty buffer: %v", err)
+	}
+	press(tea.KeyCtrlS)
+	capture.waitFor(t, "Saved blank.txt")
+	if data, err := os.ReadFile(path); err != nil || len(data) != 0 {
+		t.Fatalf("blank file contents = %q, %v", data, err)
+	}
+
+	press(tea.KeyEsc)
+	if !waitForIDECondition(t.Context(), func() bool {
+		return strings.Contains(ansi.Strip(capture.contents()), "Files · "+root)
+	}) {
+		t.Fatal("browser did not reopen")
+	}
+	press(tea.KeyEnter)
+	output := capture.waitFor(t, "CSV · wide.csv")
+	press(tea.KeyEnd)
+	capture.waitForAfter(t, "AA", len(output))
+	capture.waitForAfter(t, "AB", len(output))
 }

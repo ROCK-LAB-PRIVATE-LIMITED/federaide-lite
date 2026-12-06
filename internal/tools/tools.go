@@ -37,6 +37,7 @@ import (
 
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"golang.org/x/net/html"
 	"websearch"
 	"websearch/provider"
@@ -213,7 +214,7 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 				numbered += "\n... (Attachment truncated. Use read to inspect more lines.)"
 			}
 			if logFn != nil {
-				logFn(fmt.Sprintf("Attached file '%s' (%d lines)", slashDisp, len(lines)))
+				logFn(i18n.Tf("log_attached_file", "Attached file '%s' (%d lines)", slashDisp, len(lines)))
 			}
 			out.WriteString(leadingWS + fmt.Sprintf("\n<!-- FEDLITE_ATTACH_FILE path=%q lines=%d -->\n--- Content of %s ---\n%s\n--- End of %s ---\n<!-- /FEDLITE_ATTACH_FILE -->\n", slashDisp, len(lines), slashDisp, numbered, slashDisp) + suffix)
 			continue
@@ -246,7 +247,7 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 			preview += fmt.Sprintf(", +%d more", len(folder.names)-6)
 		}
 		if logFn != nil {
-			logFn(fmt.Sprintf("Attached %d text file(s) from '%s': %s", len(folder.names), slashDisp, preview))
+			logFn(i18n.Tf("log_attached_dir", "Attached %d text file(s) from '%s': %s", len(folder.names), slashDisp, preview))
 		}
 		textBudget = max(0, textBudget-len(folder.text)-len(slashDisp)-1)
 		out.WriteString(leadingWS)
@@ -269,7 +270,7 @@ func SaveFile(workspaceDir, targetPath, content string, logFn func(string)) stri
 		return fmt.Sprintf("Error saving file: %v", err)
 	}
 	if logFn != nil {
-		logFn("Saving file: " + dispPath)
+		logFn(i18n.Tf("log_saving_file", "Saving file: %s", dispPath))
 	}
 	if err := os.WriteFile(safePath, []byte(content), 0o644); err != nil {
 		return fmt.Sprintf("Error saving file: %v", err)
@@ -320,7 +321,7 @@ func EditFile(workspaceDir, targetPath, search, replace string, logFn func(strin
 		return errMsg
 	}
 	if logFn != nil {
-		logFn("Editing file: " + dispPath)
+		logFn(i18n.Tf("log_editing_file", "Editing file: %s", dispPath))
 	}
 
 	var newContent string
@@ -636,7 +637,7 @@ func FetchURL(ctx context.Context, rawURL string, logFn func(string)) string {
 		target = "https://" + target
 	}
 	if logFn != nil {
-		logFn("Fetching URL: " + target)
+		logFn(i18n.Tf("log_fetching_url", "Fetching URL: %s", target))
 	}
 
 	gs := config.LoadGlobalSettings()

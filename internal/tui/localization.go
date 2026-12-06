@@ -6,10 +6,16 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/rock-lab/fedlite/internal/i18n"
 )
 
 //go:embed ui_text.csv
 var uiTextCSV string
+
+func init() {
+	i18n.SetLookup(uiText)
+}
 
 var uiLanguages, uiMessages = loadUIText()
 var uiLanguage atomic.Int32

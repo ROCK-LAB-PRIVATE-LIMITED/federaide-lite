@@ -172,7 +172,7 @@ func (m *Model) renderOverlayModal(title, subtitle string, rows []string, cursor
 		}
 	}
 	if len(rows) == 0 {
-		parts = append(parts, sty.DialogHint.Render("  (no items found)"))
+		parts = append(parts, sty.DialogHint.Render(uiText("no_items_found")))
 	}
 	parts = append(parts, sty.Divider.Render(strings.Repeat("─", innerW)))
 	parts = append(parts, footerRendered)
@@ -208,7 +208,7 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		mdP, _ := req.args["markdown_path"].(string)
 		mdTxt, _ := req.args["markdown"].(string)
 		if outP == "" {
-			outP = "(default in workspace)"
+			outP = uiText("default_in_workspace")
 		}
 		if mdP != "" {
 			preview = sty.DialogHint.Render(uiText("output") + outP + uiText("dialog_source") + mdP)

@@ -91,7 +91,7 @@ func floatValidator(minVal *float64, maxVal *float64) func(string) error {
 	return func(s string) error {
 		f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 		if err != nil {
-			return errors.New("must be a valid number")
+			return errors.New(uiText("err_valid_number"))
 		}
 		if minVal != nil && f < *minVal {
 			return fmt.Errorf(uiText("must_be_3g_2"), *minVal)
@@ -138,7 +138,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 		}
 	}
 	if !foundEmbed && gs.EmbeddingModel != "" {
-		embedOpts = append([]huh.Option[string]{huh.NewOption(gs.EmbeddingModel+" (Custom)", gs.EmbeddingModel)}, embedOpts...)
+		embedOpts = append([]huh.Option[string]{huh.NewOption(gs.EmbeddingModel+uiText("custom_tag"), gs.EmbeddingModel)}, embedOpts...)
 	}
 
 	sf := &settingsFormState{
@@ -225,7 +225,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Validate(func(s string) error {
 					n, err := strconv.Atoi(strings.TrimSpace(s))
 					if err != nil || n < 20 || n > 100 {
-						return errors.New("must be an integer from 20 to 100")
+						return errors.New(uiText("err_int_20_to_100"))
 					}
 					return nil
 				}),
@@ -283,7 +283,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 			huh.NewConfirm().
 				Title(uiText("use_os_keychain")).
 				Description(uiText("disable_to_force_the_argon2id")).
-				Affirmative("Yes").
+				Affirmative(uiText("yes")).
 				Negative(uiText("encrypted_file")).
 				Value(&sf.useOSKeychain),
 		).Title(uiText("page_1_5_identity_memory")),
@@ -368,7 +368,7 @@ func (m *Model) startSettingsForm() tea.Cmd {
 			huh.NewInput().Title(uiText("low_purpose_sadness_pull_hr")).Value(&sf.affPurpPullStr).Validate(floatValidator(&fZero, &fOne)),
 			huh.NewInput().Title(uiText("sentiment_bond_bias_cap")).Value(&sf.affSentBiasStr).Validate(floatValidator(&fZero, &fOne)),
 		).Title(uiText("page_4_5_4_timescale")),
-		sf.animationGroup(gs.Animation, "Page 5/5 · Animation Parameters"),
+		sf.animationGroup(gs.Animation, uiText("page_5_5_animation")),
 	)
 	return m.openSettingsForm(sf)
 }

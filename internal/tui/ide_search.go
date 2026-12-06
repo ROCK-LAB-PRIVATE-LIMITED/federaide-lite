@@ -210,6 +210,6 @@ func (m *Model) finishIDESearch(msg ideSearchMsg) {
 	screen.buffer.row, screen.buffer.col = pos.row, pos.col
 	screen.message = fmt.Sprintf(uiText("match_at_line_d_column"), pos.row+1, pos.col+1)
 	if msg.wrapped {
-		screen.message += " (wrapped)"
+		screen.message += uiText("search_wrapped")
 	}
 }

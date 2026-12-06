@@ -366,11 +366,11 @@ func (m *Model) useIDEBrowserSelection(forward bool) tea.Cmd {
 		}
 		count := fmt.Sprintf(uiText("d_files"), selection.Files)
 		if selection.Files == 1 {
-			count = "1 file"
+			count = uiText("one_file")
 		}
 		note := ""
 		if selection.Limited {
-			note = " (selection limit reached)"
+			note = uiText("selection_limit_reached")
 		}
 		if forward {
 			if err := screen.ctx.Err(); err != nil {
@@ -491,7 +491,7 @@ func (m *Model) renderIDEBrowser(b *ideBrowser, width, height int) (title, foote
 	}
 	status := fmt.Sprintf(uiText("d_marks_enter_open_space"), marked)
 	if b.dir.limited {
-		status += "  ·  Listing limited"
+		status += uiText("ide_listing_limited")
 	}
 	lines = append(lines, m.sty.DialogHint.Render(m.rollLine("browser.status", status, width, false)))
 	footer = uiText("m_mark_ctrl_c_copy")

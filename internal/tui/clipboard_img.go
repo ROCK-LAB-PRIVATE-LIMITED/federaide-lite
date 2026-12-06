@@ -75,7 +75,7 @@ func copyTextToClipboard(ctx context.Context, text string) error {
 		_, err := fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\a", encoded)
 		return err
 	}
-	return errors.New("no clipboard command or interactive terminal available")
+	return errors.New(uiText("no_clipboard_available"))
 }
 
 func readClipboardImage() (mimeType string, data []byte, ok bool) {

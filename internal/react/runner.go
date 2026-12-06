@@ -33,6 +33,7 @@ import (
 	"github.com/rock-lab/fedlite/internal/compress"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/rock-lab/fedlite/internal/mcp"
 	"github.com/rock-lab/fedlite/internal/memory"
@@ -1114,7 +1115,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 		}
 		if len(needed) > 0 {
 			if r.hooks != nil {
-				r.hooks.OnLog(agent.Name, fmt.Sprintf("Healing %d incomplete tool calls in checkpointer...", len(needed)))
+				r.hooks.OnLog(agent.Name, i18n.Tf("log_healing_tools", "Healing %d incomplete tool calls in checkpointer...", len(needed)))
 			}
 			for _, tid := range neededOrder {
 				tName, stillOpen := needed[tid]
@@ -1495,7 +1496,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					model, baseURL, apiKey = nextModel, nextURL, nextKey
 					providerFailures = 0
 					if r.hooks != nil {
-						r.hooks.OnLog(agent.Name, fmt.Sprintf("Provider switch: %s. Now using %s model %s.", exhausted, nextLabel, model))
+						r.hooks.OnLog(agent.Name, i18n.Tf("log_provider_switch", "Provider switch: %s. Now using %s model %s.", exhausted, nextLabel, model))
 					}
 					continue
 				}
@@ -1515,7 +1516,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			// Self-heal if API rejected an image_url/base64 block
 			if (strings.Contains(errLower, "image_url") || strings.Contains(errLower, "base64")) && consecutiveFails < maxConsecutiveFails {
 				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, "API rejected image payload; stripping image tags and retrying...")
+					r.hooks.OnLog(agent.Name, i18n.T("log_image_stripped_retry", "API rejected image payload; stripping image tags and retrying..."))
 				}
 				for i := range activeMessages {
 					activeMessages[i].Parts = nil
@@ -1541,7 +1542,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			if isSchemaErr && !strings.Contains(threadID, "_rst_") {
 				debuglog.Log("react.Run triggering _rst_ recovery agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
 				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, "State Corruption or API Error Detected. Performing Automated Recovery...")
+					r.hooks.OnLog(agent.Name, i18n.T("log_state_recovery", "State Corruption or API Error Detected. Performing Automated Recovery..."))
 				}
 				newThread := fmt.Sprintf("%s_rst_%d", threadID, time.Now().Unix())
 				return r.run(ctx, provider, mode, newThread, incomingPrompt, firstProviderFailure)
@@ -1562,7 +1563,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			debuglog.Log("react.Run empty response guardrail agent=%s attempt=%d/%d", agent.Name, consecutiveFails, maxConsecutiveFails)
 			if consecutiveFails < maxConsecutiveFails {
 				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, fmt.Sprintf("Empty response received. Injecting guardrail (%d/%d)...", consecutiveFails, maxConsecutiveFails))
+					r.hooks.OnLog(agent.Name, i18n.Tf("log_empty_resp_guardrail", "Empty response received. Injecting guardrail (%d/%d)...", consecutiveFails, maxConsecutiveFails))
 				}
 				activeMessages = append(activeMessages, llm.Message{
 					Role:    llm.RoleUser,
@@ -1758,7 +1759,7 @@ func hydrateMessages(history []session.HistoryMessage, isVisionCapable bool, hoo
 						}
 					} else {
 						if hooks != nil {
-							hooks.OnLog(agentName, fmt.Sprintf("Healing interrupted tool call: %s", tc.Name))
+							hooks.OnLog(agentName, i18n.Tf("log_healing_interrupted_tool", "Healing interrupted tool call: %s", tc.Name))
 						}
 						msgs = append(msgs, llm.Message{
 							Role:       llm.RoleTool,

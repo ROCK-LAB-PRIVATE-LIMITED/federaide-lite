@@ -127,7 +127,14 @@ else
             case "$ARCH" in
                 x86_64|amd64) TARGET_ASSET="fedlite" ;;
                 i386|i686) TARGET_ASSET="fedlite-iphone" ;;
-                aarch64|arm64) TARGET_ASSET="fedlite-android-arm64" ;;
+                aarch64|arm64)
+                    if [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
+                        TARGET_ASSET="fedlite-linux-arm"
+                    else
+                        TARGET_ASSET="fedlite-linux-arm64"
+                    fi
+                    ;;
+                armv7l|armv8l|armhf) TARGET_ASSET="fedlite-linux-arm" ;;
                 *) die "Unsupported Linux architecture: $ARCH" ;;
             esac
             ;;

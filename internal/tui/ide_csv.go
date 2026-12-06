@@ -252,7 +252,7 @@ func (t *ideTable) render(sty Styles, width, rows int, borders bool) []string {
 	line.WriteString(strings.Repeat(" ", gutter))
 	for col := t.left; col < lastCol; col++ {
 		line.WriteString(separator)
-		line.WriteString(sty.DialogHint.Render(ideTableCellText(strconv.Itoa(col+1), cellWidth)))
+		line.WriteString(sty.DialogHint.Render(ideTableCellText(ideCSVColumnLabel(col), cellWidth)))
 	}
 	lines = append(lines, line.String())
 	if header == 2 {
@@ -274,6 +274,18 @@ func (t *ideTable) render(sty Styles, width, rows int, borders bool) []string {
 		lines = append(lines, line.String())
 	}
 	return lines
+}
+
+// ideCSVColumnLabel converts a zero-based column to a spreadsheet label.
+func ideCSVColumnLabel(column int) string {
+	var letters [16]byte
+	i := len(letters)
+	for column >= 0 {
+		i--
+		letters[i] = 'A' + byte(column%26)
+		column = column/26 - 1
+	}
+	return string(letters[i:])
 }
 
 func ideTableCellText(value string, cellWidth int) string {

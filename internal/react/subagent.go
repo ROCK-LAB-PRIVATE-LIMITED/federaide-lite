@@ -11,6 +11,7 @@ import (
 
 	"github.com/rock-lab/fedlite/internal/compress"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
@@ -272,7 +273,7 @@ func runSubagent(ctx context.Context, worker *subagentWorker, id, workspace stri
 					output = entry.confirm(ctx, hooks, "Subagent", arguments, workspace)
 				}
 				if output == "" {
-					log("Subagent tool: " + name)
+					log(i18n.Tf("log_subagent_tool", "Subagent tool: %s", name))
 					if lowMem {
 						if !takeSubagentSlot(ctx, iphoneToolSlot) {
 							return fail(ctx.Err().Error())

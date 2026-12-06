@@ -31,6 +31,7 @@ import (
 
 	"github.com/rock-lab/fedlite/internal/affect"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/rock-lab/fedlite/internal/session"
 	"github.com/rock-lab/fedlite/internal/store"
@@ -367,9 +368,9 @@ func CompressHistory(
 ) {
 	if logFn != nil {
 		if isAutocompress {
-			logFn(fmt.Sprintf("Post-compress: Analyzing chat history for %s...", agent.Name))
+			logFn(i18n.Tf("log_postcompress_analyzing", "Post-compress: Analyzing chat history for %s...", agent.Name))
 		} else {
-			logFn(fmt.Sprintf("Analyzing chat history for %s...", agent.Name))
+			logFn(i18n.Tf("log_analyzing_history", "Analyzing chat history for %s...", agent.Name))
 		}
 	}
 
@@ -728,7 +729,7 @@ CONVERSATION TO SUMMARIZE:
 		if isAutocompress {
 			status = "automatically"
 		}
-		logFn(fmt.Sprintf("Chat context for %s successfully compressed %s (%.0f -> %.0f tokens).",
+		logFn(i18n.Tf("log_compressed_summary", "Chat context for %s successfully compressed %s (%.0f -> %.0f tokens).",
 			agent.Name, status, initialTokens, finalTokens))
 	}
 }

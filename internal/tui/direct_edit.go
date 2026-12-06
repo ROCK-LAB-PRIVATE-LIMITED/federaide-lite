@@ -74,9 +74,9 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 		{"embedding_base_url", gs.EmbeddingBaseURL},
 		{"embedding_api_key", func() string {
 			if ks != nil && ks.GetEmbeddingAPIKey() != "" {
-				return "set"
+				return uiText("status_set")
 			}
-			return "missing"
+			return uiText("status_missing")
 		}()},
 		{"tool_result_visibility", gs.ToolResultVisibility},
 		{"precompress_mode", gs.PrecompressMode},
@@ -127,13 +127,13 @@ func formatAllGlobalSettings(ks *config.Keystore, mem *memory.Engine) string {
 func formatAgentSettingsSummary(ag config.AgentConfig, hasKey, hasBackupKey bool) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf(uiText("agent_settings_for_s_edit_agent_s"), ag.Name, ag.Name))
-	keyState := "missing"
+	keyState := uiText("status_missing")
 	if hasKey {
-		keyState = "set"
+		keyState = uiText("status_set")
 	}
-	bKeyState := "missing"
+	bKeyState := uiText("status_missing")
 	if hasBackupKey {
-		bKeyState = "set"
+		bKeyState = uiText("status_set")
 	}
 	sb.WriteString(fmt.Sprintf("\n  %-30s = %s", "name", ag.Name))
 	sb.WriteString(fmt.Sprintf("\n  %-30s = %s", "model", ag.Model))

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/rock-lab/fedlite/internal/i18n"
 )
 
 func isAttachmentMedia(path string) bool {
@@ -27,11 +29,11 @@ func renderPromptMedia(ctx context.Context, path, name string, remaining *int, l
 	var err error
 	if pdf {
 		if logFn != nil {
-			logFn("Rendering PDF '" + name + "' to PNG...")
+			logFn(i18n.Tf("log_rendering_pdf", "Rendering PDF '%s' to PNG...", name))
 		}
 		result, err = renderPDFToPNGs(ctx, path, 0, request, func(page, total int) {
 			if logFn != nil && total > 1 && (page == 1 || page%5 == 0 || page == total) {
-				logFn(fmt.Sprintf("Rendering PDF '%s': page %d/%d...", name, page, total))
+				logFn(i18n.Tf("log_rendering_pdf_page", "Rendering PDF '%s': page %d/%d...", name, page, total))
 			}
 		})
 		if err != nil {
@@ -41,11 +43,11 @@ func renderPromptMedia(ctx context.Context, path, name string, remaining *int, l
 			return ""
 		}
 		if logFn != nil {
-			logFn(fmt.Sprintf("Attached PDF '%s' (%d of %d pages rendered as PNG)", name, len(result.paths), result.total))
+			logFn(i18n.Tf("log_attached_pdf", "Attached PDF '%s' (%d of %d pages rendered as PNG)", name, len(result.paths), result.total))
 		}
 	} else {
 		if logFn != nil {
-			logFn("Converting image '" + name + "' to PNG...")
+			logFn(i18n.Tf("log_converting_image", "Converting image '%s' to PNG...", name))
 		}
 		request.defaultCount = 20
 		result, err = renderImageToPNGs(ctx, path, request)

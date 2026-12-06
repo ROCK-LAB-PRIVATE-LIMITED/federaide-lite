@@ -1222,6 +1222,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
+			s.creating = false
+			s.path.Blur()
 			s.disk, s.opened, s.buffer, s.table = msg.disk, msg.disk, msg.buffer, msg.table
 			if s.buffer != nil {
 				s.buffer.hardWrap = m.idePreferences.HardWrap
@@ -1519,11 +1521,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case logMsg:
-		if strings.HasPrefix(msg.text, "Provider ") || strings.HasPrefix(msg.text, "Execution Error (") {
+		executionPrefix, _, _ := strings.Cut(uiText("log_exec_error"), "%")
+		providerPrefix, _, _ := strings.Cut(uiText("log_provider_switch"), "%")
+		executionError := strings.HasPrefix(msg.text, "Execution Error (") ||
+			(executionPrefix != "" && strings.HasPrefix(msg.text, executionPrefix))
+		if executionError || strings.HasPrefix(msg.text, "Provider ") ||
+			(providerPrefix != "" && strings.HasPrefix(msg.text, providerPrefix)) {
 			m.appendLog(msg.agent, msg.text)
 			m.syncLayout()
 			level := toastWarn
-			if strings.HasPrefix(msg.text, "Execution Error (") {
+			if executionError {
 				level = toastError
 			}
 			return m, m.showToast(level, msg.text)
@@ -1839,7 +1846,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case setupVerifiedMsg:
 		if msg.err != nil {
 			debuglog.Log("agent verify failed agent=%s err=%s", msg.agentName, debuglog.CompactErr(msg.err))
-			cmds = append(cmds, m.showToast(toastWarn, uiText("saved")+msg.agentName+" (verify failed)"))
+			cmds = append(cmds, m.showToast(toastWarn, uiText("saved")+msg.agentName+uiText("verify_failed_tag")))
 		} else {
 			cmds = append(cmds, m.showToast(toastSuccess, msg.agentName+uiText("verified")))
 		}
@@ -3286,6 +3293,15 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 				return m.showToast(toastError, fmt.Sprintf(uiText("language_save_failed"), err)), false
 			}
 			setUILanguage(settings.UILanguage)
+			for _, it := range m.items {
+				it.Restyle(m.sty)
+			}
+			if m.chatViewport != nil {
+				m.chatViewport.dirty = true
+			} else if m.flushedCount > 0 {
+				m.flushedCount = 0
+				m.pendingClearBeforeFlush = true
+			}
 			m.refreshPromptAndSuggestions()
 			m.syncLayout()
 			return tea.Batch(tea.ClearScreen, m.showToast(toastSuccess, uiText("language_updated"))), false
@@ -3429,7 +3445,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	case "/compress":
 		return func() tea.Msg {
 			if err := m.orch.CompressActiveAgent(context.Background()); err != nil {
-				return cmdOutputMsg{title: "Compress", text: "Compress error: " + err.Error()}
+				return cmdOutputMsg{title: uiText("compress_title"), text: uiText("compress_error") + err.Error()}
 			}
 			return nil
 		}, false
@@ -3618,7 +3634,7 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			if err := m.orch.InitMCP(ctx, true); err != nil {
-				return cmdOutputMsg{title: "MCP", text: "Reload error: " + err.Error()}
+				return cmdOutputMsg{title: "MCP", text: uiText("reload_error") + err.Error()}
 			}
 			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf(uiText("reloaded_d_tools"), len(m.orch.MCP.AllTools()))}
 		}
@@ -3637,12 +3653,12 @@ func (m *Model) handleMCPCmd(args []string) tea.Cmd {
 				return cmdOutputMsg{title: "MCP", text: uiText("active_team_changed_run_the_command_again")}
 			}
 			if err := editMCPServer(orch.MCP, args); err != nil {
-				return cmdOutputMsg{title: "MCP", text: "Save failed: " + err.Error()}
+				return cmdOutputMsg{title: "MCP", text: uiText("save_failed") + err.Error()}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			if err := orch.InitMCP(ctx, true); err != nil {
-				return cmdOutputMsg{title: "MCP", text: "Saved. Refresh issues: " + err.Error()}
+				return cmdOutputMsg{title: "MCP", text: uiText("saved_refresh_issues") + err.Error()}
 			}
 			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf(uiText("saved_and_refreshed_d_tools"), len(orch.MCP.AllTools()))}
 		}
@@ -3737,7 +3753,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		gs := config.LoadGlobalSettings()
 		curr := m.orch.Paths.TeamDir()
 		var sb strings.Builder
-		sb.WriteString("Registered Teams:")
+		sb.WriteString(uiText("registered_teams"))
 		for _, t := range gs.RegisteredTeams {
 			abs := config.ExpandPath(t.Path)
 			mark := " "
@@ -3750,7 +3766,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 				fmt.Fprintf(&sb, uiText("remote_s"), remote)
 			}
 		}
-		sb.WriteString("\nSubcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] | readme [text] | git <url> <user> <pat> | pull | push | sync | auto_merge | force_push | reset_remote | relay <url> <user> <pat> | psk [phrase] | peers | poll")
+		sb.WriteString(uiText("team_subcommands_help"))
 		m.appendLog(uiText("team_553"), sb.String())
 		return nil
 	}
@@ -3895,7 +3911,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			if msg == "CONFLICT" {
 				return cmdOutputMsg{title: "Git", text: uiText("conflict_detected_resolve_via_team_auto_merge")}
 			}
-			return cmdOutputMsg{title: "Git", text: act + " failed: " + msg}
+			return cmdOutputMsg{title: uiText("git"), text: act + uiText("failed_suffix") + msg}
 		}
 
 	case "relay":
@@ -3938,7 +3954,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 				return cmdOutputMsg{title: "Mesh", text: uiText("no_peer_teams_detected_on_this_channel")}
 			}
 			var sb strings.Builder
-			sb.WriteString("Peer Teams:")
+			sb.WriteString(uiText("peer_teams_hdr"))
 			for pName, desc := range peers {
 				sb.WriteString(fmt.Sprintf("\n - %s: %s", pName, desc))
 			}
@@ -4431,24 +4447,24 @@ func cleanReplayUserAttachments(s string) string {
 	s = replayAttachDirRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := replayAttachDirRe.FindStringSubmatch(m)
 		if len(sub) != 4 {
-			return "[Attached folder]"
+			return uiText("attached_folder_generic")
 		}
-		return fmt.Sprintf("\n[Attached folder: %s (%s files: %s)]\n", sub[1], sub[2], sub[3])
+		return fmt.Sprintf(uiText("attached_folder_fmt"), sub[1], sub[2], sub[3])
 	})
 	s = replayAttachFileRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := replayAttachFileRe.FindStringSubmatch(m)
 		if len(sub) != 3 {
-			return "[Attached file]"
+			return uiText("attached_file_generic")
 		}
-		return fmt.Sprintf("\n[Attached file: %s (%s lines)]\n", sub[1], sub[2])
+		return fmt.Sprintf(uiText("attached_file_lines_fmt"), sub[1], sub[2])
 	})
-	s = replayLegacyFileRe.ReplaceAllString(s, "\n[Attached file: $1]\n")
+	s = replayLegacyFileRe.ReplaceAllString(s, fmt.Sprintf(uiText("attached_file_fmt"), "$1"))
 	s = replayAttachImgRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := replayAttachImgRe.FindStringSubmatch(m)
 		if len(sub) != 2 {
-			return "[Attached image]"
+			return uiText("attached_image_generic")
 		}
-		return fmt.Sprintf("\n[Attached image: %s]\n", filepath.Base(strings.TrimSpace(sub[1])))
+		return fmt.Sprintf(uiText("attached_image_fmt"), filepath.Base(strings.TrimSpace(sub[1])))
 	})
 	return strings.TrimSpace(s)
 }
@@ -4546,7 +4562,7 @@ func (m *Model) replayChat(scrollToBottom bool) {
 					tcItem.Status = replayToolStatus(rawOut)
 				} else if session.PrivateInternalTools[tc.Name] {
 					tcItem.Status = ToolStatusSuccess
-					tcItem.Summary = "(Private internal tool output)"
+					tcItem.Summary = uiText("private_internal_tool_output")
 				} else {
 					tcItem.Status = ToolStatusCanceled
 				}
@@ -4963,11 +4979,11 @@ func shortenHomePath(p string) string {
 func friendlyMode(mode react.OperatingMode) string {
 	switch mode {
 	case react.ModeSafe:
-		return "SAFE"
+		return uiText("badge_safe")
 	case react.ModeSemiAuto:
-		return "SEMI-AUTO"
+		return uiText("mode_semi_auto")
 	case react.ModeFullAuto:
-		return "FULL-AUTO"
+		return uiText("mode_full_auto")
 	default:
 		return string(mode)
 	}
