@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/rock-lab/fedlite/internal/compress"
 	"github.com/rock-lab/fedlite/internal/config"
@@ -236,7 +235,7 @@ func runSubagent(ctx context.Context, worker *subagentWorker, id, workspace stri
 			return fail(err.Error())
 		}
 		req.Messages = client.PreprocessMessages(ctx, worker.messages, agent.IsCapableVision, workspace)
-		resp, err := subagentCompletion(ctx, client, req, agent.StreamingEnabled(), log)
+		resp, err := subagentCompletion(ctx, client, req, agent.StreamingEnabled(), hooks, agent.Name, log)
 		req.Messages = nil
 		if err != nil {
 			return fail("Subagent request failed: " + err.Error())
@@ -296,7 +295,7 @@ func runSubagent(ctx context.Context, worker *subagentWorker, id, workspace stri
 }
 
 // Retry only the model request, so completed tools are never replayed on a network failure.
-func subagentCompletion(ctx context.Context, client *llm.Client, req llm.ChatRequest, stream bool, log func(string)) (llm.ChatResponse, error) {
+func subagentCompletion(ctx context.Context, client *llm.Client, req llm.ChatRequest, stream bool, hooks Hooks, agent string, log func(string)) (llm.ChatResponse, error) {
 	attempts := max(1, min(10, config.LoadGlobalSettings().MaxAPIRetries))
 	for attempt := 1; ; attempt++ {
 		var resp llm.ChatResponse
@@ -313,13 +312,8 @@ func subagentCompletion(ctx context.Context, client *llm.Client, req llm.ChatReq
 		if reason == "" {
 			return resp, err
 		}
-		log(fmt.Sprintf("Subagent: %s. Retrying in %s (attempt %d/%d).", reason, delay, attempt+1, attempts))
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return llm.ChatResponse{}, ctx.Err()
-		case <-timer.C:
+		if err := waitForProviderRetry(ctx, hooks, agent, "Subagent: "+reason, attempt+1, attempts, delay, log); err != nil {
+			return llm.ChatResponse{}, err
 		}
 	}
 }

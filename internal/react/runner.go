@@ -682,12 +682,12 @@ func BuildToolRegistry(
 				Type: "function",
 				Function: llm.FunctionDefinition{
 					Name:        "run_terminal_command",
-					Description: "Executes a shell command in a PTY in the workspace root with live output streaming. If the command stalls for timeout_seconds (default 15s) or prompts for input, it pauses and returns a Session ID so you can respond, wait with a custom timeout_seconds, or defer to the user via resume_terminal_command.",
+					Description: "Executes a shell command in a PTY in the workspace root with live output streaming. If the command stalls for timeout_seconds (default 600s) or prompts for input, it pauses and returns a Session ID so you can respond, wait with a custom timeout_seconds, or defer to the user via resume_terminal_command.",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
 							"command":         map[string]any{"type": "string", "description": "Shell command to execute."},
-							"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds of silence/inactivity before pausing and returning intermediate output (default 15, range 1..3600)."},
+							"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds of silence/inactivity before pausing and returning intermediate output (default 600, range 1..3600)."},
 						},
 						"required": []string{"command"},
 					},
@@ -699,7 +699,7 @@ func BuildToolRegistry(
 					return errMsg
 				}
 				cmdStr, _ := args["command"].(string)
-				timeout, _ := parseArgTimeout(args, "timeout_seconds", 15)
+				timeout, _ := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds)
 				return tools.RunTerminalCommandWithTimeout(ctx, paths.WorkspaceDir(), paths.TeamDir(), cmdStr, timeout, logForAgent, terminalChanges("run_terminal_command"))
 			},
 		},
@@ -812,7 +812,7 @@ func BuildToolRegistry(
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "resume_terminal_command",
-			Description: "Resumes a paused interactive terminal session with agent input, wait_only=true (with optional timeout_seconds, default 30s, max 3600s), send_eof=true, terminate=true, or ask_user=true to defer a password/user prompt directly to the user without exposing it to you.",
+			Description: "Resumes a paused interactive terminal session with agent input, wait_only=true (with optional timeout_seconds, default 600s, max 3600s), send_eof=true, terminate=true, or ask_user=true to defer a password/user prompt directly to the user without exposing it to you.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -821,7 +821,7 @@ func BuildToolRegistry(
 					"append_newline":  map[string]any{"type": "boolean", "description": "Append newline after input (default true)."},
 					"send_eof":        map[string]any{"type": "boolean", "description": "Send Ctrl+D (EOF) instead of text input."},
 					"wait_only":       map[string]any{"type": "boolean", "description": "Keep waiting on a long-running command without sending input."},
-					"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds to wait for output/completion before pausing again (default 30 for wait_only, 15 otherwise, range 1..3600)."},
+					"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds to wait for output/completion before pausing again (default 600, range 1..3600)."},
 					"ask_user":        map[string]any{"type": "boolean", "description": "Defer the terminal prompt directly to the user (ideal for sudo passwords, passphrases, OTPs, or personal choices)."},
 					"prompt":          map[string]any{"type": "string", "description": "Optional prompt text to show the user when ask_user=true (defaults to recent PTY output)."},
 					"is_secret":       map[string]any{"type": "boolean", "description": "Mask user input and redact echoes when ask_user=true (auto-enabled on detected password prompts)."},
@@ -858,11 +858,7 @@ func BuildToolRegistry(
 				userPrompt, _ := args["prompt"].(string)
 				isSecret, _ := strictArgBool(args, "is_secret", false)
 				terminate, _ := strictArgBool(args, "terminate", false)
-				defTimeout := 15
-				if waitOnly {
-					defTimeout = 30
-				}
-				timeout, _ := parseArgTimeout(args, "timeout_seconds", defTimeout)
+				timeout, _ := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds)
 				var onPrompt tools.TerminalPromptCallback
 				if hooks != nil {
 					onPrompt = func(sessionID, command, promptTail string, sec bool) (string, string) {
@@ -1503,16 +1499,14 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					}
 					continue
 				}
-				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, fmt.Sprintf("%s. Retrying in %s (attempt %d/%d).", failure, retryDelay, providerFailures+1, providerAttempts))
+				log := func(text string) {
+					if r.hooks != nil {
+						r.hooks.OnLog(agent.Name, text)
+					}
 				}
-				t := time.NewTimer(retryDelay)
-				select {
-				case <-ctx.Done():
-					t.Stop()
+				if err := waitForProviderRetry(ctx, r.hooks, agent.Name, failure, providerFailures+1, providerAttempts, retryDelay, log); err != nil {
 					r.healAndSaveAborted(agent, fullAIResponse.String(), collectedCalls, &collectedOutputs, allAgents)
-					return RunResult{Aborted: true}, ctx.Err()
-				case <-t.C:
+					return RunResult{Aborted: true}, err
 				}
 				continue
 			}
@@ -1849,7 +1843,7 @@ func validateRunTerminalArgs(args map[string]any) string {
 	if !ok || strings.TrimSpace(cmdStr) == "" {
 		return "Error: 'command' must be a non-empty string."
 	}
-	if _, err := parseArgTimeout(args, "timeout_seconds", 15); err != nil {
+	if _, err := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds); err != nil {
 		return fmt.Sprintf("Error: Invalid run_terminal_command argument: %v", err)
 	}
 	return ""

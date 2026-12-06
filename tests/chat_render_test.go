@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -463,10 +464,102 @@ func TestLongErrorBannerClearsWhenUserSendsPrompt(t *testing.T) {
 
 	notice := regexp.MustCompile(`WARN +Provider connection notice`)
 	hooks.OnLog(agent.Name, "Provider connection notice")
+	sendChatCommand(p, "/help")
+	sendChatCommand(p, "@resume")
 	time.Sleep(2200 * time.Millisecond)
 	if notice.MatchString(ansi.Strip(capture.contents())) {
 		t.Fatal("error banner was replaced before the user sent a prompt")
 	}
 	sendChatCommand(p, "My next prompt")
 	capture.waitForOutput(t, notice.MatchString, 0)
+}
+
+func TestProviderRetryCountdown(t *testing.T) {
+	transport := http.DefaultTransport
+	http.DefaultTransport = embeddingTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusTooManyRequests,
+			Body: io.NopCloser(strings.NewReader(`{"error":{"code":429,"message":"fixture quota"}}`))}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	m, orch, hooks := newChatTestModel(t)
+	gs := config.LoadGlobalSettings()
+	gs.QuotaRetryDelay = 4
+	if err := config.SaveGlobalSettings(gs); err != nil {
+		t.Fatal(err)
+	}
+	agent := orch.ActiveAgent()
+	if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	p, capture := startChatRenderer(t, &m, hooks, false, 48)
+	defer orch.Abort()
+	sendChatCommand(p, "Trigger the test rate limit")
+	first := capture.waitForOutput(t, regexp.MustCompile(`0:04 +[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] +Rita · Provider rate`).MatchString, 0)
+	hooks.OnLog("SECURITY", "An error while waiting")
+	capture.waitForOutput(t, regexp.MustCompile(`ERROR +An error while waiting`).MatchString, 0)
+	capture.waitForOutput(t, regexp.MustCompile(`0:03 +[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] +Rita · Provider rate`).MatchString, len(first))
+	p.Send(tea.KeyMsg{Type: tea.KeyCtrlA})
+	offset := len(capture.contents())
+	p.Send(tea.ClearScreen())
+	output := capture.waitForOutput(t, func(frame string) bool {
+		return strings.Contains(frame, "An error while waiting") && strings.Contains(frame, ">>")
+	}, offset)
+	if regexp.MustCompile(`0:[0-9]{2} +[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] +Rita`).MatchString(ansi.Strip(output[offset:])) {
+		t.Fatal("retry countdown remained after cancellation")
+	}
+}
+
+func TestParallelAgentStatusQueueAndSeparateErrors(t *testing.T) {
+	transport, profile := http.DefaultTransport, lipgloss.ColorProfile()
+	http.DefaultTransport = embeddingTransport(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() {
+		http.DefaultTransport = transport
+		lipgloss.SetColorProfile(profile)
+	})
+
+	m, orch, hooks := newChatTestModel(t)
+	for _, entry := range []struct{ name, color string }{
+		{"Rita", "#FF0000"}, {"Peer", "#00FF00"}, {"Later", "#3333FF"},
+	} {
+		agent := config.DefaultAgentConfig(entry.name)
+		agent.Color = entry.color
+		if err := orch.Agents.SaveAgent(agent); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, capture := startChatRenderer(t, &m, hooks, false, 100)
+	defer orch.Abort()
+	hooks.OnLog("SECURITY", "First persistent error")
+	hooks.OnLog("SECURITY", "Second persistent error")
+	errors := regexp.MustCompile(`ERROR +First persistent error[^\r\n]*\r?\n +ERROR +Second persistent error`)
+	capture.waitForOutput(t, errors.MatchString, 0)
+
+	sendChatCommand(p, "@@Rita @@Peer @Later Check the fixture")
+	active := regexp.MustCompile(`[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Peer[^\r\n]*\r?\n[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Rita[^\r\n]*\r?\nQueue: Later`)
+	output := capture.waitForOutput(t, active.MatchString, 0)
+	for _, color := range []string{"38;2;0;255;0", "38;2;255;0;0", "38;2;51;51;255"} {
+		if !strings.Contains(output, color) {
+			t.Fatalf("status did not render agent color %s", color)
+		}
+	}
+	offset := len(capture.contents())
+	p.Send(tea.ClearScreen())
+	redrawn := capture.waitForOutput(t, active.MatchString, offset)
+	frame := ansi.Strip(redrawn[offset:])
+	if strings.Contains(frame, "First persistent error") || strings.Contains(frame, "Second persistent error") {
+		t.Fatalf("accepted prompt retained one or more error banners")
+	}
+
+	hooks.OnLog("SECURITY", "New error while working")
+	offset = len(capture.waitFor(t, "New error while working"))
+	p.Send(tea.ClearScreen())
+	capture.waitForOutput(t, regexp.MustCompile(active.String()+`[^\r\n]*\r?\n +ERROR +New error while working`).MatchString, offset)
 }

@@ -413,7 +413,11 @@ func TestSlashCompletionsKeepCommandVisibleWhileDescriptionScrolls(t *testing.T)
 				if !strings.HasPrefix(first, "Show all commands") {
 					t.Fatalf("unexpected first description: %q", first)
 				}
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(900 * time.Millisecond)
+				if got := description("/help"); got != first {
+					t.Fatalf("description moved before the default delay: %q", got)
+				}
+				time.Sleep(600 * time.Millisecond)
 				if got := description("/help"); got == first {
 					t.Fatalf("description did not scroll: %q", got)
 				}

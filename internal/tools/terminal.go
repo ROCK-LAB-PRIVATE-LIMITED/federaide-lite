@@ -357,10 +357,12 @@ func (s *terminalSession) finish() {
 	termMgr.mu.Unlock()
 }
 
+const DefaultTerminalTimeoutSeconds = 600
+
 // runUntilPausedOrExit runs until the process exits or stalls/prompts, ALWAYS returning control to the agent (no user popup).
 func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(string), silentFallback time.Duration) string {
 	if silentFallback <= 0 {
-		silentFallback = 15 * time.Second
+		silentFallback = DefaultTerminalTimeoutSeconds * time.Second
 	}
 	startWait := time.Now()
 	var exitedSince time.Time
@@ -484,7 +486,7 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 				secNote = fmt.Sprintf(secNote, s.id)
 			}
 			return fmt.Sprintf(
-				"[TERMINAL PAUSED — WAITING FOR INPUT OR CONTINUATION]\nSession ID: %s\nCommand: %s\nDetected State: %s\nIntermediate Output:\n%s%s\n\nAvailable Actions:\n- Respond yourself: resume_terminal_command(session_id=%q, input=..., timeout_seconds=15)\n- Keep waiting (long-running command): resume_terminal_command(session_id=%q, wait_only=true, timeout_seconds=30)\n- Defer to the user (e.g. passwords/secrets/personal choice): resume_terminal_command(session_id=%q, ask_user=true, prompt=..., is_secret=..., timeout_seconds=15)\n- Send Ctrl+D: resume_terminal_command(session_id=%q, send_eof=true)\n- Stop process: resume_terminal_command(session_id=%q, terminate=true)",
+				"[TERMINAL PAUSED — WAITING FOR INPUT OR CONTINUATION]\nSession ID: %s\nCommand: %s\nDetected State: %s\nIntermediate Output:\n%s%s\n\nAvailable Actions:\n- Respond yourself: resume_terminal_command(session_id=%q, input=...)\n- Keep waiting (long-running command): resume_terminal_command(session_id=%q, wait_only=true)\n- Defer to the user (e.g. passwords/secrets/personal choice): resume_terminal_command(session_id=%q, ask_user=true, prompt=..., is_secret=...)\n- Send Ctrl+D: resume_terminal_command(session_id=%q, send_eof=true)\n- Stop process: resume_terminal_command(session_id=%q, terminate=true)",
 				s.id, s.command, kind, strings.TrimRight(out, "\n"), secNote, s.id, s.id, s.id, s.id, s.id,
 			)
 		}
@@ -492,12 +494,12 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 }
 
 func RunTerminalCommand(ctx context.Context, workspaceDir, teamDir, command string, logFn func(string)) string {
-	return RunTerminalCommandWithTimeout(ctx, workspaceDir, teamDir, command, 15*time.Second, logFn)
+	return RunTerminalCommandWithTimeout(ctx, workspaceDir, teamDir, command, DefaultTerminalTimeoutSeconds*time.Second, logFn)
 }
 
 func RunTerminalCommandWithTimeout(ctx context.Context, workspaceDir, teamDir, command string, timeout time.Duration, logFn func(string), report ...func(string)) string {
 	if timeout <= 0 {
-		timeout = 15 * time.Second
+		timeout = DefaultTerminalTimeoutSeconds * time.Second
 	}
 	if logFn != nil {
 		logFn("Running command: " + command)
@@ -613,19 +615,14 @@ func ResumeTerminalCommand(
 			sess.terminate()
 			return fmt.Sprintf("Error writing to terminal session %s: %v", sid, err)
 		}
-		waitDur := timeout
-		if waitDur <= 0 {
-			waitDur = 20 * time.Second
-		}
-		return sess.runUntilPausedOrExit(ctx, logFn, waitDur)
+		return sess.runUntilPausedOrExit(ctx, logFn, timeout)
 	}
 
-	silentTimeout := timeout
+	if timeout <= 0 {
+		timeout = DefaultTerminalTimeoutSeconds * time.Second
+	}
 	switch {
 	case sendEOF:
-		if silentTimeout <= 0 {
-			silentTimeout = 15 * time.Second
-		}
 		if logFn != nil {
 			logFn(fmt.Sprintf("Sending EOF (Ctrl+D) to %s", sid))
 		}
@@ -634,9 +631,6 @@ func ResumeTerminalCommand(
 			return fmt.Sprintf("Error sending EOF to %s: %v", sid, err)
 		}
 	case !waitOnly:
-		if silentTimeout <= 0 {
-			silentTimeout = 15 * time.Second
-		}
 		if input == "" {
 			return "Error: Specify 'input', 'wait_only=true', 'send_eof=true', 'ask_user=true', or 'terminate=true'."
 		}
@@ -652,13 +646,10 @@ func ResumeTerminalCommand(
 			return fmt.Sprintf("Error writing input to %s: %v", sid, err)
 		}
 	default:
-		if silentTimeout <= 0 {
-			silentTimeout = 30 * time.Second
-		}
 		if logFn != nil {
-			logFn(fmt.Sprintf("Waiting on %s (%ds)...", sid, int(silentTimeout.Seconds())))
+			logFn(fmt.Sprintf("Waiting on %s (%ds)...", sid, int(timeout.Seconds())))
 		}
 	}
 
-	return sess.runUntilPausedOrExit(ctx, logFn, silentTimeout)
+	return sess.runUntilPausedOrExit(ctx, logFn, timeout)
 }

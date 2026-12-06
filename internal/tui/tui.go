@@ -476,13 +476,14 @@ func IsIPhoneMode() bool {
 }
 
 type Model struct {
-	uninstall      *uninstallPlan
-	brand          brandLine
-	appUpdate      *updateJob
-	pendingVersion string
-	orch           *orchestrator.Orchestrator
-	hooks          *Hooks
-	sty            Styles
+	providerRetries []*react.ProviderRetry
+	uninstall       *uninstallPlan
+	brand           brandLine
+	appUpdate       *updateJob
+	pendingVersion  string
+	orch            *orchestrator.Orchestrator
+	hooks           *Hooks
+	sty             Styles
 
 	sizeReady               bool
 	flushedCount            int
@@ -563,7 +564,7 @@ type Model struct {
 	ilEntityIdx   int
 	ilScroll      int
 
-	statusAnim      *Anim
+	statusFrame     int
 	animRunning     bool
 	reindex         *reindexJob
 	onb             *onboardingState
@@ -577,6 +578,7 @@ type Model struct {
 	lastCtxAt       time.Time
 	lastDeltaDraw   time.Time
 
+	toastErrors  []string
 	toastText    string
 	toastType    toastKind
 	toastSeq     uint64
@@ -647,15 +649,6 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		inputBorder:    initGS.InputBorder,
 		inputHighlight: initGS.InputHighlight,
 	}
-
-	m.statusAnim = NewAnim(AnimSettings{
-		ID:          "global-status",
-		Label:       uiText("working"),
-		LabelColor:  sty.Palette.FgSubtle,
-		GradColorA:  sty.Palette.Primary,
-		GradColorB:  sty.Palette.Secondary,
-		SuffixColor: sty.Palette.FgMostSubtle,
-	})
 
 	if !iphoneMode.Load() {
 		m.chatViewport = newChatViewport()
@@ -1141,7 +1134,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	probe := false
 	switch msg.(type) {
 	case tea.KeyMsg, tea.MouseMsg, tea.WindowSizeMsg, openIDEShortcutMsg,
-		altScreenEnteredMsg, altScreenExitedMsg, logMsg, clearToastMsg, embeddingDownloadMsg,
+		altScreenEnteredMsg, altScreenExitedMsg, logMsg, clearToastMsg, providerRetryMsg, embeddingDownloadMsg,
 		ideOpenedMsg, ideBrowserExpandMsg, ideClipboardMsg, ideExternalMsg, ideSearchMsg, mcpPanelDoneMsg,
 		confirmReqMsg, clarifyReqMsg, toolResultMsg, toolErrorMsg, reindexDoneMsg, aiEndMsg, turnEndMsg:
 		probe = true
@@ -1460,6 +1453,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 
+	case providerRetryMsg:
+		if msg.waiting {
+			m.providerRetries = append(m.providerRetries, msg.retry)
+			r := msg.retry
+			m.appendLog(r.Agent, fmt.Sprintf(uiText("provider_retry_log"), r.Reason, max(0, time.Until(r.Deadline)).Round(time.Second), r.Attempt, r.Total))
+		} else {
+			m.providerRetries = slices.DeleteFunc(m.providerRetries, func(r *react.ProviderRetry) bool { return r == msg.retry })
+		}
+		return m, nil
+
 	case clearToastMsg:
 		return m, m.advanceToast(msg.seq)
 
@@ -1499,40 +1502,17 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		changed := false
 		if busy {
-			running := m.orch.RunningAgents()
-			statusLabel := "Working"
-			if len(running) > 0 {
-				ag := running[0]
-				if tc := m.activeToolForAgent(ag, ""); tc != nil {
-					if !tc.WaitUntil.IsZero() && time.Until(tc.WaitUntil) > 0 {
-						lbl := strings.TrimSuffix(tc.WaitLabel, ":")
-						if lbl == "" {
-							lbl = "cooldown"
-						}
-						statusLabel = fmt.Sprintf(uiText("s_s_s_ds"), ag, tc.PrettyName, lbl, int(time.Until(tc.WaitUntil).Seconds()+0.9))
-					} else {
-						statusLabel = fmt.Sprintf("%s · %s", ag, tc.PrettyName)
-					}
-				} else {
-					statusLabel = strings.Join(running, ", ")
-				}
-			}
-			m.statusAnim.SetLabel(statusLabel)
-			changed = m.statusAnim.Advance()
+			m.statusFrame = (m.statusFrame + 1) % len(brailleFrames)
 		}
 		for _, it := range m.items {
 			if it.IsSpinning() {
 				if m.chatViewport != nil {
 					m.chatViewport.dirty = true
 				}
-				if it.Advance() {
-					changed = true
-				}
+				it.Advance()
 			}
 		}
-		_ = changed
 		if cmd := m.ensureAnimTick(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -2611,9 +2591,7 @@ func (m *Model) applyThemePalette(palette ThemePalette) {
 	if m.input.Focused() {
 		m.pendingFocusCmd = tea.Batch(m.pendingFocusCmd, m.input.Focus())
 	}
-	if m.statusAnim != nil {
-		m.statusAnim.SetColors(m.sty.Palette.FgSubtle, m.sty.Palette.Primary, m.sty.Palette.Secondary, m.sty.Palette.FgMostSubtle)
-	}
+
 	for _, it := range m.items {
 		it.Restyle(m.sty)
 	}
@@ -4106,8 +4084,8 @@ func (m *Model) renderBottomArea() string {
 	}
 	var parts []string
 
-	status := ""
-	if m.mode == modeChat && m.orch.IsBusy() {
+	var status []string
+	if m.mode == modeChat {
 		status = m.renderAgentStatus(max(1, m.width))
 	}
 
@@ -4224,7 +4202,7 @@ func (m *Model) renderBottomArea() string {
 	}
 
 	if m.mode == modeChat && m.compOpen && len(m.compItems) > 0 {
-		popup := m.renderChatCompletions(min(w, m.width), parts, status != "")
+		popup := m.renderChatCompletions(min(w, m.width), parts, len(status))
 		if popup != "" {
 			parts = slices.Insert(parts, popupAt, popup)
 		}
@@ -4233,16 +4211,13 @@ func (m *Model) renderBottomArea() string {
 	return m.bottomWithActivity(parts, w, status)
 }
 
-func (m *Model) renderChatCompletions(width int, bottom []string, hasStatus bool) string {
+func (m *Model) renderChatCompletions(width int, bottom []string, statusRows int) string {
 	if !strings.HasPrefix(strings.TrimLeft(m.activeInputValue(), " \t"), "/") {
 		return renderCompletionsPopup(m.sty, m.compItems, m.compCursor, width, func(text string, width int) string {
 			return m.rollLine("completion", text, width, false)
 		})
 	}
-	height := m.height - m.activityRows()
-	if hasStatus {
-		height--
-	}
+	height := m.height - m.activityRows() - statusRows
 	for _, part := range bottom {
 		height -= 1 + strings.Count(part, "\n")
 	}

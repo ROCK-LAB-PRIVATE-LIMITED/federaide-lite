@@ -225,14 +225,21 @@ func (o *Orchestrator) CycleMode() react.OperatingMode {
 	return newMode
 }
 
-func (o *Orchestrator) RunningAgents() []string {
+// AgentTurnStatus snapshots active agents and the ordered queue together.
+func (o *Orchestrator) AgentTurnStatus() (running, queued []string, paused, busy bool) {
 	o.turnLock.Lock()
 	defer o.turnLock.Unlock()
-	out := make([]string, 0, len(o.runningAgents))
 	for name := range o.runningAgents {
-		out = append(out, name)
+		running = append(running, name)
 	}
-	return out
+	queue := o.turnQueue
+	if len(queue) == 0 && len(o.pausedQueue) > 0 {
+		queue, paused = o.pausedQueue, true
+	}
+	for _, agent := range queue {
+		queued = append(queued, agent.Name)
+	}
+	return running, queued, paused, len(running) > 0 || o.isCompressing
 }
 
 func (o *Orchestrator) IsBusy() bool {
@@ -322,8 +329,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		o.turnLock.Lock()
 		if len(o.pausedQueue) == 0 {
 			o.turnLock.Unlock()
-			o.log("System", "No paused queue to resume.")
-			return nil
+			return errors.New("no paused queue to resume")
 		}
 		o.turnQueue = append([]config.AgentConfig(nil), o.pausedQueue[1:]...)
 		first := o.pausedQueue[0]

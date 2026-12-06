@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,6 +107,9 @@ func (m *Model) ensureRollTick(probe bool) tea.Cmd {
 	if m.embeddingDownload.Model != "" || m.appUpdate != nil {
 		interval = downloadFrameInterval()
 	}
+	if len(m.providerRetries) != 0 {
+		interval = min(interval, time.Second)
+	}
 	m.rollTickPending = true
 	return tea.Tick(interval, func(time.Time) tea.Msg { return rollTickMsg{} })
 }
@@ -118,6 +123,15 @@ func (m *Model) showToast(kind toastKind, text string) tea.Cmd {
 	text = oneLine(safeChatText(text))
 	if text == "" {
 		return nil
+	}
+	if kind == toastError && m.toastType == toastError && m.toastText != "" {
+		for _, previous := range m.toastErrors {
+			if previous == text {
+				return nil
+			}
+		}
+		m.toastErrors = append(m.toastErrors, text)
+		return m.ensureRollTick(true)
 	}
 	notice := toastNotice{kind, text}
 	if kind == toastError || m.toastText == "" {
@@ -143,6 +157,7 @@ func (m *Model) beginToast(notice toastNotice) tea.Cmd {
 	m.toastShownAt = time.Time{}
 	delete(m.rollingLines, "toast")
 	if notice.kind == toastError {
+		m.toastErrors = append(m.toastErrors[:0], notice.text)
 		return m.ensureRollTick(true)
 	}
 	return toastTimer(m.toastSeq, toastMinTime)
@@ -183,6 +198,10 @@ func (m *Model) dismissErrorToast() tea.Cmd {
 
 func (m *Model) dismissToast() tea.Cmd {
 	m.toastText = ""
+	for i := range m.toastErrors {
+		delete(m.rollingLines, "error."+strconv.Itoa(i))
+	}
+	m.toastErrors = nil
 	delete(m.rollingLines, "toast")
 	if len(m.toastQueue) == 0 {
 		return nil
@@ -206,18 +225,20 @@ func (m *Model) renderToastLine(width int) string {
 		badge = m.sty.ToastSuccess.Render(uiText("okay"))
 	case toastWarn:
 		badge = m.sty.ToastWarn.Render(uiText("warn"))
-	case toastError:
-		badge = m.sty.ToastError.Render(uiText("error_174"))
 	default:
 		badge = m.sty.ToastInfo.Render(uiText("info"))
 	}
+	return m.renderBanner("toast", badge, m.toastText, width, true)
+}
+
+func (m *Model) renderBanner(slot, badge, text string, width int, once bool) string {
 	prefix := badge + " "
 	if prefixWidth := ansi.StringWidth(prefix); prefixWidth < width {
 		width -= prefixWidth
 	} else {
 		prefix = ""
 	}
-	return prefix + m.sty.HeaderMeta.Render(m.rollLine("toast", m.toastText, width, m.toastType != toastError))
+	return prefix + m.sty.HeaderMeta.Render(m.rollLine(slot, text, width, once))
 }
 
 var lineWhitespace = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ")
@@ -227,8 +248,11 @@ func oneLine(text string) string {
 }
 
 func (m *Model) activityRows() int {
-	rows := 0
-	if m.toastText != "" {
+	rows := len(m.toastErrors)
+	if m.toastText != "" && m.toastType != toastError {
+		rows++
+	}
+	if m.retryUsesActivityRow() {
 		rows++
 	}
 	if m.embeddingDownload.Model != "" {
@@ -241,8 +265,20 @@ func (m *Model) activityRows() int {
 }
 
 func (m *Model) appendActivity(lines []string, width, rows int) []string {
-	if rows > 0 && m.toastText != "" {
+	if rows > 0 && len(m.toastErrors) > 0 {
+		badge := m.sty.ToastError.Render(uiText("error_174"))
+		// On short terminals show the newest errors available above the composer.
+		first := max(0, len(m.toastErrors)-rows)
+		for i, text := range m.toastErrors[first:] {
+			lines = append(lines, m.renderBanner("error."+strconv.Itoa(first+i), badge, text, width, false))
+			rows--
+		}
+	} else if rows > 0 && m.toastText != "" {
 		lines = append(lines, m.renderToastLine(width))
+		rows--
+	}
+	if rows > 0 && m.retryUsesActivityRow() {
+		lines = append(lines, m.renderProviderRetry(width))
 		rows--
 	}
 	if rows > 0 && m.embeddingDownload.Model != "" {
@@ -256,24 +292,60 @@ func (m *Model) appendActivity(lines []string, width, rows int) []string {
 	return lines
 }
 
-func (m *Model) renderAgentStatus(width int) string {
-	const hint = "ctrl+a to abort"
-	status := oneLine(m.statusAnim.Render()) + "  " + m.sty.DialogHint.Render(hint)
-	if ansi.StringWidth(status) <= width {
-		return status
+func (m *Model) renderAgentStatus(width int) []string {
+	running, queued, paused, busy := m.orch.AgentTurnStatus()
+	slices.Sort(running)
+	var lines []string
+	agentStyle := func(name string) lipgloss.Style {
+		color, _ := m.agentMeta(name)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(safeColor(color))).Bold(true)
 	}
-	spinner := ansi.Cut(status, 0, 1)
-	if width <= 2 {
-		return spinner
+	if len(running) == 0 && busy {
+		spinner := m.sty.DialogTitle.Render(brailleFrames[m.statusFrame])
+		lines = append(lines, m.rollLine("active-status", spinner+" "+uiText("working")+"  "+uiText("abort_keys"), width, false))
 	}
-	label := m.sty.HeaderMeta.Render(oneLine(m.statusAnim.settings.Label))
-	line := label + "  " + m.sty.DialogHint.Render(hint)
-	return spinner + " " + m.rollLine("active-status", line, width-2, false)
+	for i, name := range running {
+		style := agentStyle(name)
+		spinner := style.Render(brailleFrames[(m.statusFrame+i)%len(brailleFrames)])
+		nameLabel := style.Render(oneLine(safeChatText(name)))
+		prefix := spinner + " "
+		label := nameLabel
+		if retry := m.nextProviderRetry(name); retry != nil {
+			prefix = m.countdownBadge(retry.Deadline) + " " + prefix
+			label += " · " + fmt.Sprintf(uiText("agent_retry_details"), retry.Reason, retry.Attempt, retry.Total)
+		} else if tool := m.activeToolForAgent(name, ""); tool != nil {
+			label += " · " + m.sty.HeaderMeta.Render(tool.PrettyName)
+			if !tool.WaitUntil.IsZero() && tool.WaitUntil.After(m.rollNow) {
+				prefix = m.countdownBadge(tool.WaitUntil) + " " + prefix
+				waitLabel := strings.TrimSuffix(tool.WaitLabel, ":")
+				if waitLabel == "" {
+					waitLabel = uiText("agent_cooldown")
+				}
+				label += " · " + m.sty.HeaderMeta.Render(waitLabel)
+			}
+		}
+		if i == 0 {
+			label += "  " + m.sty.DialogHint.Render(uiText("abort_keys"))
+		}
+		lines = append(lines, ansi.Truncate(prefix, width, "")+m.rollLine("active-status."+name, label, width-ansi.StringWidth(prefix), false))
+	}
+	if len(queued) > 0 {
+		names := make([]string, 0, len(queued))
+		for _, name := range queued {
+			names = append(names, agentStyle(name).Render(oneLine(safeChatText(name))))
+		}
+		title := uiText("queued_agents")
+		if paused {
+			title = uiText("paused_agents")
+		}
+		lines = append(lines, m.rollLine("agent-queue", m.sty.HeaderMeta.Render(title)+" "+strings.Join(names, " → "), width, false))
+	}
+	return lines
 }
 
-// Reserve the status and notification rows before fitting the composer.
-func (m *Model) bottomWithActivity(parts []string, width int, status string) string {
-	if status == "" && m.activityRows() == 0 {
+// Keep the composer visible when the activity rows exceed the terminal height.
+func (m *Model) bottomWithActivity(parts []string, width int, status []string) string {
+	if len(status) == 0 && m.activityRows() == 0 {
 		return strings.Join(parts, "\n")
 	}
 	height := m.height
@@ -281,15 +353,13 @@ func (m *Model) bottomWithActivity(parts []string, width int, status string) str
 		height--
 	}
 	height = max(0, height)
-	var leading []string
-	if status != "" && height > 0 {
-		leading = append(leading, status)
-	}
-	leading = m.appendActivity(leading, min(width, max(1, m.width)), height-len(leading))
 	body := strings.Split(strings.Join(parts, "\n"), "\n")
-	if limit := height - len(leading); len(body) > limit {
-		body = body[len(body)-limit:]
+	if len(body) > height {
+		body = body[len(body)-height:]
 	}
+	rows := height - len(body)
+	status = status[:min(len(status), rows)]
+	leading := m.appendActivity(status, min(width, max(1, m.width)), rows-len(status))
 	return strings.Join(append(leading, body...), "\n")
 }
 

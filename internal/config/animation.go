@@ -11,7 +11,7 @@ type AnimationSettings struct {
 }
 
 func defaultAnimationSettings() AnimationSettings {
-	return AnimationSettings{StepMS: 300, IPhoneStepMS: 450, RepeatDelayMS: 5000}
+	return AnimationSettings{StartDelayMS: 1000, StepMS: 300, IPhoneStepMS: 450, RepeatDelayMS: 5000}
 }
 
 func (a *AnimationSettings) normalize() {
