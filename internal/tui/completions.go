@@ -102,9 +102,7 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 	}
 	nodes := []cmdNode{
 		listNode,
-		{Name: "animation", Desc: uiText("scrolling_text_timings"), AutoGo: true, Children: []cmdNode{
-			{Name: "parameters", Desc: uiText("inspect_or_edit_animation_parameters"), AutoGo: true, Children: animationNodes},
-		}},
+		{Name: "animation", Desc: uiText("scrolling_text_timings"), AutoGo: true, Children: animationNodes},
 		{Name: "user_name", Desc: fmt.Sprintf(uiText("display_name_cur_s"), gs.UserName), NeedsArg: true, Children: valHint("<name>", gs.UserName)},
 		{Name: "user_color", Desc: fmt.Sprintf(uiText("user_badge_color_cur_s"), gs.UserColor), NeedsArg: true, Children: valHint("<hex_or_color>", gs.UserColor)},
 		{Name: "input_border", Desc: fmt.Sprintf(uiText("input_box_border_cur_s"), gs.InputBorder), NeedsArg: true, Children: makeOpts([]string{

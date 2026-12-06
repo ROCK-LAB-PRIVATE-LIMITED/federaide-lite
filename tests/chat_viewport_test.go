@@ -433,7 +433,7 @@ func TestSlashCompletionsKeepCommandVisibleWhileDescriptionScrolls(t *testing.T)
 				}
 				if !iphone {
 					m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-					submit("/settings animation parameters")
+					submit("/settings animation")
 					if frame := ansi.Strip(m.View()); !strings.Contains(frame, "Animation Parameters") ||
 						!strings.Contains(frame, "Delay before scrolling (ms)") {
 						t.Fatalf("animation settings did not open the timing form:\n%s", frame)
@@ -441,11 +441,11 @@ func TestSlashCompletionsKeepCommandVisibleWhileDescriptionScrolls(t *testing.T)
 					m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 					m.Update(tea.WindowSizeMsg{Width: 26, Height: 20})
 				}
-				submit("/settings animation parameters start_delay_ms 900")
-				submit("/settings animation parameters step_ms 100")
-				submit("/settings animation parameters iphone_step_ms 100")
-				submit("/settings animation parameters repeat_delay_ms 0")
-				submit("/settings animation parameters step_ms 0") // Zero is valid for a pause only.
+				submit("/settings animation start_delay_ms 900")
+				submit("/settings animation step_ms 100")
+				submit("/settings animation iphone_step_ms 100")
+				submit("/settings animation repeat_delay_ms 0")
+				submit("/settings animation step_ms 0") // Zero is valid for a pause only.
 				want := config.AnimationSettings{StartDelayMS: 900, StepMS: 100, IPhoneStepMS: 100}
 				if got := config.LoadGlobalSettings().Animation; got != want {
 					t.Fatalf("saved timing is %+v, want %+v", got, want)

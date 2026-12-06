@@ -74,7 +74,7 @@ func (m *Model) saveAnimationSettings(gs config.GlobalSettings, message string) 
 	return m.showToast(toastSuccess, message)
 }
 
-const animationSettingsUsage = "/settings animation parameters <key> <ms>"
+const animationSettingsUsage = "/settings animation <key> <ms>"
 
 func formatAnimationSettings(a config.AnimationSettings) string {
 	var summary strings.Builder

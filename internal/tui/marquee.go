@@ -91,7 +91,7 @@ func rollPassDuration(steps int, start, step, repeat time.Duration) time.Duratio
 
 func downloadFrameInterval() time.Duration {
 	if iphoneMode.Load() {
-		return 250 * time.Millisecond
+		return time.Second / iphoneAnimFPS
 	}
 	return 120 * time.Millisecond
 }

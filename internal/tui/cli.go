@@ -143,7 +143,10 @@ func clearTerminal() {
 // Kitty keyboard reporting on that screen's own stack to keep Ctrl+Shift+K.
 // Keep each renderer row on one physical row even when the terminal and Go
 // disagree on the cell width of a grapheme.
-type altScreenKeyboardOutput struct{ *os.File }
+type altScreenKeyboardOutput struct {
+	*os.File
+	inline bool
+}
 
 func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 	switch s {
@@ -155,6 +158,11 @@ func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 		return n, err
 	case ansi.ResetAltScreenSaveCursorMode:
 		_, _ = out.File.WriteString(ansi.PopKittyKeyboard(1) + ansi.SetModeAutoWrap)
+		n, err := out.File.WriteString(s)
+		if err == nil && out.inline {
+			_, err = out.File.WriteString(ansi.ResetModeAutoWrap)
+		}
+		return n, err
 	}
 	return out.File.WriteString(s)
 }
@@ -265,9 +273,10 @@ func RunCLI(opts CLIOptions) {
 	if useAltScreen {
 		progOpts = append(progOpts, tea.WithAltScreen())
 	}
-	if interactiveOutput && model.chatViewport != nil {
-		progOpts = append(progOpts, tea.WithOutput(altScreenKeyboardOutput{os.Stdout}))
-		if model.mouseOn {
+	inline := interactiveOutput && !useAltScreen
+	if interactiveOutput {
+		progOpts = append(progOpts, tea.WithOutput(altScreenKeyboardOutput{File: os.Stdout, inline: inline}))
+		if model.chatViewport != nil && model.mouseOn {
 			progOpts = append(progOpts, tea.WithMouseCellMotion())
 		}
 	}
@@ -277,9 +286,9 @@ func RunCLI(opts CLIOptions) {
 	debuglog.SetPhase("tui_running")
 	// Keep the main screen's keyboard mode on its own stack so modal
 	// alternate screens and the shell retain their original modes.
-	extendedKeys := !useAltScreen && interactiveOutput
+	extendedKeys := inline
 	if extendedKeys {
-		_, _ = os.Stdout.WriteString(ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+		_, _ = os.Stdout.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
 	}
 	_, err = p.Run()
 	if model.reindex != nil {
@@ -292,7 +301,7 @@ func RunCLI(opts CLIOptions) {
 		}
 	}
 	if extendedKeys {
-		_, _ = os.Stdout.WriteString(ansi.PopKittyKeyboard(1))
+		_, _ = os.Stdout.WriteString(ansi.PopKittyKeyboard(1) + ansi.SetModeAutoWrap)
 	}
 	if interactiveOutput {
 		clearTerminal()

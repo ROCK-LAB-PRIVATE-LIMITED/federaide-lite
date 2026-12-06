@@ -22,7 +22,7 @@ Usage: /settings ","",""
 "d_marks_enter_open_space","%d marks  ·  Enter Open  ·  Space Expand/Collapse","%d চিহ্নিত  ·  Enter খুলুন  ·  Space প্রসারিত/গুটান","%d चिह्नित  ·  Enter खोलें  ·  Space फैलाएँ/समेटें"
 "s_s_with_s","%s %s with %s.","",""
 "s_d_ms_settings_animation","%s = %d ms
-/settings animation parameters %s <ms>","",""
+/settings animation %s <ms>","",""
 "s_emotions_v","%s emotions: %v","",""
 "s_expressiveness_s","%s expressiveness: %s","",""
 "v_ctrl_r_run_again","%v   Ctrl+R Run again   Esc Editor","",""
@@ -129,7 +129,7 @@ Usage: /settings ","",""
   /delete_agent <name>   Delete an agent
   /select <name>         Switch active agent (or press Ctrl+G)
   /settings [list|k v]   Open global settings modal or inspect/set <key> <value> directly
-  /settings animation parameters [key ms]  Inspect or set text animation timings
+  /settings animation [key ms]  Inspect or set text animation timings
   /width [20-100]        Set chat block width percentage (default 80%)
   /align [mode]          Cycle or set alignment (user_right|agents_right|both_left|both_right)
   /mcp                  Edit MCP server JSON and refresh tools
@@ -318,7 +318,6 @@ Usage: /team git <remote_url> <username> <pat>","",""
 "input_box_border_cur_s","Input box border (cur: %s)","",""
 "inspect_tune_4_timescale_emotions","Inspect & tune 4-timescale emotions, drives & sentiments","",""
 "inspect_active_agent_core_memory","Inspect active agent core memory & skills","",""
-"inspect_or_edit_animation_parameters","Inspect or edit animation parameters","",""
 "install_the_latest_release_for","Install the latest release for the next run","",""
 "interactive_agent_switcher_editor","Interactive agent switcher & editor","এজেন্ট বদলান ও সম্পাদনা করুন","एजेंट बदलें और संपादित करें"
 "interactive_theme_picker_or_theme","Interactive theme picker or /theme <name>","",""

@@ -499,6 +499,7 @@ func BuildToolRegistry(
 		exec     func(ctx context.Context, args map[string]any) string
 	}
 
+	var workers subagentGroup
 	peerNames := mesh.PeerTeamNames(paths, "")
 	builtins := []builtinSpec{
 		{
@@ -510,7 +511,7 @@ func BuildToolRegistry(
 						provider.UseBackup = current.UseBackup
 					}
 				}
-				return runSubagent(ctx, args, paths.WorkspaceDir(), provider, client, pacer, reg, hooks, logForAgent)
+				return workers.dispatch(ctx, args, paths.WorkspaceDir(), provider, client, pacer, reg, hooks, logForAgent)
 			},
 		},
 		{

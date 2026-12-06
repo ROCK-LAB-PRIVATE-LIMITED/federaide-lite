@@ -462,9 +462,10 @@ var iphoneMode atomic.Bool
 
 func SetIPhoneMode(v bool) {
 	iphoneMode.Store(v)
+	react.SetLowMemorySubagents(v)
 	animPlainMode.Store(v)
 	if v {
-		AnimFrameInterval = time.Second / 5
+		AnimFrameInterval = time.Second / iphoneAnimFPS
 	} else {
 		AnimFrameInterval = time.Second / animFPS
 	}

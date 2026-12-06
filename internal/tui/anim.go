@@ -28,6 +28,7 @@ import (
 
 const (
 	animFPS           = 12
+	iphoneAnimFPS     = 10
 	animEllipsisSpeed = 5
 )
 
