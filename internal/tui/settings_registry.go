@@ -792,6 +792,20 @@ var agentSettingSpecs = []agentSettingSpec{
 			return agentSettingResult{message: fmt.Sprintf("%s max_tokens = %d", target.Name, n)}
 		},
 	},
+	{key: "subagent_max_tokens",
+		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {
+			return cmdNode{Desc: fmt.Sprintf(uiText("subagent_context_current"), ag.SubagentContextLimit()), NeedsArg: true, Children: settingOptions([]string{"8000", "16000", "32000", "64000", "128000"}, uiText("context_limit"))}
+		},
+		format: func(ag config.AgentConfig, _ bool, _ bool) string { return strconv.Itoa(ag.SubagentContextLimit()) },
+		apply: func(edit agentSettingEdit) agentSettingResult {
+			n, err := strconv.Atoi(edit.value)
+			if err != nil || n < config.MinSubagentMaxTokens {
+				return agentSettingResult{cmd: edit.model.showToast(toastError, fmt.Sprintf(uiText("subagent_context_invalid"), config.MinSubagentMaxTokens)), done: true}
+			}
+			edit.agent.SubagentMaxTokens = n
+			return agentSettingResult{message: fmt.Sprintf(uiText("subagent_context_saved"), edit.agent.Name, n)}
+		},
+	},
 	{key: "token_equivalent_char_number",
 		aliases: []string{"chars_per_token"},
 		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {

@@ -192,6 +192,7 @@ type Model struct {
 	activeAI    map[string]*AIMsgItem
 	activeTools map[string][]*ToolCallItem
 	agentTurns  map[string]*agentTurnState
+	subagents   map[uint64]react.SubagentProgress
 
 	pendingResumeOffset    int
 	initialPrompt          string
@@ -557,6 +558,7 @@ func (m *Model) finalizeActiveAI(agent string) {
 }
 
 func (m *Model) finalizeAllOnIdle() {
+	m.subagents = nil
 	if m.chatViewport != nil {
 		m.chatViewport.dirty = true
 	}
@@ -576,6 +578,7 @@ func (m *Model) finalizeAllOnIdle() {
 }
 
 func (m *Model) finalizeAllOnAbort() {
+	m.subagents = nil
 	if m.chatViewport != nil {
 		m.chatViewport.dirty = true
 	}
@@ -815,7 +818,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg, tea.MouseMsg, tea.WindowSizeMsg, openIDEShortcutMsg,
 		altScreenEnteredMsg, altScreenExitedMsg, logMsg, clearToastMsg, providerRetryMsg, embeddingDownloadMsg,
 		ideOpenedMsg, ideBrowserExpandMsg, ideClipboardMsg, ideExternalMsg, ideSearchMsg, mcpPanelDoneMsg,
-		confirmReqMsg, clarifyReqMsg, toolResultMsg, toolErrorMsg, reindexDoneMsg, aiEndMsg, turnEndMsg:
+		confirmReqMsg, clarifyReqMsg, toolResultMsg, toolErrorMsg, reindexDoneMsg, aiEndMsg, turnEndMsg, react.SubagentProgress:
 		probe = true
 	}
 	rollCmd := m.ensureRollTick(probe || m.scrollbackHold != nil)
@@ -850,6 +853,17 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
+	case react.SubagentProgress:
+		if msg.Phase == react.SubagentDone {
+			delete(m.subagents, msg.ID)
+		} else {
+			if m.subagents == nil {
+				m.subagents = make(map[uint64]react.SubagentProgress)
+			}
+			m.subagents[msg.ID] = msg
+		}
+		return m, nil
+
 	case updateResult:
 		return m, m.finishUpdate(msg)
 
@@ -1214,10 +1228,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case logMsg:
 		executionPrefix, _, _ := strings.Cut(uiText("log_exec_error"), "%")
 		providerPrefix, _, _ := strings.Cut(uiText("log_provider_switch"), "%")
+		emptyReplyPrefix, _, _ := strings.Cut(uiText("log_empty_resp_guardrail"), "%")
+		oauthRequired := msg.text == fmt.Sprintf(uiText("log_oauth_required_for"), msg.agent)
 		executionError := strings.HasPrefix(msg.text, "Execution Error (") ||
 			(executionPrefix != "" && strings.HasPrefix(msg.text, executionPrefix))
 		if executionError || strings.HasPrefix(msg.text, "Provider ") ||
-			(providerPrefix != "" && strings.HasPrefix(msg.text, providerPrefix)) {
+			(providerPrefix != "" && strings.HasPrefix(msg.text, providerPrefix)) ||
+			(emptyReplyPrefix != "" && strings.HasPrefix(msg.text, emptyReplyPrefix)) ||
+			oauthRequired {
 			m.appendLog(msg.agent, msg.text)
 			m.syncLayout()
 			level := toastWarn
@@ -2400,6 +2418,7 @@ func (m *Model) initialChatItems() []ChatItem {
 }
 
 func (m *Model) replayRestoredChat() {
+	m.subagents = nil
 	if m.activeReq != nil || len(m.pendingReqs) > 0 {
 		m.drainPendingReqsOnAbort()
 	}
@@ -2414,6 +2433,7 @@ func (m *Model) replayRestoredChat() {
 }
 
 func (m *Model) resetChatView() {
+	m.subagents = nil
 	m.drainPendingReqsOnAbort()
 	m.providerRetries = nil
 	m.scrollbackHold = nil

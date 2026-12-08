@@ -177,11 +177,13 @@ type ChatRequest struct {
 	Tools           []ToolDefinition
 	Temperature     float64
 	ReasoningEffort string
+	MaxOutputTokens int
 	Stream          bool
 }
 
 type ChatResponse struct {
-	Content   string
-	Thought   string
-	ToolCalls []ToolCall
+	Content            string
+	Thought            string
+	ToolCalls          []ToolCall
+	OutputLimitReached bool
 }

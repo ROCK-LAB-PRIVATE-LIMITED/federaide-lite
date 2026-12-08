@@ -234,6 +234,10 @@ func (h *Hooks) OnTurnEnd(agentName string) {
 	h.send(turnEndMsg{agent: agentName})
 }
 
+func (h *Hooks) OnSubagentProgress(event react.SubagentProgress) {
+	h.send(event)
+}
+
 func (h *Hooks) OnEmbeddingDownload(progress memory.EmbeddingDownload) {
 	h.send(embeddingDownloadMsg(progress))
 }

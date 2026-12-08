@@ -132,12 +132,25 @@ type AgentConfig struct {
 	ReasoningEffort           string   `json:"reasoning_effort"`
 	Temperature               float64  `json:"temperature"`
 	MaxTokens                 int      `json:"max_tokens"`
+	SubagentMaxTokens         int      `json:"subagent_max_tokens"`
 	TokenEquivalentCharNumber float64  `json:"token_equivalent_char_number"`
 	EnableEmotions            bool     `json:"enable_emotions"`
 	EnableNSFWAffect          bool     `json:"enable_nsfw_affect"`
 	EmotionalSensitivity      float64  `json:"emotional_sensitivity"`
 	MoodResilience            float64  `json:"mood_resilience"`
 	EmotionalExpressiveness   string   `json:"emotional_expressiveness"`
+}
+
+const (
+	DefaultSubagentMaxTokens = 32000
+	MinSubagentMaxTokens     = 1000
+)
+
+func (a AgentConfig) SubagentContextLimit() int {
+	if a.SubagentMaxTokens < MinSubagentMaxTokens {
+		return DefaultSubagentMaxTokens
+	}
+	return a.SubagentMaxTokens
 }
 
 func (a AgentConfig) StreamingEnabled() bool {
@@ -166,6 +179,7 @@ func DefaultAgentConfig(name string) AgentConfig {
 		ReasoningEffort:           "none",
 		Temperature:               1.0,
 		MaxTokens:                 256000,
+		SubagentMaxTokens:         DefaultSubagentMaxTokens,
 		TokenEquivalentCharNumber: 3.9,
 		EnableEmotions:            true,
 		EnableNSFWAffect:          false,

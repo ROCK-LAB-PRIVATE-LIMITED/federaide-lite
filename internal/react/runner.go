@@ -21,6 +21,7 @@ package react
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -1196,9 +1197,10 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	}
 
 	// 3. ReAct Loop with Stream Retries, Empty-Response Guardrail, and _rst_ Recovery
-	const maxConsecutiveFails = 5
+	const maxEmptyReplies = 5
+	const maxImageFailures = 5
 	const providerAttempts = 5
-	consecutiveFails := 0
+	emptyReplies, imageFailures := 0, 0
 	providerFailures := 0
 
 	var fullAIResponse strings.Builder
@@ -1206,7 +1208,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	var collectedOutputs []session.ToolOutputRecord
 	var serialToolMu sync.Mutex
 
-	for consecutiveFails < maxConsecutiveFails {
+	for {
 		turnErr := func() error {
 			for step := 0; step < recursionLimit; step++ {
 				if ctx.Err() != nil {
@@ -1276,22 +1278,28 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					Temperature:     agent.Temperature,
 					ReasoningEffort: agent.ReasoningEffort,
 				}
-				emitText := func(delta string) {
-					visible := delta
-					if emotionsActive && streamFilter != nil {
-						visible = streamFilter.Feed(delta)
-					}
-					if visible == "" {
+				emitVisible := func(text string) {
+					if text == "" {
 						return
 					}
-					currentAIText.WriteString(visible)
-					if r.hooks != nil {
-						if !mountedBox {
-							r.hooks.OnAIMessageStart(agent.Name, agent.Color)
-							mountedBox = true
-						}
-						r.hooks.OnAIMessageDelta(agent.Name, currentAIText.String())
+					currentAIText.WriteString(text)
+					if r.hooks == nil {
+						return
 					}
+					if !mountedBox {
+						if strings.TrimSpace(text) == "" {
+							return
+						}
+						r.hooks.OnAIMessageStart(agent.Name, agent.Color)
+						mountedBox = true
+					}
+					r.hooks.OnAIMessageDelta(agent.Name, currentAIText.String())
+				}
+				emitText := func(delta string) {
+					if emotionsActive && streamFilter != nil {
+						delta = streamFilter.Feed(delta)
+					}
+					emitVisible(delta)
 				}
 				var resp llm.ChatResponse
 				var streamErr error
@@ -1317,16 +1325,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					if len(segUpdates) > 0 {
 						turnAffectUpdates = append(turnAffectUpdates, segUpdates...)
 					}
-					if remVisible != "" {
-						currentAIText.WriteString(remVisible)
-						if r.hooks != nil {
-							if !mountedBox {
-								r.hooks.OnAIMessageStart(agent.Name, agent.Color)
-								mountedBox = true
-							}
-							r.hooks.OnAIMessageDelta(agent.Name, currentAIText.String())
-						}
-					}
+					emitVisible(remVisible)
 				}
 				if mountedBox && r.hooks != nil {
 					r.hooks.OnAIMessageEnd(agent.Name)
@@ -1343,9 +1342,10 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 				fullAIResponse.WriteString(currentAIText.String())
 				providerFailures = 0
-				if strings.TrimSpace(resp.Content) != "" || len(resp.ToolCalls) > 0 {
-					consecutiveFails = 0
+				if len(resp.ToolCalls) == 0 && strings.TrimSpace(currentAIText.String()) == "" {
+					return llm.ErrEmptyResponse
 				}
+				imageFailures = 0
 				respContent := resp.Content
 				if emotionsActive {
 					respContent = affect.StripAffectTags(respContent)
@@ -1514,6 +1514,25 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}, ctx.Err()
 			}
 
+			if errors.Is(turnErr, llm.ErrEmptyResponse) {
+				providerFailures = 0
+				emptyReplies++
+				debuglog.Log("react.Run empty response guardrail agent=%s attempt=%d/%d", agent.Name, emptyReplies, maxEmptyReplies)
+				if emptyReplies >= maxEmptyReplies {
+					return RunResult{}, errors.New(i18n.Tf("error_empty_reply_limit", "The provider returned no final reply after %d attempts.", maxEmptyReplies))
+				}
+				if r.hooks != nil {
+					r.hooks.OnLog(agent.Name, i18n.Tf("log_empty_resp_guardrail", "Empty response received. Injecting guardrail (%d/%d)...", emptyReplies, maxEmptyReplies))
+				}
+				activeMessages = append(activeMessages, llm.Message{
+					Role:    llm.RoleUser,
+					Content: "System Guardrail: You have not provided a final text response to the user. Continue the turn and give the user a visible reply.",
+				})
+				stepCounter++
+				_ = r.putCheckpoint(threadID, stepCounter, activeMessages)
+				continue
+			}
+
 			errLower := strings.ToLower(turnErr.Error())
 			if failure, retryDelay := chatProviderRetry(turnErr, provider.StreamingEnabled()); failure != "" {
 				providerFailures++
@@ -1563,10 +1582,10 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 				continue
 			}
-			consecutiveFails++
+			imageFailures++
 
 			// Self-heal if API rejected an image_url/base64 block
-			if (strings.Contains(errLower, "image_url") || strings.Contains(errLower, "base64")) && consecutiveFails < maxConsecutiveFails {
+			if (strings.Contains(errLower, "image_url") || strings.Contains(errLower, "base64")) && imageFailures < maxImageFailures {
 				if r.hooks != nil {
 					r.hooks.OnLog(agent.Name, i18n.T("log_image_stripped_retry", "API rejected image payload; stripping image tags and retrying..."))
 				}
@@ -1602,30 +1621,6 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			debuglog.Log("react.Run failed agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
 			_ = r.sm.WhileCurrent(func() error { return r.db.DeleteThreadCheckpoints(threadID) })
 			return RunResult{}, turnErr
-		}
-
-		// Empty-response guardrail
-		if emotionsActive {
-			cleanedFull := affect.StripAffectTags(fullAIResponse.String())
-			fullAIResponse.Reset()
-			fullAIResponse.WriteString(cleanedFull)
-		}
-		if strings.TrimSpace(fullAIResponse.String()) == "" {
-			consecutiveFails++
-			debuglog.Log("react.Run empty response guardrail agent=%s attempt=%d/%d", agent.Name, consecutiveFails, maxConsecutiveFails)
-			if consecutiveFails < maxConsecutiveFails {
-				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, i18n.Tf("log_empty_resp_guardrail", "Empty response received. Injecting guardrail (%d/%d)...", consecutiveFails, maxConsecutiveFails))
-				}
-				activeMessages = append(activeMessages, llm.Message{
-					Role:    llm.RoleUser,
-					Content: "System Guardrail: You have not provided a text response to the user. Please continue your turn and provide a response.",
-				})
-				stepCounter++
-				_ = r.putCheckpoint(threadID, stepCounter, activeMessages)
-				continue
-			}
-			return RunResult{}, fmt.Errorf("empty response received from API after %d retries", maxConsecutiveFails)
 		}
 
 		break

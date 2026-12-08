@@ -29,6 +29,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/rock-lab/fedlite/internal/i18n"
 )
 
 const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
@@ -237,6 +239,9 @@ func (c *Client) buildGeminiRequest(ctx context.Context, req ChatRequest, stream
 	genCfg := map[string]any{
 		"temperature": req.Temperature,
 	}
+	if req.MaxOutputTokens > 0 {
+		genCfg["maxOutputTokens"] = req.MaxOutputTokens
+	}
 	if eff := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); eff != "" && eff != "none" {
 		if strings.Contains(model, "2.5") {
 			budget := 8192
@@ -315,8 +320,12 @@ type geminiPart struct {
 }
 
 type geminiResponsePayload struct {
+	PromptFeedback struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
 	Candidates []struct {
-		Content struct {
+		FinishReason string `json:"finishReason"`
+		Content      struct {
 			Parts []geminiPart `json:"parts"`
 		} `json:"content"`
 	} `json:"candidates"`
@@ -324,6 +333,13 @@ type geminiResponsePayload struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+func (r geminiResponsePayload) promptBlockError() error {
+	if reason := r.PromptFeedback.BlockReason; reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
+		return fmt.Errorf(i18n.T("error_gemini_prompt_blocked", "Gemini blocked the prompt (%s)."), reason)
+	}
+	return nil
 }
 
 func (c *Client) invokeGemini(ctx context.Context, req ChatRequest) (ChatResponse, error) {
@@ -351,6 +367,9 @@ func (c *Client) invokeGemini(ctx context.Context, req ChatRequest) (ChatRespons
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
 		return ChatResponse{}, fmt.Errorf("Gemini API error (%d): %s", parsed.Error.Code, parsed.Error.Message)
+	}
+	if err := parsed.promptBlockError(); err != nil {
+		return ChatResponse{}, err
 	}
 	if len(parsed.Candidates) == 0 {
 		return ChatResponse{}, fmt.Errorf("Gemini API returned zero candidates")
@@ -394,9 +413,10 @@ func (c *Client) invokeGemini(ctx context.Context, req ChatRequest) (ChatRespons
 		}
 	}
 	return ChatResponse{
-		Content:   contentBuf.String(),
-		Thought:   thoughtBuf.String(),
-		ToolCalls: toolCalls,
+		Content:            contentBuf.String(),
+		Thought:            thoughtBuf.String(),
+		ToolCalls:          toolCalls,
+		OutputLimitReached: parsed.Candidates[0].FinishReason == "MAX_TOKENS",
 	}, nil
 }
 
@@ -421,6 +441,7 @@ func (c *Client) streamGemini(ctx context.Context, req ChatRequest, onText func(
 
 	var contentBuf, thoughtBuf strings.Builder
 	var toolCalls []ToolCall
+	outputLimitReached := false
 
 	for scanner.Scan() {
 		select {
@@ -443,9 +464,13 @@ func (c *Client) streamGemini(ctx context.Context, req ChatRequest, onText func(
 		if chunk.Error != nil && chunk.Error.Message != "" {
 			return ChatResponse{}, fmt.Errorf("Gemini stream API error (%d): %s", chunk.Error.Code, chunk.Error.Message)
 		}
+		if err := chunk.promptBlockError(); err != nil {
+			return ChatResponse{}, err
+		}
 		if len(chunk.Candidates) == 0 {
 			continue
 		}
+		outputLimitReached = outputLimitReached || chunk.Candidates[0].FinishReason == "MAX_TOKENS"
 		nowMS := time.Now().UnixMilli()
 		for _, part := range chunk.Candidates[0].Content.Parts {
 			if part.Thought {
@@ -494,8 +519,9 @@ func (c *Client) streamGemini(ctx context.Context, req ChatRequest, onText func(
 		return ChatResponse{}, err
 	}
 	return ChatResponse{
-		Content:   contentBuf.String(),
-		Thought:   thoughtBuf.String(),
-		ToolCalls: toolCalls,
+		Content:            contentBuf.String(),
+		Thought:            thoughtBuf.String(),
+		ToolCalls:          toolCalls,
+		OutputLimitReached: outputLimitReached,
 	}, nil
 }

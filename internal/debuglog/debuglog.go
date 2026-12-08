@@ -202,7 +202,7 @@ func Recover(threadName string) {
 }
 
 // RecoverWorker records a background worker panic and stack without crashing the process.
-func RecoverWorker(threadName string) {
+func RecoverWorker(threadName string, onPanic ...func()) {
 	r := recover()
 	if r == nil {
 		return
@@ -217,6 +217,9 @@ func RecoverWorker(threadName string) {
 		}
 		mu.Unlock()
 		DumpGoroutines("worker_panic:" + threadName)
+	}
+	for _, notify := range onPanic {
+		notify()
 	}
 }
 

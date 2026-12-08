@@ -450,7 +450,12 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		}
 	}
 
-	if len(actingAgents) > 0 && (files != nil || strings.Contains(cleanPrompt, "&")) {
+	if len(actingAgents) == 0 {
+		cancel()
+		return errors.New(i18n.T("error_no_chat_recipients", "No agents are available to receive this message. Select an agent or invite one into the chat."))
+	}
+
+	if files != nil || strings.Contains(cleanPrompt, "&") {
 		var toLaunch []config.AgentConfig
 		var skipped []string
 		o.turnLock.Lock()
@@ -464,7 +469,21 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		}
 		o.turnLock.Unlock()
 		go func(rawPrompt string) {
-			defer debuglog.RecoverWorker("orchestrator.expandAndDispatch")
+			defer debuglog.RecoverWorker("orchestrator.expandAndDispatch", func() {
+				o.turnLock.Lock()
+				current := batchID == o.currentBatchID && ctx.Err() == nil
+				if current {
+					for _, a := range toLaunch {
+						delete(o.runningAgents, a.Name)
+					}
+					o.turnQueue = nil
+					cancel()
+				}
+				o.turnLock.Unlock()
+				if current {
+					logTurnFailure(hooks, hostAgent.Name, i18n.T("error_turn_worker_stopped", "The turn stopped unexpectedly."))
+				}
+			})
 			logFiles := func(msg string) { logTo(hooks, "Files", msg) }
 			expanded := tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), rawPrompt, logFiles)
 			if files != nil {
@@ -567,8 +586,16 @@ func (o *Orchestrator) launchReservedAgents(ctx context.Context, sm *session.Ses
 	}
 }
 
+func logTurnFailure(hooks react.Hooks, agent string, reason any) {
+	logTo(hooks, agent, i18n.Tf("log_exec_error", "Execution Error (%s): %v", agent, reason))
+}
+
 func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionManager, hooks react.Hooks, agent config.AgentConfig, prompt string, batchID int64) {
-	defer debuglog.RecoverWorker("agentTask:" + agent.Name)
+	defer debuglog.RecoverWorker("agentTask:"+agent.Name, func() {
+		if ctx.Err() == nil {
+			logTurnFailure(hooks, agent.Name, i18n.T("error_turn_worker_stopped", "The turn stopped unexpectedly."))
+		}
+	})
 	o.turnLock.Lock()
 	if batchID != o.currentBatchID || ctx.Err() != nil {
 		o.turnLock.Unlock()
@@ -687,7 +714,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 			return
 		}
 		debuglog.Log("agentTask failed agent=%s batch=%d err=%s", agent.Name, batchID, debuglog.CompactErr(err))
-		logTo(hooks, agent.Name, i18n.Tf("log_exec_error", "Execution Error (%s): %v", agent.Name, err))
+		logTurnFailure(hooks, agent.Name, err)
 		return
 	}
 	if ctx.Err() != nil || !sm.IsCurrent() {

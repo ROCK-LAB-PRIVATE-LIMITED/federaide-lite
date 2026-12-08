@@ -64,6 +64,7 @@ func TestMeshToolRequiresAnotherTeam(t *testing.T) {
 func TestPrivateSubagentToolLoop(t *testing.T) {
 	_, o, _ := newChatTestModel(t)
 	agent := o.ActiveAgent()
+	agent.SubagentMaxTokens = 1000000
 	agent.BaseURL = "http://127.0.0.1:9234/v1"
 	stream := false
 	agent.EnableStreaming = &stream
@@ -162,6 +163,124 @@ func TestPrivateSubagentToolLoop(t *testing.T) {
 	result, err := o.Runner.Run(t.Context(), agent, react.ModeFullAuto, "parent", "parent-only request")
 	if err != nil || n != 4 || len(result.ToolCalls) != 1 || result.FullAIResponse != "Done" {
 		t.Fatalf("requests=%d result=%+v error=%v", n, result, err)
+	}
+}
+
+type subagentProgressLog struct {
+	react.Hooks
+	events []react.SubagentProgress
+}
+
+func (h *subagentProgressLog) OnSubagentProgress(event react.SubagentProgress) {
+	h.events = append(h.events, event)
+}
+
+func TestSubagentContextLimit(t *testing.T) {
+	_, o, _ := newChatTestModel(t)
+	agent := o.ActiveAgent()
+	if got := agent.SubagentContextLimit(); got != 32000 {
+		t.Fatalf("default limit = %d", got)
+	}
+	agent.SubagentMaxTokens = 8000
+	agent.BaseURL = "http://127.0.0.1:9234/v1"
+	stream := false
+	agent.EnableStreaming = &stream
+	if err := o.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	hooks := &subagentProgressLog{Hooks: o.Hooks}
+	reg := react.BuildToolRegistry(o.Paths, o.Keystore, o.LLMClient, o.Pacer, o.Memory, agent, react.ModeFullAuto, o.MCP, o.DB, o.Sessions, o.Agents, hooks)
+	entry, _ := reg.Tool("dispatch_subagent")
+	data := "evidence marker\n" + strings.Repeat("observations and details\n", 3500)
+	if err := os.WriteFile(filepath.Join(o.Paths.WorkspaceDir(), "large.txt"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	calls := 0
+	const final = `{"report":"Partial findings", "stop_criteria_assessment":"Verification incomplete", "process":"Read the file", "evidence":"evidence marker"}`
+	http.DefaultTransport = embeddingTransport(func(req *http.Request) (*http.Response, error) {
+		var wire struct {
+			Messages  []llm.Message
+			Tools     []llm.ToolDefinition
+			MaxTokens int `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&wire); err != nil {
+			return nil, err
+		}
+		calls++
+		if wire.MaxTokens <= 0 || wire.MaxTokens >= agent.SubagentMaxTokens {
+			t.Fatalf("missing or unbounded completion limit: %d", wire.MaxTokens)
+		}
+		reply := map[string]any{"content": final}
+		switch calls {
+		case 1:
+			if len(wire.Tools) == 0 {
+				t.Fatal("initial working request needs tools")
+			}
+			reply = map[string]any{"tool_calls": []llm.ToolCall{
+				{ID: "read1", Type: "function", Function: llm.FunctionCall{Name: "read", Arguments: `{"path":"large.txt","end_line":3500}`}},
+				{ID: "read2", Type: "function", Function: llm.FunctionCall{Name: "read", Arguments: `{"path":"second.txt"}`}},
+			}}
+		case 2, 3:
+			if len(wire.Tools) != 0 || len(wire.Messages) != 2 || wire.Messages[1].Role != llm.RoleUser {
+				t.Fatalf("expected a bounded report-only request, got %d tools and %d messages", len(wire.Tools), len(wire.Messages))
+			}
+			prompt := wire.Messages[1].Content
+			if !strings.Contains(prompt, "Review the document") || float64(len(prompt)+len(wire.Messages[0].Content)) > float64(agent.SubagentMaxTokens-wire.MaxTokens)*agent.TokenEquivalentCharNumber {
+				t.Fatal("report prompt lost the assignment or exceeded the context budget")
+			}
+			if calls == 2 && (!strings.Contains(prompt, "evidence marker") || strings.Contains(prompt, data)) {
+				t.Fatal("report request did not preserve a bounded excerpt of the tool result")
+			}
+			if calls == 3 {
+				reply["content"] = ""
+			}
+		case 4:
+			if len(wire.Tools) == 0 || strings.Contains(wire.Messages[1].Content, "large.txt") {
+				t.Fatal("replacement worker inherited the previous worker state")
+			}
+		default:
+			t.Fatalf("unexpected provider request %d", calls)
+		}
+		body, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": reply}}})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(body)))}, err
+	})
+
+	task := map[string]any{"task_description": "Review the document large.txt", "stop_criteria": "Verify the contents"}
+	result := entry.Execute(t.Context(), task)
+	if !strings.Contains(result, `"report":"Partial findings"`) || !strings.Contains(result, `"context_limit_reached":true`) {
+		t.Fatalf("expected a final report from the retired worker: %s", result)
+	}
+	var phases []react.SubagentPhase
+	for _, event := range hooks.events {
+		phases = append(phases, event.Phase)
+		if event.WorkerID != "worker-1" || event.Agent != agent.Name || event.ID != hooks.events[0].ID {
+			t.Fatalf("wrong progress identity: %+v", event)
+		}
+		if event.Phase == react.SubagentTool && (event.Tool != "read" || event.RemainingPct <= 0) {
+			t.Fatalf("missing live tool progress: %+v", event)
+		}
+		if event.Phase == react.SubagentReporting && event.RemainingPct != 0 {
+			t.Fatalf("reporting should show the work budget exhausted: %+v", event)
+		}
+	}
+	want := []react.SubagentPhase{react.SubagentQueued, react.SubagentThinking, react.SubagentTool, react.SubagentReporting, react.SubagentDone}
+	if !slices.Equal(phases, want) {
+		t.Fatalf("progress phases: %v, want %v", phases, want)
+	}
+	result = entry.Execute(t.Context(), map[string]any{"worker_id": "worker-1", "guidance": "Keep going"})
+	if calls != 2 || !strings.Contains(result, `"error":`) || !strings.Contains(result, `"context_limit_reached":true`) {
+		t.Fatalf("retired worker was not rejected: %s (%d requests)", result, calls)
+	}
+	task["context"] = data
+	result = entry.Execute(t.Context(), task)
+	if calls != 3 || !strings.Contains(result, `"context_limit_reached":true`) || !strings.Contains(result, `"stop_criteria_assessment":`) || strings.Contains(result, `"error":`) {
+		t.Fatalf("oversized assignment did not return a fallback report: %s (%d requests)", result, calls)
+	}
+	result = entry.Execute(t.Context(), map[string]any{"task_description": "Fresh assignment", "stop_criteria": "Check a new file"})
+	if calls != 4 || !strings.Contains(result, `"worker_id":"worker-3"`) || strings.Contains(result, `"context_limit_reached":true`) {
+		t.Fatalf("fresh worker did not run normally: %s (%d requests)", result, calls)
 	}
 }
 

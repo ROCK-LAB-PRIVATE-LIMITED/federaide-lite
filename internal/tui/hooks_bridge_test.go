@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/react"
 	"github.com/rock-lab/fedlite/internal/session"
 )
 
@@ -37,5 +39,27 @@ func TestQueuedHooksExpireWhenSameChatIsReloaded(t *testing.T) {
 	event := hooks.queue[2].(sessionHookMsg)
 	if !event.session.IsCurrent() || event.msg.(aiDeltaMsg).fullText != "latest delta" {
 		t.Fatal("current callback was lost or overwritten")
+	}
+}
+
+func TestSubagentProgressActivity(t *testing.T) {
+	var m Model
+	first := react.SubagentProgress{ID: 1, Agent: "Rita", WorkerID: "worker-1", Phase: react.SubagentTool, Tool: "read", RemainingPct: 72}
+	second := react.SubagentProgress{ID: 2, Agent: "Mira", WorkerID: "worker-1", Phase: react.SubagentReporting}
+	m.updateInner(first)
+	m.updateInner(second)
+	view := m.renderSubagentProgress(120)
+	if m.activityRows() != 1 || !strings.Contains(view, "Rita/worker-1 72% left · Read") || !strings.Contains(view, "Mira/worker-1 0% left · Reporting") {
+		t.Fatalf("expected one activity row for both workers, got %q", view)
+	}
+	first.Phase = react.SubagentDone
+	m.updateInner(first)
+	if len(m.subagents) != 1 || m.subagents[second.ID] != second {
+		t.Fatal("finishing one worker removed another worker's progress")
+	}
+	second.Phase = react.SubagentDone
+	m.updateInner(second)
+	if m.activityRows() != 0 {
+		t.Fatal("finished workers left an activity row behind")
 	}
 }

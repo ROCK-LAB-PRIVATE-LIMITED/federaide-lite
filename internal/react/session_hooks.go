@@ -118,3 +118,9 @@ func (h *sessionHooks) OnTerminalFileChanges(agent, tool, changes string) {
 		sink.OnTerminalFileChanges(agent, tool, changes)
 	}
 }
+
+func (h *sessionHooks) OnSubagentProgress(event SubagentProgress) {
+	if sink, ok := h.Hooks.(subagentProgressSink); ok && h.sm.IsCurrent() {
+		sink.OnSubagentProgress(event)
+	}
+}

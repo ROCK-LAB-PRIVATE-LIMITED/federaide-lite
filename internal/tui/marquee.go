@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rock-lab/fedlite/internal/react"
 )
 
 const (
@@ -249,6 +250,9 @@ func oneLine(text string) string {
 
 func (m *Model) activityRows() int {
 	rows := len(m.toastErrors)
+	if len(m.subagents) > 0 {
+		rows++
+	}
 	if m.toastText != "" && m.toastType != toastError {
 		rows++
 	}
@@ -288,8 +292,36 @@ func (m *Model) appendActivity(lines []string, width, rows int) []string {
 	if rows > 0 && m.appUpdate != nil {
 		j := m.appUpdate
 		lines = append(lines, m.renderDownload(width, "app-update", uiText("updating_fed_lite"), j.started, j.progress.Bytes.Load(), j.progress.Total.Load()))
+		rows--
+	}
+	if rows > 0 && len(m.subagents) > 0 {
+		lines = append(lines, m.renderSubagentProgress(width))
 	}
 	return lines
+}
+
+func (m *Model) renderSubagentProgress(width int) string {
+	ids := make([]uint64, 0, len(m.subagents))
+	for id := range m.subagents {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	workers := make([]string, 0, len(ids))
+	for _, id := range ids {
+		event := m.subagents[id]
+		phase := uiText("subagent_activity_thinking")
+		switch event.Phase {
+		case react.SubagentQueued:
+			phase = uiText("subagent_activity_queued")
+		case react.SubagentTool:
+			phase = oneLine(safeChatText(PrettyToolName(event.Tool)))
+		case react.SubagentReporting:
+			phase = uiText("subagent_activity_reporting")
+		}
+		worker := oneLine(safeChatText(event.Agent)) + "/" + event.WorkerID
+		workers = append(workers, fmt.Sprintf(uiText("subagent_activity_worker"), worker, event.RemainingPct, phase))
+	}
+	return m.renderBanner("subagents", m.sty.DialogTitle.Render(uiText("subagent_activity_title")), strings.Join(workers, " · "), width, false)
 }
 
 func (m *Model) renderAgentStatus(width int) []string {

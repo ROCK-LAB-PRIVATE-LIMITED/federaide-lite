@@ -23,9 +23,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -36,6 +38,9 @@ import (
 var (
 	imageBase64Re = regexp.MustCompile(`\[ImageBase64:\s*(data:image/[a-zA-Z0-9+.-]+;base64,[^\]]+)\]`)
 )
+
+// ErrEmptyResponse identifies a successful provider envelope with no reply.
+var ErrEmptyResponse = errors.New("API returned zero choices")
 
 type Client struct {
 	httpClient *http.Client
@@ -208,6 +213,13 @@ func (c *Client) buildRequestPayload(req ChatRequest) ([]byte, string, bool, err
 	if len(req.Tools) > 0 {
 		body["tools"] = req.Tools
 	}
+	if req.MaxOutputTokens > 0 {
+		field := "max_tokens"
+		if parsedURL, err := url.Parse(req.BaseURL); err == nil && strings.EqualFold(parsedURL.Hostname(), "api.openai.com") {
+			field = "max_completion_tokens"
+		}
+		body[field] = req.MaxOutputTokens
+	}
 	if req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
 		body["reasoning_effort"] = req.ReasoningEffort
 	}
@@ -283,7 +295,8 @@ func (c *Client) Invoke(ctx context.Context, req ChatRequest) (ChatResponse, err
 	}
 	var parsed struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content          string     `json:"content"`
 				ReasoningContent string     `json:"reasoning_content"`
 				ToolCalls        []ToolCall `json:"tool_calls"`
@@ -297,14 +310,18 @@ func (c *Client) Invoke(ctx context.Context, req ChatRequest) (ChatResponse, err
 	if parsed.Error != nil {
 		return ChatResponse{}, parsed.Error
 	}
+	if parsed.Choices == nil {
+		return ChatResponse{}, fmt.Errorf("API response did not include choices")
+	}
 	if len(parsed.Choices) == 0 {
-		return ChatResponse{}, fmt.Errorf("API returned zero choices")
+		return ChatResponse{}, ErrEmptyResponse
 	}
 	msg := parsed.Choices[0].Message
 	return ChatResponse{
-		Content:   msg.Content,
-		Thought:   msg.ReasoningContent,
-		ToolCalls: msg.ToolCalls,
+		Content:            msg.Content,
+		Thought:            msg.ReasoningContent,
+		ToolCalls:          msg.ToolCalls,
+		OutputLimitReached: parsed.Choices[0].FinishReason == "length",
 	}, nil
 }
 
@@ -331,6 +348,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onText func(delta 
 	var thoughtBuf strings.Builder
 	tcMap := map[int]*ToolCall{}
 	tcOrder := []int{}
+	outputLimitReached := false
 
 	for scanner.Scan() {
 		select {
@@ -351,7 +369,8 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onText func(delta 
 		}
 		var chunk struct {
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content          string     `json:"content"`
 					ReasoningContent string     `json:"reasoning_content"`
 					Thought          string     `json:"thought"`
@@ -370,6 +389,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onText func(delta 
 			continue
 		}
 		delta := chunk.Choices[0].Delta
+		outputLimitReached = outputLimitReached || chunk.Choices[0].FinishReason == "length"
 		if t := delta.ReasoningContent; t != "" {
 			thoughtBuf.WriteString(t)
 			if onThought != nil {
@@ -432,8 +452,9 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onText func(delta 
 		toolCalls = append(toolCalls, tc)
 	}
 	return ChatResponse{
-		Content:   contentBuf.String(),
-		Thought:   thoughtBuf.String(),
-		ToolCalls: toolCalls,
+		Content:            contentBuf.String(),
+		Thought:            thoughtBuf.String(),
+		ToolCalls:          toolCalls,
+		OutputLimitReached: outputLimitReached,
 	}, nil
 }
