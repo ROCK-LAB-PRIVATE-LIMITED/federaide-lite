@@ -914,7 +914,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			s.browser.setDirectory(msg.dir)
 		default:
-			if existing := m.ideFileScreen(msg.disk.path); existing != nil && existing != s {
+			if existing := m.ideFileScreen(msg.disk.path); existing != nil && existing != s && s.gitOwner == nil {
 				current := m.ide == s
 				if s.browser == nil && s.disk.path == "" {
 					m.removeIDEScreen(s)
@@ -932,6 +932,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.disk, s.opened, s.buffer, s.table = msg.disk, msg.disk, msg.buffer, msg.table
 			if s.buffer != nil {
 				s.buffer.hardWrap = m.idePreferences.HardWrap
+				if s.gitOwner != nil {
+					for row, line := range s.buffer.lines {
+						if len(line.text) >= 7 && string(line.text[:7]) == "<<<<<<<" {
+							s.buffer.row = row
+							break
+						}
+					}
+				}
 			}
 			s.returnBrowser, s.browser = s.browser, nil
 		}
@@ -1602,6 +1610,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		if m.overlay == overlayIDE {
 			if g := m.ide.git; g != nil {
+				if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+					m.selectGitTabAt(g, msg.X, msg.Y)
+					return m, nil
+				}
 				if tea.MouseEvent(msg).IsWheel() {
 					key := tea.KeyUp
 					if msg.Button == tea.MouseButtonWheelDown {

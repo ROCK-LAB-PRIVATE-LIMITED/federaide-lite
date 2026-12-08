@@ -24,22 +24,27 @@ const (
 )
 
 type ideGit struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	folder   string
-	repo     gitrepo.Repository
-	snapshot gitrepo.Snapshot
-	tab      ideGitTab
-	cursor   [gitTabCount]int
-	page     int
-	staged   bool
-	marks    map[gitrepo.File]bool
-	detail   *ideGitDetail
-	form     *ideGitForm
-	confirm  *ideGitConfirmation
-	busy     bool
-	message  string
-	alert    string
+	ctx            context.Context
+	cancel         context.CancelFunc
+	folder         string
+	repo           gitrepo.Repository
+	snapshot       gitrepo.Snapshot
+	tab            ideGitTab
+	cursor         [gitTabCount]int
+	page           int
+	allChanges     bool
+	allFiles       []gitrepo.File
+	staged         bool
+	resolving      bool
+	conflicts      []gitrepo.File
+	conflictCursor int
+	marks          map[gitrepo.File]bool
+	detail         *ideGitDetail
+	form           *ideGitForm
+	confirm        *ideGitConfirmation
+	busy           bool
+	message        string
+	alert          string
 }
 
 type ideGitDetail struct {
@@ -86,7 +91,7 @@ func (s *ideScreen) gitFolder(workspace string) string {
 		if b.cursor >= 0 && b.cursor < len(b.dir.entries) {
 			entry := b.dir.entries[b.cursor]
 			if !entry.parent {
-				if entry.directory {
+				if entry.directory && filepath.Base(entry.path) != ".git" {
 					return entry.path
 				}
 				return filepath.Dir(entry.path)
@@ -106,7 +111,7 @@ func (m *Model) openIDEGit() tea.Cmd {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	s.git = &ideGit{ctx: ctx, cancel: cancel, folder: s.gitFolder(m.orch.Paths.WorkspaceDir())}
+	s.git = &ideGit{ctx: ctx, cancel: cancel, folder: s.gitFolder(m.orch.Paths.WorkspaceDir()), allChanges: true}
 	return s.git.refresh(0)
 }
 
@@ -168,7 +173,27 @@ func (m *Model) finishIDEGit(msg ideGitResult) tea.Cmd {
 		g.repo = *msg.repo
 	}
 	if msg.snapshot != nil {
+		hadConflicts := len(g.conflicts) > 0
 		g.snapshot, g.page = *msg.snapshot, msg.page
+		g.allFiles = slices.Concat(g.snapshot.Files, g.snapshot.CleanFiles)
+		g.conflicts = nil
+		for _, file := range g.snapshot.Files {
+			if file.Status == 'U' {
+				g.conflicts = append(g.conflicts, file)
+			}
+		}
+		if len(g.conflicts) == 0 && g.resolving {
+			g.resolving, g.tab = false, gitChanges
+			if msg.err == nil {
+				msg.success = uiText("ide_git_conflicts_resolved")
+				if g.snapshot.MergeInProgress {
+					msg.success = uiText("ide_git_merge_commit_ready")
+				}
+			}
+		} else if !hadConflicts && len(g.conflicts) > 0 {
+			g.resolving, g.tab, g.detail = true, gitChanges, nil
+		}
+		g.conflictCursor = min(g.conflictCursor, max(0, len(g.conflicts)-1))
 		g.marks = nil
 		for i, count := range []int{len(g.changeFiles()), len(g.snapshot.Commits), len(g.snapshot.Branches), 4} {
 			g.cursor[i] = min(g.cursor[i], max(0, count-1))
@@ -198,6 +223,9 @@ func (m *Model) finishIDEGit(msg ideGitResult) tea.Cmd {
 }
 
 func (g *ideGit) changeFiles() []gitrepo.File {
+	if g.allChanges {
+		return g.allFiles
+	}
 	var files []gitrepo.File
 	for _, f := range g.snapshot.Files {
 		if f.Staged == g.staged {
@@ -209,13 +237,9 @@ func (g *ideGit) changeFiles() []gitrepo.File {
 
 func (g *ideGit) selectedFile() (gitrepo.File, bool) {
 	index := g.cursor[gitChanges]
-	for _, f := range g.snapshot.Files {
-		if f.Staged == g.staged {
-			if index == 0 {
-				return f, true
-			}
-			index--
-		}
+	files := g.changeFiles()
+	if index >= 0 && index < len(files) {
+		return files[index], true
 	}
 	return gitrepo.File{}, false
 }
@@ -379,7 +403,7 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 	if g.detail != nil {
 		return g.handleDetailKey(key, m.ideViewHeight())
 	}
-	if key.Type == tea.KeyEsc {
+	if key.Type == tea.KeyEsc && !g.resolving {
 		s.closeGit()
 		return m.checkIDEChanges(nil)
 	}
@@ -407,22 +431,33 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	switch key.String() {
-	case "tab":
-		g.tab = (g.tab + 1) % gitTabCount
+	case "tab", "right":
+		g.tab, g.resolving = (g.tab+1)%gitTabCount, false
 		return nil
-	case "shift+tab":
-		g.tab = (g.tab + gitTabCount - 1) % gitTabCount
+	case "shift+tab", "left":
+		g.tab, g.resolving = (g.tab+gitTabCount-1)%gitTabCount, false
 		return nil
 	case "1", "2", "3", "4":
-		g.tab = ideGitTab(key.String()[0] - '1')
+		g.tab, g.resolving = ideGitTab(key.String()[0]-'1'), false
 		return nil
+	}
+	if g.resolving {
+		return m.handleGitConflictKey(key)
 	}
 	repo := g.repo
 	rows := max(1, m.ideViewHeight()-7)
 	switch g.tab {
 	case gitChanges:
 		if key.String() == "v" {
-			g.staged, g.cursor[gitChanges] = !g.staged, 0
+			switch {
+			case g.allChanges:
+				g.allChanges, g.staged = false, true
+			case g.staged:
+				g.staged = false
+			default:
+				g.allChanges = true
+			}
+			g.cursor[gitChanges] = 0
 			return nil
 		}
 		files := g.changeFiles()
@@ -440,19 +475,34 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 			}
 		case "enter":
 			if selected {
-				return g.openDiff(ideGitDetail{files: files, file: g.cursor[g.tab] + 1, staged: g.staged}, false)
+				if file.Status == 'U' {
+					return m.openGitConflict(file)
+				}
+				if file.Status == ' ' {
+					return g.openDiff(ideGitDetail{files: []gitrepo.File{file}, file: 1}, false)
+				}
+				diffFiles := gitDiffFiles(files, file.Staged)
+				return g.openDiff(ideGitDetail{files: diffFiles, file: slices.Index(diffFiles, file) + 1, staged: file.Staged}, false)
 			}
 		case "d":
-			return g.openDiff(ideGitDetail{files: files, staged: g.staged}, false)
-		case "S":
-			head, staged := g.snapshot.Head, g.staged
-			return g.mutate(func(ctx context.Context) error { return repo.SetAllStaged(ctx, !staged, head) })
-		case "s":
+			staged := g.staged || g.allChanges && selected && file.Staged
+			return g.openDiff(ideGitDetail{files: gitDiffFiles(files, staged), staged: staged}, false)
+		case "S", "U":
+			stage := key.String() == "S" && !g.staged
+			if len(g.conflicts) > 0 {
+				g.resolving = true
+				return nil
+			}
+			head := g.snapshot.Head
+			return g.mutate(func(ctx context.Context) error { return repo.SetAllStaged(ctx, stage, head) })
+		case "s", "u":
+			unstage := key.String() == "u" || g.staged
 			selected := g.selectedChanges(files, file, selected)
+			selected = slices.DeleteFunc(selected, func(f gitrepo.File) bool { return f.Status == ' ' || f.Status == 'U' || f.Staged != unstage })
 			if len(selected) != 0 {
-				head, staged := g.snapshot.Head, g.staged
+				head := g.snapshot.Head
 				return g.mutate(func(ctx context.Context) error {
-					if staged {
+					if unstage {
 						return repo.Unstage(ctx, head, selected)
 					}
 					return repo.Stage(ctx, selected)
@@ -460,7 +510,7 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 			}
 		case "x":
 			if !g.staged {
-				selected := slices.DeleteFunc(g.selectedChanges(files, file, selected), func(f gitrepo.File) bool { return f.Status == 'U' })
+				selected := slices.DeleteFunc(g.selectedChanges(files, file, selected), func(f gitrepo.File) bool { return f.Status == ' ' || f.Status == 'U' || f.Staged })
 				if len(selected) == 0 {
 					return nil
 				}
@@ -480,6 +530,8 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 			}
 		case "i":
 			return m.openIDE(filepath.Join(repo.Root, ".gitignore"))
+		case "m":
+			g.resolving = len(g.conflicts) > 0
 		}
 	case gitHistory:
 		commits := g.snapshot.Commits
@@ -508,6 +560,16 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 		return m.handleGitRemoteKey(key, rows)
 	}
 	return nil
+}
+
+func gitDiffFiles(files []gitrepo.File, staged bool) []gitrepo.File {
+	var out []gitrepo.File
+	for _, file := range files {
+		if file.Staged == staged && file.Status != 'U' && file.Status != ' ' {
+			out = append(out, file)
+		}
+	}
+	return out
 }
 
 func gitMoveList(key tea.KeyMsg, cursor *int, count, rows int) bool {

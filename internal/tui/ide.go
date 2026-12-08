@@ -24,6 +24,7 @@ type ideScreen struct {
 	creating         bool
 	browser          *ideBrowser
 	git              *ideGit
+	gitOwner         *ideScreen
 	returnBrowser    *ideBrowser
 	buffer           *ideBuffer
 	table            *ideTable
@@ -86,11 +87,15 @@ func (m *Model) openIDE(path string) tea.Cmd {
 }
 
 func (m *Model) openIDEScreen(path string, creating bool) tea.Cmd {
+	return m.openIDEFileScreen(path, creating, nil)
+}
+
+func (m *Model) openIDEFileScreen(path string, creating bool, gitOwner *ideScreen) tea.Cmd {
 	limit := 8
 	if iphoneMode.Load() {
 		limit = 3
 	}
-	if path != "" && !creating {
+	if path != "" && !creating && gitOwner == nil {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(m.orch.Paths.WorkspaceDir(), path)
 		}
@@ -101,7 +106,7 @@ func (m *Model) openIDEScreen(path string, creating bool) tea.Cmd {
 	if len(m.ideScreens) >= limit {
 		return m.showToast(toastWarn, fmt.Sprintf(uiText("close_an_ide_tab_first"), limit))
 	}
-	screen := &ideScreen{path: textinput.New()}
+	screen := &ideScreen{path: textinput.New(), gitOwner: gitOwner}
 	screen.ctx, screen.cancel = context.WithCancel(context.Background())
 	screen.path.Placeholder = uiText("path_relative_to_the_workspace")
 	screen.path.Prompt = uiText("ide_new_file_prompt")
@@ -167,7 +172,10 @@ func (s *ideScreen) beginNewFile(dir string) {
 func (m *Model) loadIDEFile(path string) tea.Cmd {
 	screen := m.ide
 	creating := screen.creating
-	path = strings.TrimSpace(path)
+	editingConflict := screen.gitOwner != nil
+	if !editingConflict {
+		path = strings.TrimSpace(path)
+	}
 	if path == "" {
 		screen.message = uiText("enter_a_file_path")
 		return nil
@@ -193,7 +201,14 @@ func (m *Model) loadIDEFile(path string) tea.Cmd {
 				return msg
 			}
 		}
-		if info, err := os.Stat(path); !creating && err == nil && info.IsDir() {
+		if editingConflict {
+			actual, err := filepath.EvalSymlinks(path)
+			if err != nil || actual != path {
+				msg.err = fmt.Errorf("%s", uiText("ide_git_conflict_regular_file"))
+				return msg
+			}
+		}
+		if info, err := os.Stat(path); !editingConflict && !creating && err == nil && info.IsDir() {
 			msg.dir, msg.err = readIDEDirectory(screen.ctx, path, iphoneMode.Load())
 			return msg
 		}
@@ -204,7 +219,7 @@ func (m *Model) loadIDEFile(path string) tea.Cmd {
 			return msg
 		}
 		if err == nil {
-			if strings.EqualFold(filepath.Ext(path), ".csv") && disk.exists {
+			if !editingConflict && strings.EqualFold(filepath.Ext(path), ".csv") && disk.exists {
 				msg.table, msg.err = parseIDETable(screen.ctx, disk.text)
 			} else {
 				msg.buffer, msg.err = disk.openBuffer(limit)
@@ -330,6 +345,9 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		return m.handleIDEGitKey(key)
 	}
 	if key.Type == tea.KeyCtrlG && !key.Alt && !key.Paste {
+		if owner := m.gitConflictOwner(); owner != nil {
+			return m.returnToGitConflicts(owner)
+		}
 		return m.openIDEGit()
 	}
 	if s.creating && !s.pending {
@@ -518,7 +536,11 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 				}
 			}
 		} else {
+			owner := m.gitConflictOwner()
 			m.closeIDE()
+			if owner != nil {
+				return m.returnToGitConflicts(owner)
+			}
 		}
 		return nil
 	}
@@ -747,6 +769,9 @@ func (m *Model) renderIDE(width, height int) string {
 	case s.buffer != nil:
 		b := s.buffer
 		title = uiText("ide") + filepath.Base(b.path)
+		if m.gitConflictOwner() != nil {
+			title = fmt.Sprintf(uiText("ide_git_conflict_editor_title"), filepath.Base(b.path))
+		}
 		if b.dirty {
 			title += " ●"
 		}
@@ -778,6 +803,9 @@ func (m *Model) renderIDE(width, height int) string {
 			}
 		} else {
 			body = b.render(m.sty, width, rows, b.selection())
+			if m.gitConflictOwner() != nil {
+				footer = uiText("ide_git_conflict_editor_keys")
+			}
 		}
 	case s.browser != nil:
 		title, footer, body = m.renderIDEBrowser(s.browser, width, height-m.ideTabRows(height))

@@ -130,11 +130,20 @@ Press **Ctrl+G** in the IDE. In the file browser, the highlighted folder
 sets the starting location. Git opens the containing worktree. The editor
 and its execution view use the open file's folder.
 
-Use **Tab** or **1–4** to switch between Changes, History, Branches, and Remote.
-In History, **Enter** opens a commit's full diff. Merge commits are compared\nwith their first parent. Use **F** to choose an affected
+Click a tab or use **Tab**, **← / →**, or **1–4** to switch between Changes,
+History, Branches, and Remote. Changes opens with staged, unstaged, untracked,
+and clean tracked files together. Use **V** to cycle through the staged and
+unstaged filters. In the combined list, **S** stages and **U** unstages.
+
+In History, **Enter** opens a commit's full diff. Merge commits are compared
+with their first parent. Use **F** to choose an affected
 file, **[** and **]** to move between files, and **0** to return to the full diff.
-Changes supports staging, unstaging, and discarding selected changes. You can
-also commit, amend, or open \`.gitignore\` from that view.
+
+A conflicting merge opens a list of unresolved files. Press **Enter** on a
+text file to edit it in the IDE. Save with **Ctrl+S**, return to the list with
+**Ctrl+G**, and press **S** to stage the resolution. Open the conflict list
+again with **M** from Changes. Once the conflicts are resolved, press **C**
+in Changes to commit the merge.
 
 Use Remote to configure an HTTPS origin and enter its username and PAT in a
 masked form. Fedlite saves the credentials through the same keystore used for

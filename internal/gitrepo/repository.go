@@ -48,6 +48,7 @@ type Snapshot struct {
 	Branch          string
 	Head            string
 	Files           []File
+	CleanFiles      []File
 	Branches        []Branch
 	Commits         []Commit
 	MoreHistory     bool
@@ -178,6 +179,30 @@ func (r Repository) Snapshot(ctx context.Context, page int) (Snapshot, error) {
 		return s, gitError(out, err)
 	}
 	s.Files, s.FilesTruncated = parseStatus(out), limited
+	if !limited {
+		out, limited, err = r.run(ctx, "ls-files", "--cached", "-z")
+		if err != nil {
+			return s, gitError(out, err)
+		}
+		changed := make(map[string]bool, len(s.Files))
+		for _, file := range s.Files {
+			changed[file.Path] = true
+			if file.OldPath != "" {
+				changed[file.OldPath] = true
+			}
+		}
+		for {
+			path, rest, ok := strings.Cut(out, "\x00")
+			if !ok {
+				break
+			}
+			out = rest
+			if !changed[path] {
+				s.CleanFiles = append(s.CleanFiles, File{Path: path, Status: ' '})
+			}
+		}
+		s.FilesTruncated = limited
+	}
 	if out, err = r.read(ctx, "for-each-ref", "--format=%(HEAD)%00%(refname:short)", "refs/heads"); err != nil {
 		return s, err
 	}
@@ -380,6 +405,13 @@ func (r Repository) WorktreeDiff(ctx context.Context, files []File) (Diff, error
 }
 
 func (r Repository) SetAllStaged(ctx context.Context, stage bool, head string) error {
+	out, err := r.read(ctx, "diff", "--name-only", "--diff-filter=U", "-z")
+	if err != nil {
+		return err
+	}
+	if out != "" {
+		return errors.New(i18n.T("ide_git_resolve_before_bulk", "Resolve conflicts individually before staging or unstaging all files."))
+	}
 	switch {
 	case stage:
 		return r.Do(ctx, "add", "-A")
@@ -388,6 +420,27 @@ func (r Repository) SetAllStaged(ctx context.Context, stage bool, head string) e
 	default:
 		return r.Do(ctx, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ".")
 	}
+}
+
+func (r Repository) StageResolution(ctx context.Context, path string) error {
+	out, err := r.read(ctx, "diff", "--name-only", "--diff-filter=U", "-z", "--", path)
+	if err != nil {
+		return err
+	}
+	if out != path+"\x00" {
+		return errors.New(i18n.T("ide_git_conflict_stale", "This file is no longer listed as conflicted."))
+	}
+	out, truncated, err := r.run(ctx, "-c", "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent", "diff", "--no-ext-diff", "--no-textconv", "--check", "--", path)
+	if strings.Contains(out, "leftover conflict marker") {
+		return errors.New(i18n.T("ide_git_conflict_markers", "Remove the conflict markers and save before staging this resolution."))
+	}
+	if err != nil {
+		return gitError(out, err)
+	}
+	if truncated {
+		return errors.New(i18n.T("ide_git_conflict_check_incomplete", "Git could not finish checking this resolution."))
+	}
+	return r.Stage(ctx, []File{{Path: path}})
 }
 
 func (r Repository) Stage(ctx context.Context, files []File) error {
