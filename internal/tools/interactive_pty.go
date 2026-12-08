@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -37,7 +38,7 @@ func StartInteractivePTY(args, env []string, dir, teamDir string, width, height 
 		return nil, err
 	}
 	runnerEnv := append(buildTerminalEnv(teamDir), "TERM=vt100", "PYTHONUNBUFFERED=1")
-	cmd, err := startPTYCommand(terminal, args, dir, append(runnerEnv, env...))
+	cmd, err := startPTYCommand(terminal, args, dir, append(runnerEnv, env...), nil)
 	if err != nil {
 		_ = terminal.Close()
 		return nil, err
@@ -48,10 +49,26 @@ func StartInteractivePTY(args, env []string, dir, teamDir string, width, height 
 	return &InteractivePTY{Pty: terminal, cmd: cmd}, nil
 }
 
-func startPTYCommand(terminal gopty.Pty, args []string, dir string, env []string) (*gopty.Cmd, error) {
-	cmd := terminal.Command(args[0], args[1:]...)
+func startPTYCommand(terminal gopty.Pty, args []string, dir string, env []string, configure func(*gopty.Cmd)) (*gopty.Cmd, error) {
+	executable := args[0]
+	if runtime.GOOS == "windows" {
+		// go-pty uses CreateProcess directly and resolves a bare executable
+		// relative to Dir. Resolve PATH before passing the workspace as Dir.
+		resolved, err := exec.LookPath(executable)
+		if err != nil {
+			return nil, err
+		}
+		executable, err = filepath.Abs(resolved)
+		if err != nil {
+			return nil, err
+		}
+	}
+	cmd := terminal.Command(executable, args[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
+	if configure != nil {
+		configure(cmd)
+	}
 	if err := cmd.Start(); err != nil {
 		if runtime.GOOS == "android" {
 			return retryTermuxCommand(terminal, cmd, args[1:], err)

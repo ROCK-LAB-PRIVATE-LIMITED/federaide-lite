@@ -145,12 +145,18 @@ func clearTerminal() {
 // disagree on the cell width of a grapheme.
 type altScreenKeyboardOutput struct {
 	*os.File
-	inline bool
+	inline          bool
+	clearScrollback bool
 }
 
 func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 	switch s {
 	case ansi.SetAltScreenSaveCursorMode:
+		if out.clearScrollback {
+			if _, err := out.File.WriteString(ansi.EraseEntireDisplay); err != nil {
+				return 0, err
+			}
+		}
 		n, err := out.File.WriteString(s)
 		if err == nil {
 			_, err = out.File.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
@@ -275,7 +281,7 @@ func RunCLI(opts CLIOptions) {
 	}
 	inline := interactiveOutput && !useAltScreen
 	if interactiveOutput {
-		progOpts = append(progOpts, tea.WithOutput(altScreenKeyboardOutput{File: os.Stdout, inline: inline}))
+		progOpts = append(progOpts, tea.WithOutput(altScreenKeyboardOutput{File: os.Stdout, inline: inline, clearScrollback: iphoneMode.Load()}))
 		if model.chatViewport != nil && model.mouseOn {
 			progOpts = append(progOpts, tea.WithMouseCellMotion())
 		}

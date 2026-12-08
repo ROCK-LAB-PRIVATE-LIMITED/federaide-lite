@@ -174,11 +174,7 @@ func startTerminalSession(workspaceDir, teamDir, command string, before *termina
 	}
 	_ = p.Resize(120, 36)
 
-	args := []string{"sh", "-c", command}
-	if runtime.GOOS == "windows" {
-		args = []string{"cmd", "/C", command}
-	}
-	cmd, err := startPTYCommand(p, args, workspaceDir, buildTerminalEnv(teamDir))
+	cmd, err := startTerminalShell(p, command, workspaceDir, buildTerminalEnv(teamDir))
 	if err != nil {
 		_ = p.Close()
 		return nil, err
@@ -581,9 +577,9 @@ func ResumeTerminalCommand(
 		}
 		if promptTail == "" {
 			sess.mu.Lock()
-			allClean := sess.scrubSecrets(cleanTerminalBytes(sess.rawBuf.Bytes()))
+			raw := bytes.Clone(sess.rawBuf.Bytes())
 			sess.mu.Unlock()
-			promptTail = tailLines(allClean, 8)
+			promptTail = tailLines(sess.scrubSecrets(cleanTerminalBytes(raw)), 8)
 		}
 		if promptTail == "" {
 			promptTail = "(Command is waiting for user input)"
@@ -609,7 +605,7 @@ func ResumeTerminalCommand(
 		}
 		payload := userInput
 		if !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r") {
-			payload += "\n"
+			payload += terminalInputNewline()
 		}
 		if err := sess.writeInput([]byte(payload)); err != nil {
 			sess.terminate()
@@ -636,7 +632,7 @@ func ResumeTerminalCommand(
 		}
 		payload := input
 		if appendNewline && payload != "\x03" && !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r") {
-			payload += "\n"
+			payload += terminalInputNewline()
 		}
 		if logFn != nil {
 			logFn(fmt.Sprintf("Resuming %s with agent input", sid))
@@ -652,4 +648,11 @@ func ResumeTerminalCommand(
 	}
 
 	return sess.runUntilPausedOrExit(ctx, logFn, timeout)
+}
+
+func terminalInputNewline() string {
+	if runtime.GOOS == "windows" {
+		return "\r"
+	}
+	return "\n"
 }

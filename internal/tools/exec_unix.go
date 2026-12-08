@@ -24,8 +24,13 @@ import (
 	"os/exec"
 	"syscall"
 
+	gopty "github.com/aymanbagabas/go-pty"
 	"golang.org/x/sys/unix"
 )
+
+func startTerminalShell(terminal gopty.Pty, command, dir string, env []string) (*gopty.Cmd, error) {
+	return startPTYCommand(terminal, []string{"sh", "-c", command}, dir, env, nil)
+}
 
 func configureProcGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

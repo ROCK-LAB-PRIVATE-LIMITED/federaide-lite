@@ -35,8 +35,12 @@ func TestEmbeddingDownloadProgressAndPartialCache(t *testing.T) {
 
 	previousClient := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = previousClient })
-	configRequests, modelRequests := 0, 0
+	configRequests, modelRequests, vocabRequests := 0, 0, 0
 	http.DefaultClient = &http.Client{Transport: embeddingTransport(func(req *http.Request) (*http.Response, error) {
+		deadline, ok := req.Context().Deadline()
+		if left := time.Until(deadline); !ok || left < 59*time.Minute || left > time.Hour {
+			t.Errorf("embedding download deadline should allow one hour, got %v (deadline present: %t)", left, ok)
+		}
 		var body string
 		var length int64
 		status := http.StatusOK
@@ -53,6 +57,7 @@ func TestEmbeddingDownloadProgressAndPartialCache(t *testing.T) {
 				length++
 			}
 		case "/fixture/encoder/resolve/main/vocab.txt":
+			vocabRequests++
 			status = http.StatusServiceUnavailable
 		default:
 			return nil, fmt.Errorf("unexpected download %s", req.URL)
@@ -95,6 +100,10 @@ func TestEmbeddingDownloadProgressAndPartialCache(t *testing.T) {
 	}
 	if configRequests != 1 || modelRequests != 2 {
 		t.Fatalf("unexpected cache reuse, config requests %d, model requests %d", configRequests, modelRequests)
+	}
+	e.IndexMessage("Agent", "sess_fixture", 0, "Background indexing.", model, nil)
+	if vocabRequests != 2 {
+		t.Fatalf("background indexing did not attempt the missing model file, vocab requests %d", vocabRequests)
 	}
 	for _, event := range events {
 		if event.File == "pytorch_model.bin" && event.Index == 2 && event.Files == 4 &&

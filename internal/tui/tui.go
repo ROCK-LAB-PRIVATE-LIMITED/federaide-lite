@@ -95,6 +95,7 @@ type initialPromptMsg struct {
 type altScreenEnteredMsg struct{}
 type altScreenExitedMsg struct{ preserveChat bool }
 type clearScrollbackMsg struct{}
+type ideScreenClearedMsg struct{}
 
 // --- Inline State Machine ---
 
@@ -162,6 +163,7 @@ type Model struct {
 	altScreenPending        bool
 	altScreenExiting        bool
 	ideAltScreen            bool
+	ideClearPending         bool
 	pendingClearBeforeFlush bool
 	mouseOn                 bool
 	ideMouseCapture         bool
@@ -488,11 +490,8 @@ func (m *Model) Init() tea.Cmd {
 	if cmd := m.ensureAnimTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	if m.chatViewport == nil && m.overlay != overlayNone && !m.inAltScreen {
-		m.inAltScreen = true
-		m.altScreenPending = true
-		m.ideAltScreen = m.overlay == overlayIDE
-		cmds = append(cmds, tea.Sequence(tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} }))
+	if cmd := m.syncAltScreenCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	if strings.TrimSpace(m.initialPrompt) != "" {
 		p := m.initialPrompt
@@ -676,12 +675,6 @@ func (m *Model) syncAltScreenCmd() tea.Cmd {
 		m.altScreenPending = true
 		m.altScreenExiting = false
 		m.ideAltScreen = m.overlay == overlayIDE
-		if m.ideAltScreen {
-			return tea.Sequence(tea.ClearScreen, tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
-		}
-		if iphoneMode.Load() {
-			return tea.Sequence(func() tea.Msg { _, _ = os.Stdout.WriteString("\x1b[3J"); return clearScrollbackMsg{} }, tea.ClearScreen, tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
-		}
 		return tea.Sequence(tea.ClearScreen, tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} })
 	}
 	if m.overlay == overlayNone && m.inAltScreen {
@@ -803,6 +796,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	previousCount, previousExpanded, previousTheme := len(m.items), m.expanded, m.sty.ThemeName
 	previousActivityRows := m.activityRows()
+	previousIDEView := m.iphoneIDEView()
 	_, cmd := m.updateInner(msg)
 	if m.chatViewport != nil {
 		m.updateChatViewport(msg, previousCount, previousExpanded, previousTheme)
@@ -816,7 +810,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	probe := false
 	switch msg.(type) {
 	case tea.KeyMsg, tea.MouseMsg, tea.WindowSizeMsg, openIDEShortcutMsg,
-		altScreenEnteredMsg, altScreenExitedMsg, logMsg, clearToastMsg, providerRetryMsg, embeddingDownloadMsg,
+		altScreenEnteredMsg, altScreenExitedMsg, ideScreenClearedMsg, logMsg, clearToastMsg, providerRetryMsg, embeddingDownloadMsg,
 		ideOpenedMsg, ideBrowserExpandMsg, ideClipboardMsg, ideExternalMsg, ideSearchMsg, mcpPanelDoneMsg,
 		confirmReqMsg, clarifyReqMsg, toolResultMsg, toolErrorMsg, reindexDoneMsg, aiEndMsg, turnEndMsg, react.SubagentProgress:
 		probe = true
@@ -826,6 +820,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var seq []tea.Cmd
 	if altCmd != nil {
 		seq = append(seq, altCmd)
+	}
+	if next := m.iphoneIDEView(); previousIDEView != nil && next != nil && next != previousIDEView && !m.altScreenPending && !m.ideClearPending {
+		m.ideClearPending = true
+		seq = append(seq, tea.Sequence(tea.ClearScreen, func() tea.Msg { return ideScreenClearedMsg{} }))
 	}
 	if flushCmd != nil {
 		seq = append(seq, flushCmd)
@@ -1106,6 +1104,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clearScrollbackMsg:
+		return m, nil
+
+	case ideScreenClearedMsg:
+		m.ideClearPending = false
 		return m, nil
 
 	case altScreenExitedMsg:
@@ -3104,6 +3106,9 @@ func (m *Model) View() string {
 		return m.renderChatViewport()
 	}
 	if m.overlay != overlayNone {
+		if iphoneMode.Load() && m.overlay == overlayIDE && (m.altScreenPending || m.ideClearPending) {
+			return ""
+		}
 		if m.altScreenPending {
 			return m.renderBottomArea()
 		}

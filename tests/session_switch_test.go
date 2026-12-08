@@ -165,6 +165,11 @@ func TestChatSwitchIsolatesInFlightTurn(t *testing.T) {
 			if _, queued, _, _ := o.AgentTurnStatus(); len(queued) != 1 || queued[0] != mira.Name {
 				t.Fatalf("expected a queued handoff, got %v", queued)
 			}
+			for _, prompt := range []string{"@Mira queued addition from the old turn", "@Rita follow-up from the old turn"} {
+				if err := o.SubmitPrompt(prompt); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			if tc.abortFirst {
 				o.Abort()
@@ -202,7 +207,7 @@ func TestChatSwitchIsolatesInFlightTurn(t *testing.T) {
 			if tc.restore == "other" {
 				want = []string{saved}
 			}
-			reject := []string{oldText, oldTool, "Dispatch a late task", "read-old"}
+			reject := []string{oldText, oldTool, "Dispatch a late task", "read-old", "queued addition from the old turn", "follow-up from the old turn"}
 			if tc.restore != "same" {
 				reject = append(reject, "original request")
 			}

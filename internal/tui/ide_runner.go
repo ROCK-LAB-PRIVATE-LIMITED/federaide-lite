@@ -84,11 +84,26 @@ func effectiveDefaultIDERunConfig(language, team string) ideRunConfig {
 	cfg := defaultIDERunConfig(language)
 	switch language {
 	case "python":
-		bin, name := "bin", "python"
 		if runtime.GOOS == "windows" {
-			bin, name = "Scripts", "python.exe"
+			if info, err := os.Stat(filepath.Join(team, "defaultVenv", "Scripts", "python.exe")); err == nil && !info.IsDir() {
+				return cfg
+			}
+			python, pythonErr := exec.LookPath("python.exe")
+			// Prefer an installed interpreter, then the launcher over a
+			// WindowsApps alias that may only open the Store.
+			if pythonErr == nil && !strings.EqualFold(filepath.Base(filepath.Dir(python)), "WindowsApps") {
+				return cfg
+			}
+			if _, err := exec.LookPath("py.exe"); err == nil {
+				cfg.Executable = "py.exe"
+			} else if pythonErr != nil {
+				if _, err := exec.LookPath("python3.exe"); err == nil {
+					cfg.Executable = "python3.exe"
+				}
+			}
+			return cfg
 		}
-		python := filepath.Join(team, "defaultVenv", bin, name)
+		python := filepath.Join(team, "defaultVenv", "bin", "python")
 		if _, err := os.Stat(python); err != nil {
 			if _, err := exec.LookPath("python3"); err == nil {
 				cfg.Executable = "python3"
@@ -126,7 +141,12 @@ func loadIDERunConfigs() (map[string]ideRunConfig, error) {
 
 func ideShell() (args []string, powershell bool, err error) {
 	if runtime.GOOS == "windows" {
-		return []string{"powershell.exe", "-NoLogo", "-NoProfile"}, true, nil
+		for _, name := range []string{"powershell.exe", "pwsh.exe"} {
+			if shell, err := exec.LookPath(name); err == nil {
+				return []string{shell, "-NoLogo", "-NoProfile"}, true, nil
+			}
+		}
+		return nil, false, errors.New(uiText("no_interactive_shell_found"))
 	}
 	if shell := os.Getenv("SHELL"); shell != "" {
 		if shell, err := exec.LookPath(shell); err == nil {

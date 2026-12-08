@@ -720,6 +720,45 @@ func (m *Model) finishIDEClipboard(msg ideClipboardMsg) {
 	}
 }
 
+// Clear on navigation, without erasing the screen for cursor moves and ticks.
+func (m *Model) iphoneIDEView() any {
+	s := m.ide
+	if !iphoneMode.Load() || m.overlay != overlayIDE || s == nil {
+		return nil
+	}
+	switch {
+	case s.git != nil:
+		g := s.git
+		return struct {
+			screen                  *ideGit
+			tab                     ideGitTab
+			detail                  *ideGitDetail
+			form                    *ideGitForm
+			confirm                 *ideGitConfirmation
+			picker, conflicts, busy bool
+			allChanges, staged      bool
+		}{g, g.tab, g.detail, g.form, g.confirm, g.detail != nil && g.detail.picking, g.resolving, g.busy, g.allChanges, g.staged}
+	case s.creating:
+		return &s.path
+	case s.inExecution():
+		return s.terminal
+	case s.showingDiff():
+		return s.change
+	case s.search != nil:
+		return s.search
+	case s.jump != nil:
+		return s.jump
+	case s.table != nil:
+		return s.table
+	case s.buffer != nil:
+		return s.buffer
+	case s.browser != nil:
+		return s.browser.dir
+	default:
+		return s
+	}
+}
+
 func (m *Model) renderIDE(width, height int) string {
 	s := m.ide
 	if s.git != nil {

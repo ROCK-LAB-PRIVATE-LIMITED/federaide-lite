@@ -131,8 +131,8 @@ sets the starting location. Git opens the containing worktree. The editor
 and its execution view use the open file's folder.
 
 Click a tab or use **Tab**, **← / →**, or **1–4** to switch between Changes,
-History, Branches, and Remote. Changes opens with staged, unstaged, untracked,
-and clean tracked files together. Use **V** to cycle through the staged and
+History, Branches, and Remote. Changes opens with staged, unstaged, and
+untracked files together. Use **V** to cycle through the staged and
 unstaged filters. In the combined list, **S** stages and **U** unstages.
 
 In History, **Enter** opens a commit's full diff. Merge commits are compared

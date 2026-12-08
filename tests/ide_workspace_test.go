@@ -323,6 +323,14 @@ func TestIPhoneIDEKeepsOpenFileAndChatSummary(t *testing.T) {
 	sendIDEWorkspaceText(p, "/ide phone.txt")
 	press(tea.KeyEnter)
 	capture.waitFor(t, "old content")
+	startGit := len(capture.contents())
+	press(tea.KeyCtrlG)
+	gitOutput := capture.waitForAfter(t, "Git  ", startGit)
+	if transition := gitOutput[startGit:]; !strings.Contains(transition, ansi.EraseEntireScreen) {
+		t.Fatalf("opening Git from the iPhone editor did not clear the screen: %q", transition)
+	}
+	press(tea.KeyCtrlG)
+	capture.waitForAfter(t, "old content", len(gitOutput))
 	hooks.OnToolCall(agent.Name, agent.Color, "run_terminal_command", nil)
 	if err := os.WriteFile(path, []byte("new content\n"), 0600); err != nil {
 		t.Fatal(err)

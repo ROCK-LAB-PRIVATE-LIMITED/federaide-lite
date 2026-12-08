@@ -23,7 +23,20 @@ package tools
 import (
 	"os/exec"
 	"strconv"
+	"syscall"
+
+	gopty "github.com/aymanbagabas/go-pty"
 )
+
+func startTerminalShell(terminal gopty.Pty, command, dir string, env []string) (*gopty.Cmd, error) {
+	return startPTYCommand(terminal, []string{"cmd.exe"}, dir, env, func(cmd *gopty.Cmd) {
+		// cmd.exe uses its own parsing for /C. /S strips the outer quotes
+		// and leaves quotes inside the supplied shell command intact.
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CmdLine: syscall.EscapeArg(cmd.Path) + ` /D /S /C "` + command + `"`,
+		}
+	})
+}
 
 func configureProcGroup(_ *exec.Cmd) {}
 

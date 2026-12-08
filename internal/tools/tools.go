@@ -371,25 +371,33 @@ func buildTerminalEnv(teamDir string) []string {
 	defaultVenv := filepath.Join(teamDir, "defaultVenv")
 	if info, err := os.Stat(defaultVenv); err == nil && info.IsDir() {
 		binSub := "bin"
-		if runtime.GOOS == "windows" {
+		windows := runtime.GOOS == "windows"
+		if windows {
 			binSub = "Scripts"
+		}
+		envKey := func(key string) string {
+			if windows {
+				return strings.ToUpper(key)
+			}
+			return key
 		}
 		venvBin := filepath.Join(defaultVenv, binSub)
 		updated := make([]string, 0, len(env)+2)
 		var hostVenv string
 		for _, kv := range env {
-			if strings.HasPrefix(kv, "VIRTUAL_ENV=") {
-				hostVenv = strings.TrimPrefix(kv, "VIRTUAL_ENV=")
+			key, value, _ := strings.Cut(kv, "=")
+			switch envKey(key) {
+			case "VIRTUAL_ENV":
+				hostVenv = value
 				continue
-			}
-			if strings.HasPrefix(kv, "UV_ACTIVE=") {
+			case "UV_ACTIVE":
 				continue
 			}
 			updated = append(updated, kv)
 		}
 		for i, kv := range updated {
-			if strings.HasPrefix(kv, "PATH=") {
-				curPath := strings.TrimPrefix(kv, "PATH=")
+			key, curPath, _ := strings.Cut(kv, "=")
+			if envKey(key) == "PATH" {
 				parts := filepath.SplitList(curPath)
 				var filtered []string
 				hostBin := ""
@@ -397,7 +405,8 @@ func buildTerminalEnv(teamDir string) []string {
 					hostBin = filepath.Clean(filepath.Join(hostVenv, binSub))
 				}
 				for _, p := range parts {
-					if hostBin != "" && filepath.Clean(p) == hostBin {
+					path := filepath.Clean(p)
+					if hostBin != "" && (path == hostBin || windows && strings.EqualFold(path, hostBin)) {
 						continue
 					}
 					filtered = append(filtered, p)

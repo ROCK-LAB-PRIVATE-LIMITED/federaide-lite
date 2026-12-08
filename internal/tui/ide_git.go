@@ -33,7 +33,6 @@ type ideGit struct {
 	cursor         [gitTabCount]int
 	page           int
 	allChanges     bool
-	allFiles       []gitrepo.File
 	staged         bool
 	resolving      bool
 	conflicts      []gitrepo.File
@@ -175,7 +174,6 @@ func (m *Model) finishIDEGit(msg ideGitResult) tea.Cmd {
 	if msg.snapshot != nil {
 		hadConflicts := len(g.conflicts) > 0
 		g.snapshot, g.page = *msg.snapshot, msg.page
-		g.allFiles = slices.Concat(g.snapshot.Files, g.snapshot.CleanFiles)
 		g.conflicts = nil
 		for _, file := range g.snapshot.Files {
 			if file.Status == 'U' {
@@ -224,7 +222,7 @@ func (m *Model) finishIDEGit(msg ideGitResult) tea.Cmd {
 
 func (g *ideGit) changeFiles() []gitrepo.File {
 	if g.allChanges {
-		return g.allFiles
+		return g.snapshot.Files
 	}
 	var files []gitrepo.File
 	for _, f := range g.snapshot.Files {
@@ -478,9 +476,6 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 				if file.Status == 'U' {
 					return m.openGitConflict(file)
 				}
-				if file.Status == ' ' {
-					return g.openDiff(ideGitDetail{files: []gitrepo.File{file}, file: 1}, false)
-				}
 				diffFiles := gitDiffFiles(files, file.Staged)
 				return g.openDiff(ideGitDetail{files: diffFiles, file: slices.Index(diffFiles, file) + 1, staged: file.Staged}, false)
 			}
@@ -498,7 +493,7 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 		case "s", "u":
 			unstage := key.String() == "u" || g.staged
 			selected := g.selectedChanges(files, file, selected)
-			selected = slices.DeleteFunc(selected, func(f gitrepo.File) bool { return f.Status == ' ' || f.Status == 'U' || f.Staged != unstage })
+			selected = slices.DeleteFunc(selected, func(f gitrepo.File) bool { return f.Status == 'U' || f.Staged != unstage })
 			if len(selected) != 0 {
 				head := g.snapshot.Head
 				return g.mutate(func(ctx context.Context) error {
@@ -510,7 +505,7 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 			}
 		case "x":
 			if !g.staged {
-				selected := slices.DeleteFunc(g.selectedChanges(files, file, selected), func(f gitrepo.File) bool { return f.Status == ' ' || f.Status == 'U' || f.Staged })
+				selected := slices.DeleteFunc(g.selectedChanges(files, file, selected), func(f gitrepo.File) bool { return f.Status == 'U' || f.Staged })
 				if len(selected) == 0 {
 					return nil
 				}
@@ -565,7 +560,7 @@ func (m *Model) handleIDEGitKey(key tea.KeyMsg) tea.Cmd {
 func gitDiffFiles(files []gitrepo.File, staged bool) []gitrepo.File {
 	var out []gitrepo.File
 	for _, file := range files {
-		if file.Staged == staged && file.Status != 'U' && file.Status != ' ' {
+		if file.Staged == staged && file.Status != 'U' {
 			out = append(out, file)
 		}
 	}

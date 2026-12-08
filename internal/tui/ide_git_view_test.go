@@ -1,13 +1,52 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/gitrepo"
 )
+
+func TestGitChangedFilenameUsesGreenForegroundOnly(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
+	m := Model{sty: LoadTheme("tokyo-night")}
+	sample := lipgloss.NewStyle().Foreground(lipgloss.Color("#62D697")).Render("sample")
+	green, _, _ := strings.Cut(sample, "sample")
+	for _, status := range []byte{'A', 'D', 'M', 'R'} {
+		line := m.renderGitChange(gitrepo.File{Path: "changed.txt", Status: status, Staged: true}, true, true, 80)
+		if green == "" || !strings.HasPrefix(line, green) || strings.Contains(line, "\x1b[48;") {
+			t.Fatalf("changed file %c should have green text without a background: %q", status, line)
+		}
+	}
+}
+
+func TestAlternateScreenOutputClearsIPhoneScrollbackBeforeEntering(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terminal-output")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	out := altScreenKeyboardOutput{File: file, inline: true, clearScrollback: true}
+	if _, err := out.WriteString(ansi.SetAltScreenSaveCursorMode); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), ansi.EraseEntireDisplay+ansi.SetAltScreenSaveCursorMode) {
+		t.Fatalf("iPhone terminal did not clear saved chat before switching screens: %q", raw)
+	}
+}
 
 func TestGitSelectedFilenameScrolls(t *testing.T) {
 	const width = 34

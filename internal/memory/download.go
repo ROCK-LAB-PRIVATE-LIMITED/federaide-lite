@@ -14,6 +14,8 @@ import (
 	"github.com/nlpodyssey/cybertron/pkg/models"
 )
 
+const embeddingModelDownloadTimeout = 3600 * time.Second
+
 // EmbeddingDownload reports progress for one file in a local model download.
 // A negative Total means the server did not provide a content length.
 type EmbeddingDownload struct {
@@ -28,6 +30,8 @@ type EmbeddingDownload struct {
 // cache. Fetch missing files here so the application can report real bytes
 // and cancel network requests without changing the global HTTP client.
 func (e *Engine) downloadEmbeddingModel(ctx context.Context, model string) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, embeddingModelDownloadTimeout)
+	defer cancel()
 	if !filepath.IsLocal(model) {
 		return fmt.Errorf("invalid embedding model name %q", model)
 	}

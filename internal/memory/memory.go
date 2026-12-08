@@ -36,7 +36,6 @@ import (
 	"time"
 
 	"github.com/neurosnap/sentences"
-	"github.com/neurosnap/sentences/english"
 	"github.com/nlpodyssey/cybertron/pkg/tasks"
 	"github.com/nlpodyssey/cybertron/pkg/tasks/textencoding"
 	"github.com/rs/zerolog"
@@ -397,27 +396,29 @@ type SearchMatch struct {
 }
 
 type Engine struct {
-	dbMu       sync.Mutex
-	conn       *sql.DB
-	dbPath     string
-	keystore   *config.Keystore
-	httpClient *http.Client
-	encodeMu   sync.Mutex
-	modelsDir  string
-	encoders   map[string]textencoding.Interface
-	sentTok    *sentences.DefaultSentenceTokenizer
-	onDownload func(EmbeddingDownload)
+	dbMu        sync.Mutex
+	conn        *sql.DB
+	dbPath      string
+	keystore    *config.Keystore
+	httpClient  *http.Client
+	encodeMu    sync.Mutex
+	encoderLoad chan struct{}
+	modelsDir   string
+	encoders    map[string]textencoding.Interface
+	sentTok     *sentences.DefaultSentenceTokenizer
+	onDownload  func(EmbeddingDownload)
 }
 
 func NewEngine(dbPath string, ks *config.Keystore, onDownload func(EmbeddingDownload)) (*Engine, error) {
 	modelsDir := filepath.Join(config.SysDir(), "models")
 	_ = os.MkdirAll(modelsDir, 0o755)
 	e := &Engine{
-		keystore:   ks,
-		httpClient: &http.Client{Timeout: 45 * time.Second},
-		modelsDir:  modelsDir,
-		onDownload: onDownload,
-		encoders:   map[string]textencoding.Interface{},
+		keystore:    ks,
+		httpClient:  &http.Client{Timeout: 45 * time.Second},
+		encoderLoad: make(chan struct{}, 1),
+		modelsDir:   modelsDir,
+		onDownload:  onDownload,
+		encoders:    map[string]textencoding.Interface{},
 	}
 	if err := e.Reconnect(dbPath); err != nil {
 		return nil, err
@@ -536,18 +537,19 @@ func (e *Engine) getEncoder(ctx context.Context, modelName string) (textencoding
 		modelName = "sentence-transformers/all-MiniLM-L6-v2"
 	}
 
-	e.encodeMu.Lock()
-	defer e.encodeMu.Unlock()
+	// Serialize cache preparation without holding the tokenizer/encoding lock.
+	select {
+	case e.encoderLoad <- struct{}{}:
+		defer func() { <-e.encoderLoad }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if enc, ok := e.encoders[modelName]; ok {
 		return enc, nil
-	}
-	if e.sentTok == nil {
-		tok, err := english.NewSentenceTokenizer(nil)
-		if err != nil {
-			return nil, err
-		}
-		e.sentTok = tok
 	}
 
 	if err := e.downloadEmbeddingModel(ctx, modelName); err != nil {
@@ -694,8 +696,19 @@ func cosineSimilarity(a, b []float64) float64 {
 
 func (e *Engine) IndexMessage(agentName, sessionID string, messageIdx int, text, modelName string, affectSnapshot *affect.AffectSnapshot) {
 	defer debuglog.RecoverWorker("memory.IndexMessage")
-	if !e.CanEmbed() {
+	if !e.CanEmbed() || strings.TrimSpace(text) == "" || strings.HasPrefix(sessionID, "sess_nomem_") {
 		return
+	}
+	provider, resolvedModel, _, _, _, _ := e.resolveEmbeddingConfig(modelName)
+	if provider == "local" {
+		// Prepare the model before starting the short per-message deadline.
+		ctx, cancel := context.WithTimeout(context.Background(), embeddingModelDownloadTimeout)
+		_, err := e.getEncoder(ctx, resolvedModel)
+		cancel()
+		if err != nil {
+			debuglog.Log("memory.IndexMessage failed agent=%s session=%s idx=%d err=%s", agentName, sessionID, messageIdx, debuglog.CompactErr(err))
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

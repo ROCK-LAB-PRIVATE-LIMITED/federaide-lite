@@ -177,13 +177,16 @@ func TestIDEGitLandingTabsAndMergeResolution(t *testing.T) {
 	p.Send(tea.WindowSizeMsg{Width: 100, Height: 24})
 	typeText("/ide")
 	press(tea.KeyEnter)
-	capture.waitFor(t, "conflict.txt")
+	browser := capture.waitFor(t, "conflict.txt")
 	press(tea.KeyCtrlG)
 	capture.waitFor(t, "All changes")
 	capture.waitFor(t, "Staged")
 	capture.waitFor(t, "Unstaged")
 	capture.waitFor(t, "Untracked")
-	capture.waitFor(t, "Tracked  clean.txt")
+	changes := capture.waitForAfter(t, "Untracked  new.txt", len(browser))
+	if strings.Contains(changes[len(browser):], "clean.txt") {
+		t.Fatal("Git Changes listed a clean tracked file")
+	}
 	git("stash", "push", "-m", "Stage and status fixture")
 	// Click the wrapped Remote tab, then use the keyboard to reach History.
 	p.Send(tea.WindowSizeMsg{Width: 34, Height: 20})

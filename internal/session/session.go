@@ -489,13 +489,27 @@ type ToolCallRecord struct {
 }
 
 type ToolOutputRecord struct {
-	Name              string `json:"name"`
-	Content           string `json:"content"`
-	CompressedContent string `json:"compressed_content,omitempty"`
-	ToolCallID        string `json:"tool_call_id,omitempty"`
-	GlobalID          int64  `json:"global_id,omitempty"`
-	Timestamp         string `json:"timestamp,omitempty"`
-	Args              string `json:"args,omitempty"`
+	Name              string   `json:"name"`
+	Content           string   `json:"content"`
+	CompressedContent string   `json:"compressed_content,omitempty"`
+	ToolCallID        string   `json:"tool_call_id,omitempty"`
+	GlobalID          int64    `json:"global_id,omitempty"`
+	Timestamp         string   `json:"timestamp,omitempty"`
+	Args              string   `json:"args,omitempty"`
+	UserRemarks       []string `json:"user_remarks,omitempty"`
+}
+
+func AppendToolRemarks(output string, remarks []string) string {
+	if len(remarks) == 0 {
+		return output
+	}
+	var text strings.Builder
+	text.WriteString(output)
+	for _, remark := range remarks {
+		text.WriteString("\nDuring this, the user remarked: ")
+		text.WriteString(remark)
+	}
+	return text.String()
 }
 
 type HistoryMessage struct {
@@ -504,6 +518,7 @@ type HistoryMessage struct {
 	ToolCalls      []ToolCallRecord       `json:"tool_calls,omitempty"`
 	ToolOutputs    []ToolOutputRecord     `json:"tool_outputs,omitempty"`
 	AffectSnapshot *affect.AffectSnapshot `json:"affect_snapshot,omitempty"`
+	Targeted       bool                   `json:"targeted,omitempty"`
 }
 
 var (
@@ -671,6 +686,25 @@ func (sm *SessionManager) SetHistory(agentName string, hist []HistoryMessage) {
 	sm.saveSessionLocked(agentName)
 }
 
+// AppendTargetedUserMessage records a queued prompt only in its recipient's
+// history. The timestamp distinguishes repeated text during checkpoint sync.
+func (sm *SessionManager) AppendTargetedUserMessage(agentName, text string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if !sm.IsCurrent() {
+		return
+	}
+	history, ok := sm.activeSessions[agentName]
+	if !ok {
+		return
+	}
+	timestamp := time.Now().Format("15:04:05.000000000")
+	sm.activeSessions[agentName] = append(history, HistoryMessage{
+		Role: "human", Content: "[Time: " + timestamp + "]\n" + text, Targeted: true,
+	})
+	sm.saveSessionLocked(agentName)
+}
+
 func (sm *SessionManager) UpdateSystemPrompt(agentName, newPrompt string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -824,7 +858,7 @@ func (sm *SessionManager) syncHistoryDelta(srcName string, srcHist []HistoryMess
 	}
 
 	for _, msg := range srcHist[startIdx:] {
-		if msg.Role == "system" || strings.Contains(msg.Content, "[SYSTEM HISTORICAL RECALL SUMMARY]") {
+		if msg.Targeted || msg.Role == "system" || strings.Contains(msg.Content, "[SYSTEM HISTORICAL RECALL SUMMARY]") {
 			continue
 		}
 		if msg.Role == "ai" {

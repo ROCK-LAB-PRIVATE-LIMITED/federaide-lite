@@ -2,12 +2,16 @@ package tui
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -46,12 +50,21 @@ func startIDETerminal(ctx context.Context, path, team string, width, height int)
 	if err != nil {
 		return nil, err
 	}
+	if powershell {
+		// Start the file before PowerShell reads interactive keystrokes.
+		// EncodedCommand takes a UTF-16LE command string.
+		var encoded []byte
+		for _, unit := range utf16.Encode([]rune(command)) {
+			encoded = binary.LittleEndian.AppendUint16(encoded, unit)
+		}
+		shell = append(shell, "-NoExit", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	}
 	proc, err := tools.StartInteractivePTY(shell, env, filepath.Dir(path), team, width, height)
 	if err != nil {
 		if temp != "" {
 			_ = os.RemoveAll(temp)
 		}
-		return nil, err
+		return nil, fmt.Errorf(uiText("ide_execution_start_failed"), err)
 	}
 	rows, columns := ideOutputRows, ideOutputLine
 	if iphoneMode.Load() {
@@ -84,8 +97,10 @@ func startIDETerminal(ctx context.Context, path, team string, width, height int)
 	go func() {
 		// Let the shell run the file as a foreground job and keep its prompt
 		// available when that job exits.
-		if _, err := proc.Write([]byte(command + "\r")); err != nil {
-			return
+		if !powershell {
+			if _, err := proc.Write([]byte(command + "\r")); err != nil {
+				return
+			}
 		}
 		for {
 			select {

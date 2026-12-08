@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -105,6 +106,10 @@ func BuildToolRegistry(
 ) *ToolRegistry {
 	reg := &ToolRegistry{
 		entries: map[string]ToolEntry{},
+	}
+	terminalDescription := "Executes a shell command in a PTY in the workspace root with live output streaming. If the command stalls for timeout_seconds (default 600s) or prompts for input, it pauses and returns a Session ID so you can respond, wait with a custom timeout_seconds, or defer to the user via resume_terminal_command."
+	if runtime.GOOS == "windows" {
+		terminalDescription += " " + i18n.T("terminal_windows_shell_syntax", "On Windows this tool runs commands in cmd.exe. Use Command Prompt syntax, or explicitly invoke PowerShell if needed.")
 	}
 
 	logForAgent := func(msg string) {
@@ -688,7 +693,7 @@ func BuildToolRegistry(
 				Type: "function",
 				Function: llm.FunctionDefinition{
 					Name:        "run_terminal_command",
-					Description: "Executes a shell command in a PTY in the workspace root with live output streaming. If the command stalls for timeout_seconds (default 600s) or prompts for input, it pauses and returns a Session ID so you can respond, wait with a custom timeout_seconds, or defer to the user via resume_terminal_command.",
+					Description: terminalDescription,
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -1046,10 +1051,16 @@ func (r *Runner) putCheckpoint(threadID string, step int, messages []llm.Message
 }
 
 func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string) (RunResult, error) {
-	return r.ForSession(r.sm.Scope()).run(ctx, agent, mode, overrideThreadID, incomingPrompt, "")
+	return r.RunWithToolInput(ctx, agent, mode, overrideThreadID, incomingPrompt, nil)
 }
 
-func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string, firstProviderFailure string) (RunResult, error) {
+// RunWithToolInput notifies the caller at the boundaries of each tool. On
+// completion the caller can return user remarks addressed to this agent.
+func (r *Runner) RunWithToolInput(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID, incomingPrompt string, toolInput func(bool) []string) (RunResult, error) {
+	return r.ForSession(r.sm.Scope()).run(ctx, agent, mode, overrideThreadID, incomingPrompt, "", toolInput)
+}
+
+func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string, firstProviderFailure string, toolInput func(bool) []string) (RunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return RunResult{Aborted: true}, err
 	}
@@ -1384,6 +1395,9 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				for _, tc := range resp.ToolCalls {
 					tName := tc.Function.Name
 					parsedArgs, parseErr := tc.ParseArgsStrict()
+					if toolInput != nil {
+						toolInput(true)
+					}
 
 					var rawOut string
 					func() {
@@ -1427,6 +1441,9 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 						Content:    rawOut,
 					}
 					if tName == commonSkillsTool {
+						if toolInput != nil {
+							toolMsg.Content = session.AppendToolRemarks(toolMsg.Content, toolInput(false))
+						}
 						activeMessages = append(activeMessages, toolMsg)
 						if r.hooks != nil {
 							summary, _, _ := strings.Cut(rawOut, "\n")
@@ -1454,11 +1471,16 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 						}
 					}
 
+					var remarks []string
+					if toolInput != nil {
+						remarks = toolInput(false)
+					}
 					outRec := session.ToolOutputRecord{
 						Name:              tName,
 						Content:           rawOut,
 						CompressedContent: compressedContent,
 						ToolCallID:        tc.ID,
+						UserRemarks:       remarks,
 					}
 					collectedOutputs = append(collectedOutputs, outRec)
 					if emotionsActive && !session.PrivateInternalTools[tName] {
@@ -1491,7 +1513,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 						r.hooks.OnToolResult(agent.Name, agent.Color, tName, summary)
 					}
 
-					toolMsg.Content = contextContent
+					toolMsg.Content = session.AppendToolRemarks(contextContent, remarks)
 					activeMessages = append(activeMessages, toolMsg)
 				}
 
@@ -1616,7 +1638,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					r.hooks.OnLog(agent.Name, i18n.T("log_state_recovery", "State Corruption or API Error Detected. Performing Automated Recovery..."))
 				}
 				newThread := fmt.Sprintf("%s_rst_%d", threadID, time.Now().Unix())
-				return r.run(ctx, provider, mode, newThread, incomingPrompt, firstProviderFailure)
+				return r.run(ctx, provider, mode, newThread, incomingPrompt, firstProviderFailure, toolInput)
 			}
 			debuglog.Log("react.Run failed agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
 			_ = r.sm.WhileCurrent(func() error { return r.db.DeleteThreadCheckpoints(threadID) })
@@ -1799,6 +1821,7 @@ func hydrateMessages(history []session.HistoryMessage, isVisionCapable bool, hoo
 						if toolContent == "" {
 							toolContent = out.Content
 						}
+						toolContent = session.AppendToolRemarks(toolContent, out.UserRemarks)
 						msgs = append(msgs, llm.Message{
 							Role:       llm.RoleTool,
 							Name:       tc.Name,

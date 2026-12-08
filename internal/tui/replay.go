@@ -135,6 +135,11 @@ func (m *Model) replayChat(scrollToBottom bool) {
 
 	agColor, agModel := m.agentMeta(owner)
 	newItems := m.initialChatItems()
+	appendRemarks := func(remarks []string) {
+		for _, remark := range remarks {
+			newItems = append(newItems, &UserMsgItem{Author: uName, Color: uColor, Text: cleanReplayUserAttachments(remark)})
+		}
+	}
 
 	for idx := 0; idx < len(hist); idx++ {
 		hm := hist[idx]
@@ -149,7 +154,7 @@ func (m *Model) replayChat(scrollToBottom bool) {
 				var matched *session.ToolOutputRecord
 				for j, out := range pending {
 					if (tc.ID != "" && out.ToolCallID == tc.ID) || (tc.ID == "" && out.Name == tc.Name) {
-						matched = &pending[j]
+						matched = &out
 						pending = append(pending[:j], pending[j+1:]...)
 						break
 					}
@@ -171,6 +176,9 @@ func (m *Model) replayChat(scrollToBottom bool) {
 					tcItem.Status = ToolStatusCanceled
 				}
 				newItems = append(newItems, tcItem)
+				if matched != nil {
+					appendRemarks(matched.UserRemarks)
+				}
 			}
 			for _, out := range pending {
 				rawOut := out.Content
@@ -183,6 +191,7 @@ func (m *Model) replayChat(scrollToBottom bool) {
 				tcItem.Summary = scrubReplayText(rawOut)
 				tcItem.Status = replayToolStatus(rawOut)
 				newItems = append(newItems, tcItem)
+				appendRemarks(out.UserRemarks)
 			}
 
 			cleanAI := affect.StripAffectTags(hm.Content)

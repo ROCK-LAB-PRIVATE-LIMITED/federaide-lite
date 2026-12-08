@@ -68,6 +68,9 @@ func EstimateHistoryTokens(history []session.HistoryMessage, agent config.AgentC
 			} else {
 				totalChars += len(out.Content)
 			}
+			for _, remark := range out.UserRemarks {
+				totalChars += len(remark)
+			}
 		}
 	}
 	return float64(totalChars) / charPerTok
@@ -425,6 +428,7 @@ func CompressHistory(
 			if c == "" {
 				c = out.Content
 			}
+			c = session.AppendToolRemarks(c, out.UserRemarks)
 			tName := out.Name
 			if tName == "" {
 				tName = "Unknown"

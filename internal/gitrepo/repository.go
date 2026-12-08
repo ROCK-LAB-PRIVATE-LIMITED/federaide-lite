@@ -48,7 +48,6 @@ type Snapshot struct {
 	Branch          string
 	Head            string
 	Files           []File
-	CleanFiles      []File
 	Branches        []Branch
 	Commits         []Commit
 	MoreHistory     bool
@@ -179,30 +178,6 @@ func (r Repository) Snapshot(ctx context.Context, page int) (Snapshot, error) {
 		return s, gitError(out, err)
 	}
 	s.Files, s.FilesTruncated = parseStatus(out), limited
-	if !limited {
-		out, limited, err = r.run(ctx, "ls-files", "--cached", "-z")
-		if err != nil {
-			return s, gitError(out, err)
-		}
-		changed := make(map[string]bool, len(s.Files))
-		for _, file := range s.Files {
-			changed[file.Path] = true
-			if file.OldPath != "" {
-				changed[file.OldPath] = true
-			}
-		}
-		for {
-			path, rest, ok := strings.Cut(out, "\x00")
-			if !ok {
-				break
-			}
-			out = rest
-			if !changed[path] {
-				s.CleanFiles = append(s.CleanFiles, File{Path: path, Status: ' '})
-			}
-		}
-		s.FilesTruncated = limited
-	}
 	if out, err = r.read(ctx, "for-each-ref", "--format=%(HEAD)%00%(refname:short)", "refs/heads"); err != nil {
 		return s, err
 	}
