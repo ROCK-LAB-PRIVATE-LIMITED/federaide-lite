@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,12 +124,44 @@ func identitySettingValue(raw string) (string, string) { return raw, "" }
 
 func trimmedSettingValue(raw string) (string, string) { return strings.TrimSpace(raw), "" }
 
+func formatSkillRepositories(repositories []string) string {
+	if len(repositories) == 0 {
+		return "none"
+	}
+	return strings.Join(repositories, ", ")
+}
+
 var globalSettingSpecs = []globalSettingSpec{
 	{key: "language",
 		completion: func(_ config.GlobalSettings) cmdNode {
 			return cmdNode{Desc: uiText("language_setting"), NeedsArg: true, Children: uiLanguageOptions()}
 		},
 		format: func(_ config.GlobalSettings, _ *config.Keystore) string { return uiLanguages[uiLanguage.Load()] },
+	},
+	{key: "skill_repositories",
+		completion: func(gs config.GlobalSettings) cmdNode {
+			return cmdNode{Desc: uiText("skill_repositories_description"), NeedsArg: true,
+				Children: settingValueHint("<owner/repo,...>", formatSkillRepositories(gs.SkillRepositories))}
+		},
+		format: func(gs config.GlobalSettings, _ *config.Keystore) string {
+			return formatSkillRepositories(gs.SkillRepositories)
+		},
+		apply: func(gs *config.GlobalSettings, _ *config.Keystore, v string) (string, bool) {
+			repositories := []string{}
+			if !strings.EqualFold(strings.TrimSpace(v), "none") {
+				for _, item := range strings.Split(v, ",") {
+					repo := config.NormalizeSkillRepository(item)
+					if repo == "" {
+						return fmt.Sprintf(uiText("skill_repository_invalid"), strings.TrimSpace(item)), false
+					}
+					if !slices.Contains(repositories, repo) {
+						repositories = append(repositories, repo)
+					}
+				}
+			}
+			gs.SkillRepositories = repositories
+			return formatSkillRepositories(repositories), true
+		},
 	},
 	globalField("user_name", func(gs *config.GlobalSettings) *string { return &gs.UserName },
 		func(current string) cmdNode {

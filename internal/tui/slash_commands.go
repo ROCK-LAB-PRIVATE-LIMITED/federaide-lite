@@ -600,7 +600,7 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 			if abs == curr {
 				mark = "*"
 			}
-			remote, _, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, abs)
+			remote, _ := teamgit.TeamGitRemote(m.orch.Paths, m.orch.Keystore, abs)
 			fmt.Fprintf(&sb, "\n %s %s: %s", mark, t.Name, abs)
 			if remote != "" {
 				fmt.Fprintf(&sb, uiText("remote_s"), remote)
@@ -723,16 +723,8 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 		go mesh.PublishTeamManifest(m.orch.Paths, m.orch.Keystore, m.orch.Paths.TeamName(), txt, "", "", alertFn)
 		return m.showToast(toastSuccess, uiText("updated_team_readme_md"))
 
-	case "git":
-		if len(rest) < 3 {
-			u, usr, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog(uiText("git"), fmt.Sprintf(uiText("current_remote_s_user_s"), u, usr))
-			return nil
-		}
-		if err := teamgit.SaveTeamGitCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
-			return m.showToast(toastError, uiText("save_failed")+err.Error())
-		}
-		return m.showToast(toastSuccess, uiText("saved_team_git_remote_pat"))
+	case "git", "relay":
+		return m.openTeamGitCredentials(sub, rest)
 
 	case "pull", "push", "sync", "auto_merge", "force_push", "reset_remote":
 		act := strings.ReplaceAll(sub, "_", "-")
@@ -752,23 +744,6 @@ func (m *Model) handleTeamCmd(args []string) tea.Cmd {
 				return cmdOutputMsg{title: "Git", text: uiText("conflict_detected_resolve_via_team_auto_merge")}
 			}
 			return cmdOutputMsg{title: uiText("git"), text: act + uiText("failed_suffix") + msg}
-		}
-
-	case "relay":
-		if len(rest) < 3 {
-			u, usr, _ := mesh.GetRelayCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog(uiText("mesh"), fmt.Sprintf(uiText("current_relay_s_user_s"), u, usr))
-			return nil
-		}
-		if err := mesh.SaveRelayCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
-			return m.showToast(toastError, uiText("save_failed")+err.Error())
-		}
-		return func() tea.Msg {
-			ok := mesh.AutoPublishManifest(m.orch.Paths, m.orch.Keystore, "", alertFn)
-			if ok {
-				return cmdOutputMsg{title: "Mesh", text: uiText("relay_configured_and_team_manifest_published")}
-			}
-			return cmdOutputMsg{title: "Mesh", text: uiText("relay_credentials_saved_but_sync_publish_failed")}
 		}
 
 	case "psk":

@@ -43,6 +43,7 @@ const (
 	overlaySettingsForm
 	overlayHighlight
 	overlayMCP
+	overlayGitCredentials
 	overlayTools
 	overlayIDE
 )

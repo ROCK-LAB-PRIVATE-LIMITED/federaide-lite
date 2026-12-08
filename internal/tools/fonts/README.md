@@ -22,8 +22,27 @@ It requests only font families and subset files. Embedded fonts and cached
 subsets can be used offline. The Bengali, Devanagari, and Standard Symbols
 fonts are still embedded in the executable.
 
-The `renderpdf` tool accepts an optional list of language names or tags,
-such as `"languages": ["Traditional Chinese", "English"]` or
-`"languages": ["zh-Hant", "en"]`. The tool selects fonts automatically.
-With no language hint, kana and Hangul supply Japanese and Korean hints.
-Han text without a regional hint defaults to Simplified Chinese.
+### CSS fonts in renderpdf
+
+Set `font-family` in `pdfstyle.css` at the workspace root, or pass a stylesheet
+with `css_path`. For example, `body { font-family: "Noto Serif"; }` applies the
+family to the document body. The renderer can use local or cached fonts. When
+needed, it automatically downloads and caches supported remote fonts declared
+with `@font-face` or found in an `@import` stylesheet. It also looks up custom
+families on Google Fonts when it cannot resolve them from CSS sources or local
+files. For an explicit remote font URL, use TrueType (`.ttf`) or WOFF1 (`.woff`).
+
+### Language tags for fallback fonts
+
+Pass an ordered `languages` array in the `renderpdf` tool arguments. For example,
+`"languages": ["zh-Hant", "en"]` gives Traditional Chinese priority in a
+Traditional Chinese and English document. Other useful tags are `zh-Hans` for
+Simplified Chinese, `ja` for Japanese, and `ko` for Korean. Use a tag when
+Chinese, Japanese, or Korean text contains shared Han characters and you want
+the correct regional glyph forms. This is especially useful for Japanese
+passages written entirely in kanji.
+
+You can omit `languages` for most documents. The renderer detects scripts from
+the text and defaults to Simplified Chinese for Han characters without a
+regional hint. When available fonts lack glyphs, it automatically downloads and
+caches the Noto font subsets needed for those characters.

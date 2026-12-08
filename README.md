@@ -110,6 +110,45 @@ Use lowercase letters, numbers, hyphens, or underscores in the filename.
 You can optionally set separate `primary` and `secondary` colors. Reopen
 `/theme` or run `/theme my-theme` to load your file.
 
+### Use a skill for one turn
+
+Ask your agent to use `searchcommonsweskills` to browse public GitHub skill
+repositories or find a playbook by keyword. The default catalog is
+[mattpocock/skills](https://github.com/mattpocock/skills). The agent can load a
+catalog entry and its Markdown references for the current turn. To keep a
+playbook for future turns, use `save_skill` separately.
+
+Set the full repository list with `/settings skill_repositories`. For example,
+`/settings skill_repositories mattpocock/skills,owner/repo` keeps the default
+and adds another public repository containing `SKILL.md` files. GitHub
+repository URLs also work. Use `/settings skill_repositories none` to turn off
+catalog access.
+
+### Manage Git from the IDE
+
+Press **Ctrl+G** in the IDE. In the file browser, the highlighted folder
+sets the starting location. Git opens the containing worktree. The editor
+and its execution view use the open file's folder.
+
+Use **Tab** or **1–4** to switch between Changes, History, Branches, and Remote.
+In History, **Enter** opens a commit's full diff. Merge commits are compared\nwith their first parent. Use **F** to choose an affected
+file, **[** and **]** to move between files, and **0** to return to the full diff.
+Changes supports staging, unstaging, and discarding selected changes. You can
+also commit, amend, or open \`.gitignore\` from that view.
+
+Use Remote to configure an HTTPS origin and enter its username and PAT in a
+masked form. Fedlite saves the credentials through the same keystore used for
+team Git. Fetch updates local remote-tracking refs and tags. Pull fast-forwards
+the current branch when possible, and Push asks for confirmation.
+
+Use `/team git` or `/team relay` to open the masked credential form for team and
+relay remotes. All three Git modes use HTTPS and pass credentials through the
+same single-use askpass broker.
+
+The Git view uses the \`git\` executable on \`PATH\`. If Git is unavailable,
+including in an iSH installation without Git, the view reports that and leaves
+the IDE available.
+
 ### Edit and run a file
 
 Press **Ctrl+B** or use `/ide` to browse the workspace. Use

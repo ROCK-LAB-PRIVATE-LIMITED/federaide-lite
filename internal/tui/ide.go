@@ -23,6 +23,7 @@ type ideScreen struct {
 	path             textinput.Model
 	creating         bool
 	browser          *ideBrowser
+	git              *ideGit
 	returnBrowser    *ideBrowser
 	buffer           *ideBuffer
 	table            *ideTable
@@ -325,6 +326,12 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	s.dragging = false
+	if s.git != nil {
+		return m.handleIDEGitKey(key)
+	}
+	if key.Type == tea.KeyCtrlG && !key.Alt && !key.Paste {
+		return m.openIDEGit()
+	}
 	if s.creating && !s.pending {
 		switch key.Type {
 		case tea.KeyEsc:
@@ -693,6 +700,9 @@ func (m *Model) finishIDEClipboard(msg ideClipboardMsg) {
 
 func (m *Model) renderIDE(width, height int) string {
 	s := m.ide
+	if s.git != nil {
+		return m.renderIDEGit(s.git, width, height)
+	}
 	title, footer := "IDE", uiText("enter_open_esc_close")
 	var body []string
 	rows := m.ideBodyRows(height)
@@ -787,6 +797,7 @@ func (m *Model) renderIDE(width, height int) string {
 		footer = s.message
 	}
 	if !s.creating && s.jump == nil && s.search == nil {
+		title += uiText("ide_git_shortcut")
 		if !s.inExecution() {
 			title += uiText("ide_new_file_shortcut")
 		}

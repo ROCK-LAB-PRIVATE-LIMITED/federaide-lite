@@ -21,7 +21,6 @@ package teamgit
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +31,7 @@ import (
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/debuglog"
 	"github.com/rock-lab/fedlite/internal/gitauth"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/store"
 )
 
@@ -120,7 +120,7 @@ func runGit(dir string, env []string, args ...string) (string, error) {
 	return string(out), err
 }
 
-func GetTeamGitCredentials(paths *config.Paths, ks *config.Keystore, teamDir string) (remoteURL, username, pat string) {
+func TeamGitRemote(paths *config.Paths, ks *config.Keystore, teamDir string) (remoteURL, username string) {
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
@@ -128,7 +128,7 @@ func GetTeamGitCredentials(paths *config.Paths, ks *config.Keystore, teamDir str
 	remoteURL = strings.TrimSpace(ts.RemoteURL)
 	if remoteURL == "" {
 		if _, err := os.Stat(filepath.Join(teamDir, ".git")); err == nil {
-			if out, err := runGit(teamDir, nil, "remote", "get-url", "origin"); err == nil {
+			if out, err := runGit(teamDir, nil, "config", "--local", "--get", "remote.origin.url"); err == nil {
 				remoteURL = strings.TrimSpace(out)
 			}
 		}
@@ -137,16 +137,33 @@ func GetTeamGitCredentials(paths *config.Paths, ks *config.Keystore, teamDir str
 	tag := config.TeamTagForDir(teamDir)
 	if ks != nil && !ks.NeedsUnlock() {
 		username, _ = ks.Get("git_user_" + tag)
-		pat, _ = ks.Get("git_pat_" + tag)
 	}
-	return remoteURL, username, pat
+	remoteURL, _ = gitauth.ValidateRemoteURL(remoteURL)
+	return remoteURL, username
 }
 
 func SaveTeamGitCredentials(paths *config.Paths, ks *config.Keystore, remoteURL, username, pat, teamDir string) error {
+	token := []byte(pat)
+	defer clear(token)
+	return SaveTeamGitRemote(paths, ks, remoteURL, username, token, teamDir)
+}
+
+func SaveTeamGitRemote(paths *config.Paths, ks *config.Keystore, remoteURL, username string, token []byte, teamDir string) error {
+	defer clear(token)
+	if ks != nil && ks.NeedsUnlock() {
+		return config.ErrKeystoreLocked
+	}
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
 	cleanURL := strings.TrimSpace(remoteURL)
+	if cleanURL != "" {
+		var err error
+		cleanURL, err = gitauth.ValidateRemoteURL(cleanURL)
+		if err != nil {
+			return err
+		}
+	}
 	ts := paths.LoadTeamSettingsAt(teamDir)
 	ts.RemoteURL = cleanURL
 	if err := paths.SaveTeamSettingsAt(teamDir, ts); err != nil {
@@ -178,12 +195,8 @@ func SaveTeamGitCredentials(paths *config.Paths, ks *config.Keystore, remoteURL,
 		} else {
 			_ = ks.Delete("git_user_" + tag)
 		}
-		if strings.TrimSpace(pat) != "" {
-			if err := ks.Set("git_pat_"+tag, strings.TrimSpace(pat)); err != nil {
-				return err
-			}
-		} else {
-			_ = ks.Delete("git_pat_" + tag)
+		if err := gitauth.SaveToken(ks, "git_pat_"+tag, cleanURL, token); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -214,12 +227,12 @@ func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, acti
 		return false, "Git repository not initialized."
 	}
 
-	remoteURL, username, pat := GetTeamGitCredentials(paths, ks, teamDir)
+	remoteURL, username := TeamGitRemote(paths, ks, teamDir)
 	if remoteURL == "" {
 		return false, "Remote URL not configured."
 	}
-	if pat == "" {
-		return false, "Personal Access Token (PAT) not found in Keyring."
+	if ks == nil || ks.NeedsUnlock() {
+		return false, config.ErrKeystoreLocked.Error()
 	}
 	if hasUnmergedIndex(teamDir) {
 		return false, "CONFLICT"
@@ -233,11 +246,6 @@ func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, acti
 		_, _ = runGit(teamDir, nil, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "commit", "-m", "Auto-commit before remote sync")
 	}
 
-	safeURL, err := gitauth.AuthRemoteURL(remoteURL, username)
-	if err != nil {
-		return false, fmt.Sprintf("Invalid remote URL format: %s", remoteURL)
-	}
-
 	branch := "main"
 	if brOut, err := runGit(teamDir, nil, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 		if b := strings.TrimSpace(brOut); b != "" && b != "HEAD" {
@@ -245,87 +253,82 @@ func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, acti
 		}
 	}
 
-	cleanErr := func(s string) string {
-		s = strings.ReplaceAll(s, strings.TrimSpace(pat), "******")
-		s = strings.ReplaceAll(s, url.QueryEscape(strings.TrimSpace(pat)), "******")
-		return strings.TrimSpace(s)
+	runRemote := func(args []string, refspec string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		pat, err := gitauth.GetToken(ks, "git_pat_"+config.TeamTagForDir(teamDir), remoteURL)
+		defer clear(pat)
+		if err != nil || len(pat) == 0 {
+			return "", fmt.Errorf("%s", i18n.T("git_token_missing", "Git token is unavailable in the keyring."))
+		}
+		return gitauth.RunRemote(ctx, teamDir, remoteURL, username, pat, func() {
+			if onAlert != nil {
+				onAlert(gitauth.CompromisedMessage())
+			}
+		}, args, refspec)
+	}
+	fetch := func() (string, error) { return runRemote([]string{"fetch"}, branch) }
+	push := func(force bool) (string, error) {
+		args := []string{"push"}
+		if force {
+			args = append(args, "--force")
+		}
+		return runRemote(args, "HEAD:"+branch)
+	}
+	merge := func() bool {
+		_, err := runGit(teamDir, nil, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "merge", "--no-edit", "FETCH_HEAD")
+		return err == nil && !hasUnmergedIndex(teamDir)
+	}
+	failure := func(out string, err error) (bool, string) {
+		if out == "" {
+			out = err.Error()
+		}
+		return false, out
 	}
 
-	var ok bool
-	var msg string
-	_ = gitauth.WithAskpassContext(context.Background(), pat, func() {
-		if onAlert != nil {
-			onAlert("SECURITY ALERT: Git PAT was probed or intercepted! Rotate your token immediately!")
+	switch action {
+	case "pull", "auto-merge":
+		if out, err := fetch(); err != nil {
+			return failure(out, err)
 		}
-	}, func(env []string) error {
-		switch action {
-		case "pull", "auto-merge":
-			if out, fErr := runGit(teamDir, env, "-c", "credential.helper=", "fetch", safeURL, branch); fErr != nil {
-				ok, msg = false, cleanErr(out)
-				return nil
-			}
-			if _, mErr := runGit(teamDir, env, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "-c", "credential.helper=", "merge", "--no-edit", "FETCH_HEAD"); mErr == nil && !hasUnmergedIndex(teamDir) {
-				ok, msg = true, "Merged successfully."
-				return nil
-			}
-			_, _ = runGit(teamDir, env, "merge", "--abort")
-			ok, msg = false, "CONFLICT"
-
-		case "push":
-			if hasUnmergedIndex(teamDir) {
-				ok, msg = false, "CONFLICT"
-				return nil
-			}
-			if _, pErr := runGit(teamDir, env, "-c", "credential.helper=", "push", safeURL, "HEAD:"+branch); pErr == nil {
-				ok, msg = true, "Pushed successfully."
-				return nil
-			}
-			ok, msg = false, "CONFLICT"
-
-		case "force-push":
-			if out, pErr := runGit(teamDir, env, "-c", "credential.helper=", "push", "--force", safeURL, "HEAD:"+branch); pErr == nil {
-				ok, msg = true, "Force pushed successfully."
-				return nil
-			} else {
-				ok, msg = false, cleanErr(out)
-			}
-
-		case "hard-reset-remote":
-			if out, fErr := runGit(teamDir, env, "-c", "credential.helper=", "fetch", safeURL, branch); fErr != nil {
-				ok, msg = false, cleanErr(out)
-				return nil
-			}
-			if out, rErr := runGit(teamDir, env, "reset", "--hard", "FETCH_HEAD"); rErr == nil {
-				ok, msg = true, "Reset to remote state successfully."
-				return nil
-			} else {
-				ok, msg = false, cleanErr(out)
-			}
-
-		case "sync":
-			if _, pErr := runGit(teamDir, env, "-c", "credential.helper=", "push", safeURL, "HEAD:"+branch); pErr == nil {
-				ok, msg = true, "Synchronized successfully."
-				return nil
-			}
-			if out, fErr := runGit(teamDir, env, "-c", "credential.helper=", "fetch", safeURL, branch); fErr != nil {
-				ok, msg = false, cleanErr(out)
-				return nil
-			}
-			if _, mErr := runGit(teamDir, env, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "-c", "credential.helper=", "merge", "--no-edit", "FETCH_HEAD"); mErr == nil && !hasUnmergedIndex(teamDir) {
-				if _, p2Err := runGit(teamDir, env, "-c", "credential.helper=", "push", safeURL, "HEAD:"+branch); p2Err == nil {
-					ok, msg = true, "Synchronized successfully."
-					return nil
-				}
-			}
-			_, _ = runGit(teamDir, env, "merge", "--abort")
-			ok, msg = false, "CONFLICT"
-
-		default:
-			ok, msg = false, "Unknown action: "+action
+		if merge() {
+			return true, "Merged successfully."
 		}
-		return nil
-	})
-	return ok, msg
+		_, _ = runGit(teamDir, nil, "merge", "--abort")
+	case "push":
+		if _, err := push(false); err == nil {
+			return true, "Pushed successfully."
+		}
+	case "force-push":
+		if out, err := push(true); err != nil {
+			return failure(out, err)
+		}
+		return true, "Force pushed successfully."
+	case "hard-reset-remote":
+		if out, err := fetch(); err != nil {
+			return failure(out, err)
+		}
+		if out, err := runGit(teamDir, nil, "reset", "--hard", "FETCH_HEAD"); err != nil {
+			return failure(out, err)
+		}
+		return true, "Reset to remote state successfully."
+	case "sync":
+		if _, err := push(false); err == nil {
+			return true, "Synchronized successfully."
+		}
+		if out, err := fetch(); err != nil {
+			return failure(out, err)
+		}
+		if merge() {
+			if _, err := push(false); err == nil {
+				return true, "Synchronized successfully."
+			}
+		}
+		_, _ = runGit(teamDir, nil, "merge", "--abort")
+	default:
+		return false, "Unknown action: " + action
+	}
+	return false, "CONFLICT"
 }
 
 func AutoCommitState(paths *config.Paths, ks *config.Keystore, db *store.DB, message string, onAlert func(string)) {

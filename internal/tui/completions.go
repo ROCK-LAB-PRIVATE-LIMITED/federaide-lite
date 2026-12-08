@@ -64,7 +64,7 @@ type cmdNode struct {
 
 var builtinToolNames = []string{
 	"dispatch_subagent", "read", "search_web", "fetch_url", "save_file", "edit_file", "renderpdf",
-	"run_terminal_command", "resume_terminal_command", "send_team_dispatch",
+	"run_terminal_command", "resume_terminal_command", "send_team_dispatch", "searchcommonsweskills",
 	"visual_computer_operation", "send_file_to_telegram",
 }
 
@@ -316,11 +316,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 				{Name: "[charter_text...]", Desc: uiText("leave_empty_to_view_or_293"), HintOnly: true, Variadic: true},
 			}},
 			{Name: "git", Desc: uiText("configure_team_git_remote_pat"), NeedsArg: true, Children: []cmdNode{
-				{Name: "<remote_url>", Desc: uiText("https_git_remote_url"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "<username>", Desc: uiText("git_username"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
-						{Name: "<pat>", Desc: uiText("personal_access_token"), HintOnly: true},
-					}},
-				}},
+				{Name: "<remote_url>", Desc: uiText("https_git_remote_url"), HintOnly: true},
 			}},
 			{Name: "pull", Desc: uiText("pull_merge_from_team_remote"), AutoGo: true},
 			{Name: "push", Desc: uiText("push_team_commits_to_remote"), AutoGo: true},
@@ -329,11 +325,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 			{Name: "force_push", Desc: uiText("overwrite_remote_with_local_state"), AutoGo: true},
 			{Name: "reset_remote", Desc: uiText("reset_local_team_state_to"), AutoGo: true},
 			{Name: "relay", Desc: uiText("configure_encrypted_mesh_relay_repo"), NeedsArg: true, Children: []cmdNode{
-				{Name: "<relay_url>", Desc: uiText("https_relay_repo_url"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
-					{Name: "<username>", Desc: uiText("relay_git_username"), HintOnly: true, NeedsArg: true, Children: []cmdNode{
-						{Name: "<pat>", Desc: uiText("relay_personal_access_token"), HintOnly: true},
-					}},
-				}},
+				{Name: "<relay_url>", Desc: uiText("https_relay_repo_url"), HintOnly: true},
 			}},
 			{Name: "psk", Desc: uiText("show_or_set_mesh_channel"), NeedsArg: true, Children: []cmdNode{
 				{Name: "[passphrase...]", Desc: uiText("leave_empty_to_view_or_292"), HintOnly: true, Variadic: true},

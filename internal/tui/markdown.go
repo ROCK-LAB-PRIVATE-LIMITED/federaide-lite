@@ -1009,6 +1009,8 @@ func PrettyToolName(raw string) string {
 		return uiText("read_skill")
 	case "list_skills":
 		return uiText("list_skills")
+	case "searchcommonsweskills":
+		return uiText("common_swe_skills_label")
 	case "distill_journey":
 		return uiText("distill_skill")
 	case "delete_passive_skill":

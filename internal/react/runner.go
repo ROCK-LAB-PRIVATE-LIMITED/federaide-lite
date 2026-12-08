@@ -574,6 +574,10 @@ func BuildToolRegistry(
 			},
 		},
 		{
+			def:  commonSkillsDefinition(),
+			exec: searchCommonSkills,
+		},
+		{
 			def: llm.ToolDefinition{
 				Type: "function",
 				Function: llm.FunctionDefinition{
@@ -709,7 +713,7 @@ func BuildToolRegistry(
 				Type: "function",
 				Function: llm.FunctionDefinition{
 					Name:        "renderpdf",
-					Description: "Renders Markdown (with optional local PNG/JPEG/GIF links via ![alt](path)) into a styled PDF inside the workspace. Pass either markdown text or markdown_path. Automatically reads pdfstyle.css from workspace root if present (supporting @page, body, h1-h6, p, a, code, pre, blockquote, table, th, td, tr:nth-child(even), hr, img, li), or uses defaults.",
+					Description: i18n.T("renderpdf_tool_description", "Renders Markdown (with optional local PNG/JPEG/GIF links via ![alt](path)) into a styled PDF inside the workspace. Pass either markdown text or markdown_path. Automatically reads pdfstyle.css from the workspace root if present (supporting @page, body, h1-h6, p, a, code, pre, blockquote, table, th, td, tr:nth-child(even), hr, img, li), or uses defaults. Set font-family in CSS to select a custom font. Fedlite automatically downloads, caches, and uses supported remote fonts from @font-face or @import. It also looks up unavailable font families on Google Fonts."),
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -720,7 +724,7 @@ func BuildToolRegistry(
 							"languages": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "string"},
-								"description": "Optional document language names or tags in order of preference, for example [\"Japanese\", \"English\"] or [\"zh-Hant\", \"ko\"]. Omit to detect scripts automatically.",
+								"description": i18n.T("renderpdf_languages_description", "Optional document language names or tags, in order of preference, such as [\"zh-Hant\", \"en\"] or [\"ja\"]. Set languages to guide fallback for shared Han characters in Chinese, Japanese, or Korean text. Omit languages to detect scripts automatically. If local fonts lack glyphs, Fedlite automatically downloads and caches the needed Noto font subsets when available."),
 							},
 						},
 					},
@@ -1034,6 +1038,7 @@ func (r *Runner) ForSession(sm *session.SessionManager) *Runner {
 }
 
 func (r *Runner) putCheckpoint(threadID string, step int, messages []llm.Message) error {
+	messages = withoutCommonSkills(messages)
 	return r.sm.WhileCurrent(func() error {
 		return r.db.PutCheckpoint(threadID, step, messages)
 	})
@@ -1361,13 +1366,15 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				// Record & announce tool calls
 				for _, tc := range resp.ToolCalls {
 					parsedArgs := tc.ParsedArgs()
-					collectedCalls = append(collectedCalls, session.ToolCallRecord{
-						ID:           tc.ID,
-						Type:         tc.Type,
-						Name:         tc.Function.Name,
-						Args:         parsedArgs,
-						ExtraContent: tc.ExtraContent,
-					})
+					if tc.Function.Name != commonSkillsTool {
+						collectedCalls = append(collectedCalls, session.ToolCallRecord{
+							ID:           tc.ID,
+							Type:         tc.Type,
+							Name:         tc.Function.Name,
+							Args:         parsedArgs,
+							ExtraContent: tc.ExtraContent,
+						})
+					}
 					if r.hooks != nil {
 						r.hooks.OnToolCall(agent.Name, agent.Color, tc.Function.Name, parsedArgs)
 					}
@@ -1411,6 +1418,21 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 
 					if ctx.Err() != nil {
 						return ctx.Err()
+					}
+
+					toolMsg := llm.Message{
+						Role:       llm.RoleTool,
+						Name:       tName,
+						ToolCallID: tc.ID,
+						Content:    rawOut,
+					}
+					if tName == commonSkillsTool {
+						activeMessages = append(activeMessages, toolMsg)
+						if r.hooks != nil {
+							summary, _, _ := strings.Cut(rawOut, "\n")
+							r.hooks.OnToolResult(agent.Name, agent.Color, tName, scrubSummary(summary))
+						}
+						continue
 					}
 
 					entry, exists := reg.Tool(tName)
@@ -1469,12 +1491,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 						r.hooks.OnToolResult(agent.Name, agent.Color, tName, summary)
 					}
 
-					toolMsg := llm.Message{
-						Role:       llm.RoleTool,
-						Name:       tName,
-						ToolCallID: tc.ID,
-						Content:    contextContent,
-					}
+					toolMsg.Content = contextContent
 					activeMessages = append(activeMessages, toolMsg)
 				}
 

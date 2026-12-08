@@ -69,7 +69,7 @@ type Keystore struct {
 	fallbackPath   string
 	masterPass     string
 	unlocked       bool
-	fallbackCache  map[string]string
+	fallbackCache  []byte
 	fallbackLoaded bool
 	cachedSalt     []byte
 	cachedKey      []byte
@@ -131,19 +131,30 @@ func (k *Keystore) Unlock(password string) error {
 	if password == "" {
 		return errors.New("master password cannot be empty")
 	}
-	var m map[string]string
-	if _, err := os.Stat(k.fallbackPath); err == nil {
-		var rErr error
-		m, rErr = k.readFallbackMapLocked(password)
-		if rErr != nil {
-			return fmt.Errorf("invalid master password: %w", rErr)
+	raw, err := os.ReadFile(k.fallbackPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(raw) != 0 {
+		oldKey := append([]byte(nil), k.cachedKey...)
+		oldSalt, oldMem, oldTime, oldThreads := k.cachedSalt, k.cachedMem, k.cachedTime, k.cachedThreads
+		pt, err := k.openFallbackLocked(raw, password)
+		if err != nil {
+			clear(k.cachedKey)
+			k.cachedKey, k.cachedSalt = oldKey, oldSalt
+			k.cachedMem, k.cachedTime, k.cachedThreads = oldMem, oldTime, oldThreads
+			return fmt.Errorf("invalid master password: %w", err)
 		}
-	} else {
-		m = map[string]string{}
+		clear(oldKey)
+		valid := json.Valid(pt)
+		clear(pt)
+		if !valid {
+			return errors.New("invalid encrypted keystore data")
+		}
 	}
 	k.masterPass = password
 	k.unlocked = true
-	k.fallbackCache = m
+	k.fallbackCache = raw
 	k.fallbackLoaded = true
 	return nil
 }
@@ -157,11 +168,12 @@ func (k *Keystore) ResetFallbackKeystore(newPassword string) error {
 	_ = os.Remove(k.fallbackPath)
 	k.masterPass = newPassword
 	k.unlocked = true
-	k.fallbackCache = map[string]string{}
+	k.fallbackCache = nil
 	k.fallbackLoaded = true
 	k.cachedSalt = nil
+	clear(k.cachedKey)
 	k.cachedKey = nil
-	return k.writeFallbackMapLocked(k.fallbackCache, newPassword)
+	return k.writeFallbackMapLocked(nil, newPassword)
 }
 
 func (k *Keystore) deriveKeyParams(password string, salt []byte, mem, iter uint32, threads uint8) []byte {
@@ -173,20 +185,17 @@ func (k *Keystore) deriveKeyParams(password string, salt []byte, mem, iter uint3
 	}
 	dk := argon2.IDKey([]byte(password), salt, iter, mem, threads, chacha20poly1305.KeySize)
 	k.cachedSalt = append([]byte(nil), salt...)
-	k.cachedKey = append([]byte(nil), dk...)
+	clear(k.cachedKey)
+	k.cachedKey = dk
 	k.cachedMem = mem
 	k.cachedTime = iter
 	k.cachedThreads = threads
 	return dk
 }
 
-func (k *Keystore) readFallbackMapLocked(password string) (map[string]string, error) {
-	raw, err := os.ReadFile(k.fallbackPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]string{}, nil
-	}
-	if err != nil {
-		return nil, err
+func (k *Keystore) openFallbackLocked(raw []byte, password string) ([]byte, error) {
+	if len(raw) == 0 {
+		return []byte("{}"), nil
 	}
 	var env encryptedFileEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -212,25 +221,67 @@ func (k *Keystore) readFallbackMapLocked(password string) (map[string]string, er
 	if err != nil {
 		return nil, err
 	}
-	pt, err := aead.Open(nil, nonce, ct, nil)
+	if len(nonce) != aead.NonceSize() {
+		return nil, errors.New("invalid encrypted keystore nonce")
+	}
+	return aead.Open(nil, nonce, ct, nil)
+}
+
+func (k *Keystore) readFallbackMapLocked() (map[string]json.RawMessage, error) {
+	if !k.fallbackLoaded {
+		raw, err := os.ReadFile(k.fallbackPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		k.fallbackCache, k.fallbackLoaded = raw, true
+	}
+	pt, err := k.openFallbackLocked(k.fallbackCache, k.masterPass)
 	if err != nil {
 		return nil, err
 	}
-	var m map[string]string
+	defer clear(pt)
+	m := make(map[string]json.RawMessage)
 	if err := json.Unmarshal(pt, &m); err != nil {
+		wipeSecretValues(m)
 		return nil, err
 	}
 	if m == nil {
-		m = map[string]string{}
+		m = make(map[string]json.RawMessage)
 	}
 	return m, nil
 }
 
-func (k *Keystore) writeFallbackMapLocked(m map[string]string, password string) error {
-	pt, err := json.Marshal(m)
-	if err != nil {
-		return err
+func wipeSecretValues(m map[string]json.RawMessage) {
+	for _, value := range m {
+		clear(value)
 	}
+}
+
+func (k *Keystore) writeFallbackMapLocked(m map[string]json.RawMessage, password string) error {
+	// Keys are identifiers. Values are already encoded and must stay out of
+	// encoding/json's pooled output buffer.
+	keys := make(map[string][]byte, len(m))
+	size := 2
+	for key, value := range m {
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return err
+		}
+		keys[key] = encoded
+		size += len(encoded) + len(value) + 2
+	}
+	pt := make([]byte, 0, size)
+	pt = append(pt, '{')
+	for key, value := range m {
+		if len(pt) > 1 {
+			pt = append(pt, ',')
+		}
+		pt = append(pt, keys[key]...)
+		pt = append(pt, ':')
+		pt = append(pt, value...)
+	}
+	pt = append(pt, '}')
+	defer clear(pt)
 	var salt, dk []byte
 	var mem, iter uint32
 	var threads uint8
@@ -267,10 +318,21 @@ func (k *Keystore) writeFallbackMapLocked(m map[string]string, password string) 
 	if err != nil {
 		return err
 	}
-	return AtomicWriteFile(k.fallbackPath, b, 0o600)
+	if err := AtomicWriteFile(k.fallbackPath, b, 0o600); err != nil {
+		return err
+	}
+	k.fallbackCache, k.fallbackLoaded = b, true
+	return nil
 }
 
 func (k *Keystore) Get(userKey string) (string, error) {
+	value, err := k.GetSecret(userKey)
+	defer clear(value)
+	return string(value), err
+}
+
+// GetSecret returns an owned buffer. The caller must clear it after use.
+func (k *Keystore) GetSecret(userKey string) ([]byte, error) {
 	k.mu.RLock()
 	useOS := !forceDisableOSKeychain.Load() && k.useOS
 	k.mu.RUnlock()
@@ -278,69 +340,49 @@ func (k *Keystore) Get(userKey string) (string, error) {
 	if useOS {
 		val, err := k.getOSSecret(userKey)
 		if err == nil {
-			return val, nil
+			return []byte(val), nil
 		}
 		if errors.Is(err, keyring.ErrNotFound) {
-			return "", ErrSecretNotFound
+			return nil, ErrSecretNotFound
 		}
 	}
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !k.unlocked {
-		return "", ErrKeystoreLocked
+		return nil, ErrKeystoreLocked
 	}
-	if !k.fallbackLoaded {
-		m, err := k.readFallbackMapLocked(k.masterPass)
-		if err != nil {
-			return "", err
-		}
-		k.fallbackCache = m
-		k.fallbackLoaded = true
+	m, err := k.readFallbackMapLocked()
+	if err != nil {
+		return nil, err
 	}
-	val, ok := k.fallbackCache[userKey]
+	defer wipeSecretValues(m)
+	value, ok := m[userKey]
 	if !ok {
-		return "", ErrSecretNotFound
+		return nil, ErrSecretNotFound
 	}
-	return val, nil
+	var decoded SecretBytes
+	err = decoded.UnmarshalJSON(value)
+	return decoded, err
 }
 
 func (k *Keystore) Set(userKey, value string) error {
+	secret := []byte(value)
+	defer clear(secret)
+	return k.SetSecret(userKey, secret)
+}
+
+func (k *Keystore) SetSecret(userKey string, value []byte) error {
 	k.mu.RLock()
 	useOS := !forceDisableOSKeychain.Load() && k.useOS
 	k.mu.RUnlock()
 
 	if useOS {
-		err := k.setOSSecret(userKey, value)
-		if err == nil {
+		if err := k.setOSSecret(userKey, string(value)); err == nil {
 			return nil
 		}
 	}
-
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if !k.unlocked {
-		return ErrKeystoreLocked
-	}
-	if !k.fallbackLoaded {
-		m, err := k.readFallbackMapLocked(k.masterPass)
-		if err != nil {
-			return err
-		}
-		k.fallbackCache = m
-		k.fallbackLoaded = true
-	}
-	old, existed := k.fallbackCache[userKey]
-	k.fallbackCache[userKey] = value
-	if err := k.writeFallbackMapLocked(k.fallbackCache, k.masterPass); err != nil {
-		if existed {
-			k.fallbackCache[userKey] = old
-		} else {
-			delete(k.fallbackCache, userKey)
-		}
-		return err
-	}
-	return nil
+	return k.updateFallback(userKey, QuoteSecret(value), false)
 }
 
 func (k *Keystore) Delete(userKey string) error {
@@ -354,29 +396,28 @@ func (k *Keystore) Delete(userKey string) error {
 			return nil
 		}
 	}
+	return k.updateFallback(userKey, nil, true)
+}
 
+func (k *Keystore) updateFallback(userKey string, value []byte, remove bool) error {
+	defer clear(value)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !k.unlocked {
 		return ErrKeystoreLocked
 	}
-	if !k.fallbackLoaded {
-		m, err := k.readFallbackMapLocked(k.masterPass)
-		if err != nil {
-			return err
-		}
-		k.fallbackCache = m
-		k.fallbackLoaded = true
-	}
-	old, existed := k.fallbackCache[userKey]
-	delete(k.fallbackCache, userKey)
-	if err := k.writeFallbackMapLocked(k.fallbackCache, k.masterPass); err != nil {
-		if existed {
-			k.fallbackCache[userKey] = old
-		}
+	m, err := k.readFallbackMapLocked()
+	if err != nil {
 		return err
 	}
-	return nil
+	defer wipeSecretValues(m)
+	clear(m[userKey])
+	if remove {
+		delete(m, userKey)
+	} else {
+		m[userKey] = value
+	}
+	return k.writeFallbackMapLocked(m, k.masterPass)
 }
 
 func (k *Keystore) AgentKeyringUser(agentName string, isBackup bool) string {

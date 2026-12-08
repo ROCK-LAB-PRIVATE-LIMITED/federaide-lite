@@ -182,6 +182,8 @@ type Model struct {
 	quitting  bool
 	expanded  bool
 
+	gitCredentials *ideGitForm
+
 	history      []promptHistoryItem
 	histIdx      int
 	pastedBlocks []pasteBlock
@@ -787,6 +789,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.reindex != nil {
 			m.reindex.cancel()
 		}
+		if m.gitCredentials != nil {
+			clear(m.gitCredentials.token)
+		}
+		if m.ide != nil && m.ide.git != nil && m.ide.git.form != nil {
+			clear(m.ide.git.form.token)
+		}
 		m.quitting = true
 		return m, tea.Quit
 	}
@@ -861,6 +869,18 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case gitCredentialDefaults:
+		if m.gitCredentials == msg.form {
+			for i, value := range []string{msg.url, msg.user} {
+				if field := &msg.form.fields[i]; field.Value() == "" {
+					field.SetValue(value)
+					field.CursorEnd()
+				}
+			}
+		}
+		return m, nil
+	case ideGitResult:
+		return m, m.finishIDEGit(msg)
 	case ideOpenedMsg:
 		s := msg.screen
 		if !slices.Contains(m.ideScreens, s) {
@@ -1528,6 +1548,23 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
+		if m.overlay == overlayGitCredentials && m.gitCredentials != nil {
+			form := m.gitCredentials
+			if form.cursor != 2 {
+				var cmd tea.Cmd
+				form.fields[form.cursor], cmd = form.fields[form.cursor].Update(msg)
+				return m, cmd
+			}
+			return m, nil
+		}
+		if m.overlay == overlayIDE && m.ide.git != nil {
+			if form := m.ide.git.form; form != nil && (form.token == nil || form.cursor != 2) {
+				var cmd tea.Cmd
+				form.fields[form.cursor], cmd = form.fields[form.cursor].Update(msg)
+				return m, cmd
+			}
+			return m, nil
+		}
 		if m.overlay == overlayIDE && m.ide.jump != nil {
 			var cmd tea.Cmd
 			*m.ide.jump, cmd = m.ide.jump.Update(msg)
@@ -1546,6 +1583,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if m.overlay == overlayIDE {
+			if g := m.ide.git; g != nil {
+				if tea.MouseEvent(msg).IsWheel() {
+					key := tea.KeyUp
+					if msg.Button == tea.MouseButtonWheelDown {
+						key = tea.KeyDown
+					}
+					return m, m.handleIDEGitKey(tea.KeyMsg{Type: key})
+				}
+				return m, nil
+			}
 			if m.ideTabRows(m.ideViewHeight()) != 0 && msg.Y == 1 && !tea.MouseEvent(msg).IsWheel() {
 				if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 					if tab := m.ideTabAtColumn(msg.X); tab != nil {
@@ -1589,6 +1636,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.ideRunSetup != nil {
 			return m, m.handleIDERunSetupKey(msg)
+		}
+		if m.overlay == overlayGitCredentials {
+			return m, m.handleTeamGitCredentialKey(msg)
 		}
 		if m.overlay == overlayIDE {
 			return m, m.handleIDEKey(msg)
@@ -2549,12 +2599,18 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 	if displayTrimmed == "" {
 		return nil, false
 	}
+	actualPrompt := strings.TrimSpace(expandPastedBlocks(displayRaw, pasted))
+	if isGitCredentialCommand(actualPrompt) {
+		if strings.Contains(actualPrompt, "\n") {
+			return m.showToast(toastError, uiText("git_pat_use_form")), false
+		}
+		return m.handleSlashCommand(actualPrompt)
+	}
 	m.history = append(m.history, promptHistoryItem{
 		display: displayRaw,
 		blocks:  append([]pasteBlock(nil), pasted...),
 	})
 
-	actualPrompt := strings.TrimSpace(expandPastedBlocks(displayRaw, pasted))
 	if strings.HasPrefix(actualPrompt, "/") && !strings.Contains(actualPrompt, "\n") {
 		return m.handleSlashCommand(actualPrompt)
 	}
@@ -2921,6 +2977,9 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 		return m.sty.Panel.Width(w).Height(h).Render(m.renderMCPPanel(w))
 	case overlayTools:
 		return m.sty.Panel.Width(w).Height(h).Render(m.renderToolPicker(w, h))
+	case overlayGitCredentials:
+		lines, footer := m.renderGitForm(m.gitCredentials, w)
+		return m.sty.Panel.Width(w).Height(h).Render(strings.Join(append(lines, footer), "\n"))
 	case overlayIDE:
 		return m.renderIDE(w, h)
 	case overlayTheme:

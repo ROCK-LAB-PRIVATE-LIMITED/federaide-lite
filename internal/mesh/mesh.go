@@ -41,6 +41,7 @@ import (
 
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/gitauth"
+	"github.com/rock-lab/fedlite/internal/i18n"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/hkdf"
 )
@@ -84,7 +85,7 @@ func SetSeed(paths *config.Paths, ks *config.Keystore, seedPhrase, teamDir strin
 	return ks.Set("mesh_seed_"+tag, strings.TrimSpace(seedPhrase))
 }
 
-func GetRelayCredentials(paths *config.Paths, ks *config.Keystore, teamDir string) (relayURL, user, pat string) {
+func RelayRemote(paths *config.Paths, ks *config.Keystore, teamDir string) (relayURL, user string) {
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
@@ -100,21 +101,51 @@ func GetRelayCredentials(paths *config.Paths, ks *config.Keystore, teamDir strin
 		} else {
 			user, _ = ks.Get("mesh_relay_user")
 		}
-		if p, err := ks.Get("mesh_relay_pat_" + tag); err == nil && p != "" {
-			pat = p
-		} else {
-			pat, _ = ks.Get("mesh_relay_pat")
-		}
 	}
-	return relayURL, user, pat
+	relayURL, _ = gitauth.ValidateRemoteURL(relayURL)
+	return relayURL, user
 }
 
-func SaveRelayCredentials(paths *config.Paths, ks *config.Keystore, relayURL, user, pat, teamDir string) error {
+func relayToken(ks *config.Keystore, teamDir, target string) []byte {
+	if ks == nil || ks.NeedsUnlock() {
+		return nil
+	}
+	p, err := gitauth.GetToken(ks, "mesh_relay_pat_"+config.TeamTagForDir(teamDir), target)
+	if err == nil {
+		return p
+	}
+	clear(p)
+	global, _ := gitauth.ValidateRemoteURL(config.LoadGlobalSettings().MeshRelayURL)
+	if target == "" || target != global {
+		return nil
+	}
+	p, _ = gitauth.GetToken(ks, "mesh_relay_pat", target)
+	return p
+}
+
+func hasRelayToken(ks *config.Keystore, teamDir, target string) bool {
+	p := relayToken(ks, teamDir, target)
+	defer clear(p)
+	return len(p) != 0
+}
+
+func SaveRelayRemote(paths *config.Paths, ks *config.Keystore, relayURL, user string, token []byte, teamDir string) error {
+	defer clear(token)
+	if ks != nil && ks.NeedsUnlock() {
+		return config.ErrKeystoreLocked
+	}
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
 	ts := paths.LoadTeamSettingsAt(teamDir)
 	ts.MeshRelayURL = strings.TrimSpace(relayURL)
+	if ts.MeshRelayURL != "" {
+		var err error
+		ts.MeshRelayURL, err = gitauth.ValidateRemoteURL(relayURL)
+		if err != nil {
+			return err
+		}
+	}
 	if err := paths.SaveTeamSettingsAt(teamDir, ts); err != nil {
 		return err
 	}
@@ -126,10 +157,8 @@ func SaveRelayCredentials(paths *config.Paths, ks *config.Keystore, relayURL, us
 				return err
 			}
 		}
-		if strings.TrimSpace(pat) != "" {
-			if err := ks.Set("mesh_relay_pat_"+tag, strings.TrimSpace(pat)); err != nil {
-				return err
-			}
+		if err := gitauth.SaveToken(ks, "mesh_relay_pat_"+tag, ts.MeshRelayURL, token); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -167,6 +196,21 @@ func runRelayGit(dir string, env []string, timeout time.Duration, args ...string
 	return string(out), err
 }
 
+func runRelayRemote(ks *config.Keystore, teamDir, dir, remoteURL, user string, onAlert func(string), timeout time.Duration, args []string, trailing ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	pat := relayToken(ks, teamDir, remoteURL)
+	defer clear(pat)
+	if len(pat) == 0 {
+		return "", fmt.Errorf("%s", i18n.T("git_token_missing", "Git token is unavailable in the keyring."))
+	}
+	return gitauth.RunRemote(ctx, dir, remoteURL, user, pat, func() {
+		if onAlert != nil {
+			onAlert(gitauth.CompromisedMessage())
+		}
+	}, args, trailing...)
+}
+
 func SyncRelayRepo(paths *config.Paths, ks *config.Keystore, teamDir string, onAlert func(string)) bool {
 	relayMu.Lock()
 	defer relayMu.Unlock()
@@ -174,108 +218,83 @@ func SyncRelayRepo(paths *config.Paths, ks *config.Keystore, teamDir string, onA
 }
 
 func syncRelayRepoLocked(paths *config.Paths, ks *config.Keystore, teamDir string, onAlert func(string)) bool {
-	relayURL, user, pat := GetRelayCredentials(paths, ks, teamDir)
-	if relayURL == "" || pat == "" {
-		return false
+	if teamDir == "" {
+		teamDir = paths.TeamDir()
 	}
-	safeURL, err := gitauth.AuthRemoteURL(relayURL, user)
-	if err != nil {
+	relayURL, user := RelayRemote(paths, ks, teamDir)
+	if relayURL == "" || !hasRelayToken(ks, teamDir, relayURL) {
 		return false
 	}
 	relayDir := RelayLocalDir(paths, teamDir)
-
-	var ok bool
-	_ = gitauth.WithAskpassContext(context.Background(), pat, func() {
-		if onAlert != nil {
-			onAlert("SECURITY ALERT: Relay Git PAT was probed or intercepted! Rotate your token immediately!")
+	gitDir := filepath.Join(relayDir, ".git")
+	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
+		_ = os.RemoveAll(relayDir)
+		if err := os.MkdirAll(relayDir, 0o755); err != nil {
+			return false
 		}
-	}, func(env []string) error {
-		gitDir := filepath.Join(relayDir, ".git")
-		if _, err := os.Stat(gitDir); os.IsNotExist(err) {
-			_ = os.RemoveAll(relayDir)
-			if err := os.MkdirAll(relayDir, 0o755); err != nil {
-				return nil
-			}
-			if _, cErr := runRelayGit("", env, 45*time.Second, "-c", "credential.helper=", "clone", safeURL, relayDir); cErr != nil {
-				return nil
-			}
-			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "remote", "set-url", "origin", relayURL)
-			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "config", "user.name", "FED-LITE-Mesh")
-			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "config", "user.email", "mesh@local")
-		} else {
-			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "add", "-A")
-			if st, err := runRelayGit(relayDir, nil, 10*time.Second, "status", "--porcelain"); err == nil && strings.TrimSpace(st) != "" {
-				_, _ = runRelayGit(relayDir, nil, 10*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "commit", "-m", "Local relay state commit")
-			}
-			branch := "main"
-			if br, err := runRelayGit(relayDir, nil, 10*time.Second, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-				if b := strings.TrimSpace(br); b != "" && b != "HEAD" {
-					branch = b
-				}
-			}
-			_, _ = runRelayGit(relayDir, env, 30*time.Second, "-c", "credential.helper=", "fetch", safeURL, branch)
-			if info, err := os.Stat(filepath.Join(relayDir, ".git", "FETCH_HEAD")); err == nil && info.Size() > 0 {
-				_, _ = runRelayGit(relayDir, env, 15*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "-c", "credential.helper=", "merge", "--no-edit", "-X", "theirs", "FETCH_HEAD")
-			}
+		if _, cErr := runRelayRemote(ks, teamDir, "", relayURL, user, onAlert, 45*time.Second, []string{"clone"}, relayDir); cErr != nil {
+			return false
 		}
-
-		giPath := filepath.Join(relayDir, ".gitignore")
-		giData, _ := os.ReadFile(giPath)
-		if !strings.Contains(string(giData), "*.processed") {
-			f, err := os.OpenFile(giPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-			if err == nil {
-				_, _ = f.WriteString("\n*.processed\n")
-				_ = f.Close()
-				_, _ = runRelayGit(relayDir, nil, 10*time.Second, "add", ".gitignore")
-				_, _ = runRelayGit(relayDir, nil, 10*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "commit", "-m", "Ignore processed message files")
-			}
+		_, _ = runRelayGit(relayDir, nil, 10*time.Second, "remote", "set-url", "origin", relayURL)
+		_, _ = runRelayGit(relayDir, nil, 10*time.Second, "config", "user.name", "FED-LITE-Mesh")
+		_, _ = runRelayGit(relayDir, nil, 10*time.Second, "config", "user.email", "mesh@local")
+	} else {
+		_, _ = runRelayGit(relayDir, nil, 10*time.Second, "add", "-A")
+		if st, err := runRelayGit(relayDir, nil, 10*time.Second, "status", "--porcelain"); err == nil && strings.TrimSpace(st) != "" {
+			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "commit", "-m", "Local relay state commit")
 		}
-		ok = true
-		return nil
-	})
-	return ok
-}
-
-func pushRelayRepoLocked(paths *config.Paths, ks *config.Keystore, teamDir string, onAlert func(string)) bool {
-	relayURL, user, pat := GetRelayCredentials(paths, ks, teamDir)
-	relayDir := RelayLocalDir(paths, teamDir)
-	if relayURL == "" || pat == "" {
-		return false
-	}
-	if _, err := os.Stat(relayDir); os.IsNotExist(err) {
-		return false
-	}
-	safeURL, err := gitauth.AuthRemoteURL(relayURL, user)
-	if err != nil {
-		return false
-	}
-
-	var ok bool
-	_ = gitauth.WithAskpassContext(context.Background(), pat, func() {
-		if onAlert != nil {
-			onAlert("SECURITY ALERT: Relay Git PAT was probed or intercepted! Rotate your token immediately!")
-		}
-	}, func(env []string) error {
 		branch := "main"
 		if br, err := runRelayGit(relayDir, nil, 10*time.Second, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 			if b := strings.TrimSpace(br); b != "" && b != "HEAD" {
 				branch = b
 			}
 		}
-		_, _ = runRelayGit(relayDir, env, 30*time.Second, "-c", "credential.helper=", "fetch", safeURL, branch)
-		if info, err := os.Stat(filepath.Join(relayDir, ".git", "FETCH_HEAD")); err == nil && info.Size() > 0 {
-			_, _ = runRelayGit(relayDir, env, 15*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "-c", "credential.helper=", "merge", "--no-edit", "-X", "theirs", "FETCH_HEAD")
+		if _, err := runRelayRemote(ks, teamDir, relayDir, relayURL, user, onAlert, 30*time.Second, []string{"fetch"}, branch); err == nil {
+			_, _ = runRelayGit(relayDir, nil, 15*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "-c", "credential.helper=", "merge", "--no-edit", "-X", "theirs", "FETCH_HEAD")
 		}
-		_, _ = runRelayGit(relayDir, nil, 15*time.Second, "add", ".")
-		if st, err := runRelayGit(relayDir, nil, 10*time.Second, "status", "--porcelain"); err == nil && strings.TrimSpace(st) != "" {
-			_, _ = runRelayGit(relayDir, nil, 15*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "commit", "-m", "Mesh State Update")
+	}
+
+	giPath := filepath.Join(relayDir, ".gitignore")
+	giData, _ := os.ReadFile(giPath)
+	if !strings.Contains(string(giData), "*.processed") {
+		f, err := os.OpenFile(giPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err == nil {
+			_, _ = f.WriteString("\n*.processed\n")
+			_ = f.Close()
+			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "add", ".gitignore")
+			_, _ = runRelayGit(relayDir, nil, 10*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "commit", "-m", "Ignore processed message files")
 		}
-		if _, pErr := runRelayGit(relayDir, env, 30*time.Second, "-c", "credential.helper=", "push", safeURL, "HEAD:"+branch); pErr == nil {
-			ok = true
+	}
+	return true
+}
+
+func pushRelayRepoLocked(paths *config.Paths, ks *config.Keystore, teamDir string, onAlert func(string)) bool {
+	if teamDir == "" {
+		teamDir = paths.TeamDir()
+	}
+	relayURL, user := RelayRemote(paths, ks, teamDir)
+	relayDir := RelayLocalDir(paths, teamDir)
+	if relayURL == "" || !hasRelayToken(ks, teamDir, relayURL) {
+		return false
+	}
+	if _, err := os.Stat(relayDir); os.IsNotExist(err) {
+		return false
+	}
+	branch := "main"
+	if br, err := runRelayGit(relayDir, nil, 10*time.Second, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		if b := strings.TrimSpace(br); b != "" && b != "HEAD" {
+			branch = b
 		}
-		return nil
-	})
-	return ok
+	}
+	if _, err := runRelayRemote(ks, teamDir, relayDir, relayURL, user, onAlert, 30*time.Second, []string{"fetch"}, branch); err == nil {
+		_, _ = runRelayGit(relayDir, nil, 15*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "-c", "credential.helper=", "merge", "--no-edit", "-X", "theirs", "FETCH_HEAD")
+	}
+	_, _ = runRelayGit(relayDir, nil, 15*time.Second, "add", ".")
+	if st, err := runRelayGit(relayDir, nil, 10*time.Second, "status", "--porcelain"); err == nil && strings.TrimSpace(st) != "" {
+		_, _ = runRelayGit(relayDir, nil, 15*time.Second, "-c", "user.name=FED-LITE-Mesh", "-c", "user.email=mesh@local", "commit", "-m", "Mesh State Update")
+	}
+	_, err := runRelayRemote(ks, teamDir, relayDir, relayURL, user, onAlert, 30*time.Second, []string{"push"}, "HEAD:"+branch)
+	return err == nil
 }
 
 func PublishTeamManifest(paths *config.Paths, ks *config.Keystore, myTeam, readmeContent, teamDir, oldTeamName string, onAlert func(string)) bool {
@@ -352,10 +371,6 @@ func UnpublishTeam(paths *config.Paths, ks *config.Keystore, teamName, teamDir s
 }
 
 func AutoPublishManifest(paths *config.Paths, ks *config.Keystore, teamDir string, onAlert func(string)) bool {
-	urlStr, _, pat := GetRelayCredentials(paths, ks, teamDir)
-	if urlStr == "" || pat == "" {
-		return false
-	}
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
@@ -366,7 +381,7 @@ func AutoPublishManifest(paths *config.Paths, ks *config.Keystore, teamDir strin
 // PeerTeamNames reads the local relay roster without fetching or loading charters.
 // os.ReadDir returns names in a stable order for tool schemas.
 func PeerTeamNames(paths *config.Paths, teamDir string) []string {
-	if url, _, _ := GetRelayCredentials(paths, nil, teamDir); url == "" {
+	if url, _ := RelayRemote(paths, nil, teamDir); url == "" {
 		return nil
 	}
 	entries, err := os.ReadDir(filepath.Join(RelayLocalDir(paths, teamDir), "teams"))

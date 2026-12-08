@@ -31,9 +31,10 @@ import (
 )
 
 const (
-	AppServiceName      = "Fedlite"
-	DefaultAgentBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-	DefaultAgentModel   = "gemini-3.5-flash-lite"
+	AppServiceName         = "Fedlite"
+	DefaultAgentBaseURL    = "https://generativelanguage.googleapis.com/v1beta"
+	DefaultAgentModel      = "gemini-3.5-flash-lite"
+	DefaultSkillRepository = "mattpocock/skills"
 )
 
 var nonAlnumUnderscore = regexp.MustCompile(`[^a-zA-Z0-9_]`)
@@ -89,6 +90,7 @@ type GlobalSettings struct {
 	ToolResultVisibility       string      `json:"tool_result_visibility"`
 	PrecompressMode            string      `json:"precompress_mode"`
 	UseOSKeychain              bool        `json:"use_os_keychain"`
+	SkillRepositories          []string    `json:"skill_repositories"`
 	SearchProvider             string      `json:"search_provider"`
 	SearXNGURL                 string      `json:"searxng_url"`
 	MaxSearchResults           int         `json:"max_search_results"`
@@ -195,6 +197,7 @@ func DefaultGlobalSettings() GlobalSettings {
 		ToolResultVisibility:       "private",
 		PrecompressMode:            "self",
 		UseOSKeychain:              true,
+		SkillRepositories:          []string{DefaultSkillRepository},
 		SearchProvider:             "duckduckgo",
 		SearXNGURL:                 "http://localhost:8080",
 		MaxSearchResults:           10,
@@ -413,6 +416,20 @@ func (p *Paths) SaveTeamSettingsAt(teamDir string, ts TeamSettings) error {
 
 func GlobalSettingsFile() string {
 	return filepath.Join(SysDir(), "global_settings.json")
+}
+
+var githubSkillRepository = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
+
+// NormalizeSkillRepository accepts a public GitHub repository name or root URL.
+func NormalizeSkillRepository(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = strings.TrimPrefix(value, "https://github.com/")
+	value = strings.TrimSuffix(strings.TrimSuffix(value, "/"), ".git")
+	_, name, _ := strings.Cut(value, "/")
+	if !githubSkillRepository.MatchString(value) || name == "." || name == ".." {
+		return ""
+	}
+	return value
 }
 
 func LoadGlobalSettings() GlobalSettings {
