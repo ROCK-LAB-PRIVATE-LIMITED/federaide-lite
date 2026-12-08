@@ -15,11 +15,15 @@ func gitOneLine(text string) string {
 }
 
 func gitFileLabel(file gitrepo.File) string {
+	return fmt.Sprintf("%c  %s", file.Status, gitFileName(file))
+}
+
+func gitFileName(file gitrepo.File) string {
 	name := gitOneLine(file.Path)
 	if file.OldPath != "" {
 		name = gitOneLine(file.OldPath) + " → " + name
 	}
-	return fmt.Sprintf("%c  %s", file.Status, name)
+	return name
 }
 
 func gitVisibleList(count, cursor, rows int, line func(int) string) []string {
@@ -120,11 +124,11 @@ func (m *Model) renderIDEGit(g *ideGit, width, height int) string {
 	case g.resolving:
 		body = []string{m.sty.DialogTitle.Render(fmt.Sprintf(uiText("ide_git_conflict_count"), len(g.conflicts)))}
 		body = append(body, gitVisibleList(len(g.conflicts), g.conflictCursor, max(0, rows-1), func(i int) string {
-			return m.renderGitChange(g.conflicts[i], i == g.conflictCursor, false)
+			return m.renderGitChange(g.conflicts[i], i == g.conflictCursor, false, width)
 		})...)
 		footer = uiText("ide_git_conflict_keys")
 	default:
-		body, footer = m.renderGitTab(g, rows)
+		body, footer = m.renderGitTab(g, width, rows)
 	}
 	for i := 0; i < rows; i++ {
 		if i < len(body) {
@@ -153,7 +157,7 @@ func (m *Model) gitListLine(selected bool, text string) string {
 	return "  " + text
 }
 
-func (m *Model) renderGitChange(file gitrepo.File, selected, marked bool) string {
+func (m *Model) renderGitChange(file gitrepo.File, selected, marked bool, width int) string {
 	p := m.sty.Palette
 	status := uiText("ide_git_tracked")
 	ink := p.FgBase
@@ -183,18 +187,19 @@ func (m *Model) renderGitChange(file gitrepo.File, selected, marked bool) string
 		state, stateBg, stateInk = uiText("ide_git_staged"), p.DiffInsertCodeBg, p.DiffInsertFg
 	}
 	row := filledStyle(bg).Foreground(lipgloss.Color(ink))
-	name := gitOneLine(file.Path)
-	if file.OldPath != "" {
-		name = gitOneLine(file.OldPath) + " → " + name
-	}
 	prefix := row.Render(cursor + mark)
 	if file.Status != 'U' && file.Status != ' ' {
 		prefix += filledStyle(stateBg).Foreground(lipgloss.Color(stateInk)).Render(" " + state + " ")
 	}
-	return prefix + row.Render(" "+status+"  "+name)
+	prefix += row.Render(" " + status + "  ")
+	name := gitFileName(file)
+	if selected {
+		name = m.rollLine("ide.git.selected-change", name, width-ansi.StringWidth(prefix), false)
+	}
+	return prefix + row.Render(name)
 }
 
-func (m *Model) renderGitTab(g *ideGit, rows int) ([]string, string) {
+func (m *Model) renderGitTab(g *ideGit, width, rows int) ([]string, string) {
 	snap := g.snapshot
 	cursor := g.cursor[g.tab]
 	switch g.tab {
@@ -227,7 +232,7 @@ func (m *Model) renderGitTab(g *ideGit, rows int) ([]string, string) {
 			body = append(body, uiText("ide_git_no_changes"))
 		}
 		body = append(body, gitVisibleList(len(files), cursor, max(0, rows-len(body)), func(i int) string {
-			return m.renderGitChange(files[i], i == cursor, g.marks[files[i]])
+			return m.renderGitChange(files[i], i == cursor, g.marks[files[i]], width)
 		})...)
 		return body, footer
 	case gitHistory:
@@ -316,7 +321,13 @@ func (m *Model) renderGitDetail(d *ideGitDetail, width, rows int) ([]string, str
 		body = append(body, gitVisibleList(len(d.files)+1, d.pickerCursor, max(0, rows-len(body)), func(i int) string {
 			name := uiText("ide_git_all_files")
 			if i > 0 {
-				name = gitFileLabel(d.files[i-1])
+				file := d.files[i-1]
+				name = gitFileLabel(file)
+				if i == d.pickerCursor {
+					prefix := fmt.Sprintf("%c  ", file.Status)
+					available := width - m.sty.PopupSelected.GetHorizontalFrameSize() - ansi.StringWidth("› "+prefix)
+					name = prefix + m.rollLine("ide.git.selected-diff-file", gitFileName(file), available, false)
+				}
 			}
 			return m.gitListLine(i == d.pickerCursor, name)
 		})...)
