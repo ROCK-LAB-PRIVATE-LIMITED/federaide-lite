@@ -20,7 +20,6 @@ package teamgit
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -125,12 +124,7 @@ func GetTeamGitCredentials(paths *config.Paths, ks *config.Keystore, teamDir str
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
-	var ts config.TeamSettings
-	if teamDir == paths.TeamDir() {
-		ts = paths.LoadTeamSettings()
-	} else if raw, err := os.ReadFile(filepath.Join(teamDir, "team_settings.json")); err == nil {
-		_ = json.Unmarshal(raw, &ts)
-	}
+	ts := paths.LoadTeamSettingsAt(teamDir)
 	remoteURL = strings.TrimSpace(ts.RemoteURL)
 	if remoteURL == "" {
 		if _, err := os.Stat(filepath.Join(teamDir, ".git")); err == nil {
@@ -140,7 +134,7 @@ func GetTeamGitCredentials(paths *config.Paths, ks *config.Keystore, teamDir str
 		}
 	}
 
-	tag := teamTagForDir(teamDir)
+	tag := config.TeamTagForDir(teamDir)
 	if ks != nil && !ks.NeedsUnlock() {
 		username, _ = ks.Get("git_user_" + tag)
 		pat, _ = ks.Get("git_pat_" + tag)
@@ -153,22 +147,10 @@ func SaveTeamGitCredentials(paths *config.Paths, ks *config.Keystore, remoteURL,
 		teamDir = paths.TeamDir()
 	}
 	cleanURL := strings.TrimSpace(remoteURL)
-	if teamDir == paths.TeamDir() {
-		ts := paths.LoadTeamSettings()
-		ts.RemoteURL = cleanURL
-		if err := paths.SaveTeamSettings(ts); err != nil {
-			return err
-		}
-	} else {
-		ts := config.TeamSettings{Theme: "tokyo-night"}
-		tsFile := filepath.Join(teamDir, "team_settings.json")
-		if raw, err := os.ReadFile(tsFile); err == nil {
-			_ = json.Unmarshal(raw, &ts)
-		}
-		ts.RemoteURL = cleanURL
-		if b, err := json.MarshalIndent(ts, "", "    "); err == nil {
-			_ = config.AtomicWriteFile(tsFile, b, 0o644)
-		}
+	ts := paths.LoadTeamSettingsAt(teamDir)
+	ts.RemoteURL = cleanURL
+	if err := paths.SaveTeamSettingsAt(teamDir, ts); err != nil {
+		return err
 	}
 
 	if _, err := os.Stat(filepath.Join(teamDir, ".git")); err == nil && cleanURL != "" {
@@ -187,7 +169,7 @@ func SaveTeamGitCredentials(paths *config.Paths, ks *config.Keystore, remoteURL,
 		}
 	}
 
-	tag := teamTagForDir(teamDir)
+	tag := config.TeamTagForDir(teamDir)
 	if ks != nil && !ks.NeedsUnlock() {
 		if strings.TrimSpace(username) != "" {
 			if err := ks.Set("git_user_"+tag, strings.TrimSpace(username)); err != nil {
@@ -205,23 +187,6 @@ func SaveTeamGitCredentials(paths *config.Paths, ks *config.Keystore, remoteURL,
 		}
 	}
 	return nil
-}
-
-func teamTagForDir(teamDir string) string {
-	base := strings.ToLower(filepath.Base(teamDir))
-	var b strings.Builder
-	for _, r := range base {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteRune('_')
-		}
-	}
-	tag := strings.TrimLeft(b.String(), "_")
-	if tag == "" {
-		return "default"
-	}
-	return tag
 }
 
 func hasUnmergedIndex(dir string) bool {
@@ -268,21 +233,10 @@ func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, acti
 		_, _ = runGit(teamDir, nil, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "commit", "-m", "Auto-commit before remote sync")
 	}
 
-	u, err := url.Parse(remoteURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	safeURL, err := gitauth.AuthRemoteURL(remoteURL, username)
+	if err != nil {
 		return false, fmt.Sprintf("Invalid remote URL format: %s", remoteURL)
 	}
-	userPart := "git"
-	if strings.TrimSpace(username) != "" {
-		userPart = strings.TrimSpace(username)
-	}
-	host := u.Host
-	if atIdx := strings.LastIndex(host, "@"); atIdx != -1 {
-		host = host[atIdx+1:]
-	}
-	u.User = url.User(userPart)
-	u.Host = host
-	safeURL := u.String()
 
 	branch := "main"
 	if brOut, err := runGit(teamDir, nil, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {

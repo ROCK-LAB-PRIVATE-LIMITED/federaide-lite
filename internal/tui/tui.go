@@ -21,7 +21,6 @@ package tui
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -31,7 +30,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -50,143 +48,19 @@ import (
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/debuglog"
 	"github.com/rock-lab/fedlite/internal/llm"
-	"github.com/rock-lab/fedlite/internal/mcp"
 	"github.com/rock-lab/fedlite/internal/memory"
 	"github.com/rock-lab/fedlite/internal/mesh"
 	"github.com/rock-lab/fedlite/internal/orchestrator"
 	"github.com/rock-lab/fedlite/internal/react"
-	"github.com/rock-lab/fedlite/internal/session"
-	"github.com/rock-lab/fedlite/internal/teamgit"
 )
 
 var (
-	throttleSleepRe      = regexp.MustCompile(`Throttling search to prevent abuse \(sleeping (\d+)s\)`)
-	replayIntercomRe     = regexp.MustCompile(`(?s)^<AGENT_INTERCOM\s+sender="([^"]+)"[^>]*>([\s\S]*?)</AGENT_INTERCOM>$`)
-	replayIntercomToolRe = regexp.MustCompile(`(?s)^<AGENT_INTERCOM_TOOL_RESPONSE\s+agent="([^"]+)"\s+tool="([^"]+)"[^>]*>([\s\S]*?)</AGENT_INTERCOM_TOOL_RESPONSE>$`)
-	replayTimePrefixRe   = regexp.MustCompile(`(?i)^\s*(?:\[(?:Time|Today's date)[^\]]*\]\s*)+`)
-	replayTimeExtractRe  = regexp.MustCompile(`(?i)\[Time:\s*(\d{1,2}:\d{2})\]`)
-	replayB64TagRe       = regexp.MustCompile(`\[ImageBase64:\s*[^\]]+\]`)
-	replayB64DataRe      = regexp.MustCompile(`data:image/[a-zA-Z]+;base64,[A-Za-z0-9+/=\s]{20,}`)
-	replayAttachDirRe    = regexp.MustCompile(`(?s)<!--\s*FEDLITE_ATTACH_DIR\s+path="([^"]*)"\s+count="(\d+)"\s+files="([^"]*)"\s*-->[\s\S]*?<!--\s*/FEDLITE_ATTACH_DIR\s*-->`)
-	replayAttachFileRe   = regexp.MustCompile(`(?s)<!--\s*FEDLITE_ATTACH_FILE\s+path="([^"]*)"\s+lines="(\d+)"\s*-->[\s\S]*?<!--\s*/FEDLITE_ATTACH_FILE\s*-->`)
-	replayLegacyFileRe   = regexp.MustCompile(`(?s)---\s+Content of\s+([^\n]+?)\s+---\n[\s\S]*?\n---\s+End of\s+[^\n]+?\s+---`)
-	replayAttachImgRe    = regexp.MustCompile(`\[Attached Image:\s*([^\]]+)\]`)
-	pasteTokenRe         = regexp.MustCompile(`(?:\[(\d+) characters pasted\]|\[image pasted\])`)
-	pasteTokenEndRe      = regexp.MustCompile(`(?:\[(\d+) characters pasted\]|\[image pasted\])$`)
-	replayPasteWrapRe    = regexp.MustCompile(`(?s)<!--\s*FEDLITE_PASTE\s+label="([^"]*)"\s*-->[\s\S]*?<!--\s*/FEDLITE_PASTE\s*-->`)
-	replayImgB64TokenRe  = regexp.MustCompile(`\[ImageBase64:\s*data:image/[^\]]+\]`)
-	pastedDataImgURIRe   = regexp.MustCompile(`^data:(image/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\r\n\s]+)$`)
+	throttleSleepRe = regexp.MustCompile(`Throttling search to prevent abuse \(sleeping (\d+)s\)`)
 )
-
-type pasteBlock struct {
-	count   int
-	isImage bool
-	mime    string
-	content string
-}
 
 type promptHistoryItem struct {
 	display string
 	blocks  []pasteBlock
-}
-
-// --- Bubble Tea Messages & Orchestrator Hooks ---
-
-type logMsg struct {
-	agent string
-	text  string
-}
-
-type turnStartMsg struct {
-	agent string
-	at    time.Time
-}
-
-type turnEndMsg struct {
-	agent string
-}
-
-type aiStartMsg struct {
-	agent string
-	color string
-}
-
-type aiDeltaMsg struct {
-	agent    string
-	fullText string
-}
-
-type aiEndMsg struct {
-	agent string
-}
-
-type thoughtMsg struct {
-	agent string
-	text  string
-}
-
-type toolCallMsg struct {
-	agent    string
-	color    string
-	toolName string
-	args     map[string]any
-}
-
-type terminalFileChangesMsg struct {
-	agent, tool, changes string
-}
-
-type toolResultMsg struct {
-	agent    string
-	color    string
-	toolName string
-	summary  string
-}
-
-type toolErrorMsg struct {
-	agent    string
-	color    string
-	toolName string
-	errMsg   string
-}
-
-type confirmReply struct {
-	approved bool
-	comment  string
-}
-
-type confirmReqMsg struct {
-	agent    string
-	toolName string
-	args     map[string]any
-	replyCh  chan confirmReply
-}
-
-type clarifyReqMsg struct {
-	agent   string
-	options []string
-	replyCh chan string
-}
-
-type termInputReply struct {
-	action string
-	input  string
-}
-
-type termInputReqMsg struct {
-	agent     string
-	command   string
-	sessionID string
-	prompt    string
-	isSecret  bool
-	replyCh   chan termInputReply
-}
-
-type dispatchReqMsg struct {
-	sender      string
-	instruction string
-	attachments []string
-	replyCh     chan bool
 }
 
 type oauthPromptMsg struct {
@@ -205,8 +79,6 @@ type setupVerifiedMsg struct {
 
 type animTickMsg time.Time
 
-type embeddingDownloadMsg memory.EmbeddingDownload
-
 type clearToastMsg struct {
 	seq uint64
 }
@@ -223,209 +95,6 @@ type initialPromptMsg struct {
 type altScreenEnteredMsg struct{}
 type altScreenExitedMsg struct{ preserveChat bool }
 type clearScrollbackMsg struct{}
-
-// Hooks implements react.Hooks by forwarding events to Bubble Tea via a non-blocking FIFO queue.
-type Hooks struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	p      *tea.Program
-	queue  []tea.Msg
-	closed bool
-}
-
-func NewHooks() *Hooks {
-	h := &Hooks{}
-	h.cond = sync.NewCond(&h.mu)
-	return h
-}
-
-func (h *Hooks) SetProgram(p *tea.Program) {
-	h.mu.Lock()
-	h.p = p
-	h.mu.Unlock()
-	go h.dispatchLoop()
-}
-
-func (h *Hooks) Close() {
-	h.mu.Lock()
-	h.closed = true
-	h.mu.Unlock()
-	h.cond.Broadcast()
-}
-
-func (h *Hooks) Pending() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.queue)
-}
-
-func (h *Hooks) dispatchLoop() {
-	defer debuglog.Recover("hooks.dispatchLoop")
-	debuglog.Log("thread started: hooks.dispatchLoop")
-	defer debuglog.Log("thread stopped: hooks.dispatchLoop")
-	for {
-		h.mu.Lock()
-		for len(h.queue) == 0 && !h.closed {
-			h.cond.Wait()
-		}
-		if h.closed && len(h.queue) == 0 {
-			h.mu.Unlock()
-			return
-		}
-		msg := h.queue[0]
-		h.queue = h.queue[1:]
-		p := h.p
-		h.mu.Unlock()
-
-		if p != nil {
-			p.Send(msg)
-		}
-	}
-}
-
-func (h *Hooks) send(msg tea.Msg) {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return
-	}
-	h.queue = append(h.queue, msg)
-	h.mu.Unlock()
-	h.cond.Signal()
-}
-
-func (h *Hooks) OnTurnStart(agentName string) {
-	h.send(turnStartMsg{agent: agentName, at: time.Now()})
-}
-
-func (h *Hooks) OnTurnEnd(agentName string) {
-	h.send(turnEndMsg{agent: agentName})
-}
-
-func (h *Hooks) OnEmbeddingDownload(progress memory.EmbeddingDownload) {
-	h.send(embeddingDownloadMsg(progress))
-}
-
-func (h *Hooks) OnLog(agentName, msg string) {
-	h.send(logMsg{agent: agentName, text: msg})
-}
-
-func (h *Hooks) OnAIMessageStart(agentName, color string) {
-	h.send(aiStartMsg{agent: agentName, color: color})
-}
-
-func (h *Hooks) OnAIMessageDelta(agentName, fullText string) {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return
-	}
-	for i := len(h.queue) - 1; i >= 0; i-- {
-		if d, ok := h.queue[i].(aiDeltaMsg); ok && d.agent == agentName {
-			h.queue[i] = aiDeltaMsg{agent: agentName, fullText: fullText}
-			h.mu.Unlock()
-			return
-		}
-		if _, ok := h.queue[i].(aiStartMsg); ok {
-			break
-		}
-		if _, ok := h.queue[i].(aiEndMsg); ok {
-			break
-		}
-	}
-	h.queue = append(h.queue, aiDeltaMsg{agent: agentName, fullText: fullText})
-	h.mu.Unlock()
-	h.cond.Signal()
-}
-
-func (h *Hooks) OnAIMessageEnd(agentName string) {
-	h.send(aiEndMsg{agent: agentName})
-}
-
-func (h *Hooks) OnThought(agentName, thought string) {
-	h.send(thoughtMsg{agent: agentName, text: thought})
-}
-
-func (h *Hooks) OnToolCall(agentName, color, toolName string, args map[string]any) {
-	h.send(toolCallMsg{agent: agentName, color: color, toolName: toolName, args: args})
-}
-
-func (h *Hooks) OnTerminalFileChanges(agent, tool, changes string) {
-	h.send(terminalFileChangesMsg{agent, tool, changes})
-}
-
-func (h *Hooks) OnToolResult(agentName, color, toolName, summary string) {
-	h.send(toolResultMsg{agent: agentName, color: color, toolName: toolName, summary: summary})
-}
-
-func (h *Hooks) OnToolError(agentName, color, toolName, errMsg string) {
-	h.send(toolErrorMsg{agent: agentName, color: color, toolName: toolName, errMsg: errMsg})
-}
-
-func (h *Hooks) ConfirmToolExecution(ctx context.Context, agentName, toolName string, args map[string]any) (bool, string) {
-	ch := make(chan confirmReply, 1)
-	h.send(confirmReqMsg{
-		agent:    agentName,
-		toolName: toolName,
-		args:     args,
-		replyCh:  ch,
-	})
-	select {
-	case <-ctx.Done():
-		return false, ""
-	case r := <-ch:
-		return r.approved, r.comment
-	}
-}
-
-func (h *Hooks) ConfirmTeamDispatch(ctx context.Context, senderTeam, instruction string, attachments []string) bool {
-	ch := make(chan bool, 1)
-	h.send(dispatchReqMsg{
-		sender:      senderTeam,
-		instruction: instruction,
-		attachments: attachments,
-		replyCh:     ch,
-	})
-	select {
-	case <-ctx.Done():
-		return true
-	case ans := <-ch:
-		return ans
-	}
-}
-
-func (h *Hooks) RequestClarification(ctx context.Context, agentName string, options []string) string {
-	ch := make(chan string, 1)
-	h.send(clarifyReqMsg{
-		agent:   agentName,
-		options: options,
-		replyCh: ch,
-	})
-	select {
-	case <-ctx.Done():
-		return ""
-	case ans := <-ch:
-		return ans
-	}
-}
-
-func (h *Hooks) RequestTerminalInput(ctx context.Context, agentName, command, sessionID, promptText string, isSecret bool) (string, string) {
-	ch := make(chan termInputReply, 1)
-	h.send(termInputReqMsg{
-		agent:     agentName,
-		command:   command,
-		sessionID: sessionID,
-		prompt:    promptText,
-		isSecret:  isSecret,
-		replyCh:   ch,
-	})
-	select {
-	case <-ctx.Done():
-		return "abort", ""
-	case rep := <-ch:
-		return rep.action, rep.input
-	}
-}
 
 // --- Inline State Machine ---
 
@@ -528,7 +197,6 @@ type Model struct {
 	pendingReqs            []any
 	activeReq              any
 	clarifyCursor          int
-	agentForm              *agentFormState
 	settingsForm           *settingsFormState
 	highlightEditor        *highlightEditor
 	mcpPanel               *mcpPanel
@@ -823,9 +491,6 @@ func (m *Model) Init() tea.Cmd {
 		m.ideAltScreen = m.overlay == overlayIDE
 		cmds = append(cmds, tea.Sequence(tea.EnterAltScreen, func() tea.Msg { return altScreenEnteredMsg{} }))
 	}
-	if m.overlay == overlayAgentForm && m.agentForm != nil && m.agentForm.form != nil {
-		cmds = append(cmds, m.agentForm.form.Init())
-	}
 	if strings.TrimSpace(m.initialPrompt) != "" {
 		p := m.initialPrompt
 		cmds = append(cmds, func() tea.Msg {
@@ -1087,6 +752,12 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if event, ok := msg.(sessionHookMsg); ok {
+		if !event.session.IsCurrent() {
+			return m, nil
+		}
+		msg = event.msg
+	}
 	_, m.rollOnlyRedraw = msg.(rollTickMsg)
 	if m.rollOnlyRedraw {
 		m.rollTickPending = false
@@ -1854,7 +1525,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	default:
-		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
+		if m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
 		if m.overlay == overlayIDE && m.ide.jump != nil {
@@ -1890,7 +1561,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.handleIDEMouse(tea.MouseEvent(msg))
 			return m, nil
 		}
-		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
+		if m.overlay == overlaySettingsForm {
 			return m.updateActiveHuhForm(msg)
 		}
 		if m.chatViewport != nil && m.overlay == overlayNone && m.mouseOn {
@@ -1928,8 +1599,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overlay == overlayTools {
 			return m, m.handleToolPickerKey(msg)
 		}
-		if m.overlay == overlayAgentForm || m.overlay == overlaySettingsForm {
-			if m.overlay == overlaySettingsForm && msg.Type == tea.KeyEnter && m.editFocusedHighlight() {
+		if m.overlay == overlaySettingsForm {
+			if msg.Type == tea.KeyEnter && m.editFocusedHighlight() {
 				return m, nil
 			}
 			if msg.String() == "ctrl+c" {
@@ -1937,7 +1608,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if msg.String() == "esc" {
 				m.overlay = overlayNone
-				m.agentForm = nil
 				m.settingsForm = nil
 				m.pendingInitialPrompt = ""
 				m.syncLayout()
@@ -2574,8 +2244,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if err := m.orch.LoadChatFile(chosen.FilePath); err != nil {
 					return m, m.showToast(toastError, uiText("load_failed")+err.Error())
 				}
-				m.refreshPromptAndSuggestions()
-				m.replayChat(true)
+				m.replayRestoredChat()
 				return m, m.showToast(toastSuccess, uiText("loaded")+chosen.Title)
 			}
 			m.overlay = overlayNone
@@ -2680,8 +2349,24 @@ func (m *Model) initialChatItems() []ChatItem {
 	return nil
 }
 
+func (m *Model) replayRestoredChat() {
+	if m.activeReq != nil || len(m.pendingReqs) > 0 {
+		m.drainPendingReqsOnAbort()
+	}
+	m.providerRetries = nil
+	m.scrollbackHold = nil
+	m.wasBusy = false
+	m.idleTicks = 0
+	m.lastMoodAt = time.Time{}
+	m.lastCtxAt = time.Time{}
+	m.refreshPromptAndSuggestions()
+	m.replayChat(true)
+}
+
 func (m *Model) resetChatView() {
 	m.drainPendingReqsOnAbort()
+	m.providerRetries = nil
+	m.scrollbackHold = nil
 	m.activeAI = map[string]*AIMsgItem{}
 	m.activeTools = map[string][]*ToolCallItem{}
 	m.agentTurns = map[string]*agentTurnState{}
@@ -2903,262 +2588,6 @@ func (m *Model) appendUserPrompt(text string) {
 
 }
 
-func (m *Model) runOAuthCmd(mode string) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-		err := m.orch.OAuth.RunAuth(ctx, mode, func(u, code string) {
-			m.hooks.send(oauthPromptMsg{url: u, code: code})
-		})
-		return oauthDoneMsg{err: err}
-	}
-}
-
-func applyGlobalSettingKV(k, v string, ks *config.Keystore) (string, bool) {
-	gs := config.LoadGlobalSettings()
-	switch strings.ToLower(k) {
-	case "user_name":
-		gs.UserName = v
-	case "user_color":
-		gs.UserColor = v
-	case string(userHighlightTarget), string(agentHighlightTarget):
-		target := highlightTarget(strings.ToLower(k))
-		color, ok := config.NormalizeHighlightColor(v, target == userHighlightTarget)
-		if !ok {
-			return target.colorHint(), false
-		}
-		*target.value(&gs) = color
-		v = color
-	case "input_border":
-		v = strings.ToLower(strings.TrimSpace(v))
-		switch v {
-		case config.InputBorderDouble, config.InputBorderBold, config.InputBorderRounded, config.InputBorderNone:
-			gs.InputBorder = v
-		default:
-			return uiText("input_border_must_be_double_bold_rounded"), false
-		}
-	case "input_highlight":
-		enabled, ok := parseBoolFlag(v)
-		if !ok {
-			return uiText("input_highlight_must_be_true_or_false"), false
-		}
-		if gs.InputBorder == config.InputBorderNone && !enabled {
-			return uiText("the_input_highlight_stays_on_while_the"), false
-		}
-		gs.InputHighlight = enabled
-	case "chat_width_percent":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 20 || n > 100 {
-			return uiText("chat_width_percent_must_be_between_20"), false
-		}
-		gs.ChatWidthPercent = n
-		SetChatWidthPercent(n)
-	case "chat_alignment":
-		norm := strings.ToLower(strings.TrimSpace(v))
-		switch norm {
-		case "user_right", "ur":
-			norm = "user_right"
-		case "agents_right", "user_left", "ar", "ul":
-			norm = "agents_right"
-		case "both_left", "left", "bl":
-			norm = "both_left"
-		case "both_right", "right", "br":
-			norm = "both_right"
-		default:
-			return uiText("chat_alignment_must_be_user_right_agents"), false
-		}
-		gs.ChatAlignment = norm
-		SetChatAlignment(norm)
-	case "embedding_provider":
-		l := strings.ToLower(strings.TrimSpace(v))
-		if l != "disabled" && l != "auto" && l != "local" && l != "gemini" && l != "openai" {
-			return uiText("embedding_provider_must_be_disabled_auto_local"), false
-		}
-		gs.EmbeddingProvider = l
-	case "embedding_model":
-		gs.EmbeddingModel = strings.TrimSpace(v)
-	case "embedding_base_url":
-		gs.EmbeddingBaseURL = strings.TrimSpace(v)
-	case "embedding_api_key":
-		if ks == nil {
-			return uiText("keystore_unavailable"), false
-		}
-		if err := ks.SetEmbeddingAPIKey(v); err != nil {
-			return fmt.Sprintf(uiText("keystore_save_failed_v"), err), false
-		}
-		if strings.TrimSpace(v) == "" {
-			return uiText("cleared_embedding_api_key_from_keystore"), true
-		}
-		return uiText("updated_embedding_api_key_in_keystore"), true
-	case "tool_result_visibility":
-		if v != "private" && v != "public" {
-			return uiText("tool_result_visibility_must_be_private_or"), false
-		}
-		gs.ToolResultVisibility = v
-	case "precompress_mode":
-		if v != "self" && v != "borrow" {
-			return uiText("precompress_mode_must_be_self_or_borrow"), false
-		}
-		gs.PrecompressMode = v
-	case "search_pacing_delay":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
-			return uiText("invalid_float") + v, false
-		}
-		gs.SearchPacingDelay = f
-	case "keep_verbatim_count":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return uiText("keep_verbatim_count_must_be_1"), false
-		}
-		gs.KeepVerbatimCount = n
-	case "max_api_retries":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return uiText("max_api_retries_must_be_1"), false
-		}
-		gs.MaxAPIRetries = n
-	case "api_retry_delay":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
-			return uiText("invalid_float") + v, false
-		}
-		gs.APIRetryDelay = f
-	case "quota_retry_delay":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
-			return uiText("invalid_float") + v, false
-		}
-		gs.QuotaRetryDelay = f
-	case "stream_retry_delay":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil || f <= 0 {
-			return uiText("stream_retry_delay_must_be_0"), false
-		}
-		gs.StreamRetryDelay = f
-	case "use_os_keychain":
-		b, ok := parseBoolFlag(v)
-		if !ok {
-			return uiText("use_os_keychain_must_be_true_or"), false
-		}
-		gs.UseOSKeychain = b
-	case "search_provider":
-		l := strings.ToLower(strings.TrimSpace(v))
-		if l != "duckduckgo" && l != "searxng" {
-			return uiText("search_provider_must_be_duckduckgo_or_searxng"), false
-		}
-		gs.SearchProvider = l
-	case "searxng_url":
-		gs.SearXNGURL = v
-	case "max_search_results":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return uiText("max_search_results_must_be_1"), false
-		}
-		gs.MaxSearchResults = n
-	case "scraper_max_bytes":
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 1024 {
-			return uiText("scraper_max_bytes_must_be_1024"), false
-		}
-		gs.ScraperMaxBytes = n
-	case "scraper_timeout":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil || f <= 0 {
-			return uiText("scraper_timeout_must_be_0"), false
-		}
-		gs.ScraperTimeout = f
-	case "scraper_max_tokens":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 100 {
-			return uiText("scraper_max_tokens_must_be_100"), false
-		}
-		gs.ScraperMaxTokens = n
-	case "mesh_relay_url":
-		gs.MeshRelayURL = strings.TrimSpace(v)
-	case "mesh_poll_interval":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil || f < 10 {
-			return uiText("mesh_poll_interval_must_be_10"), false
-		}
-		gs.MeshPollInterval = f
-	case "mesh_dispatch_wait_seconds":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 10 {
-			return uiText("mesh_dispatch_wait_seconds_must_be_10"), false
-		}
-		gs.MeshDispatchWaitSeconds = n
-	case "affect_max_acute_delta_per_turn", "affect_max_drive_delta_per_turn", "affect_salience_core_threshold",
-		"affect_episodic_semantic_weight", "affect_episodic_affect_weight", "affect_episodic_salience_weight",
-		"affect_tts_speed_max_offset", "affect_intercom_contagion_gain", "affect_loneliness_sad_pull",
-		"affect_low_purpose_sad_pull", "affect_sentiment_bias_cap", "affect_acute_effective_weight":
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
-			return uiText("invalid_float") + v, false
-		}
-		schema := affect.LoadAffectSchema(false)
-		switch strings.ToLower(k) {
-		case "affect_max_acute_delta_per_turn":
-			gs.AffectMaxAcuteDeltaPerTurn = f
-			schema.Limits.MaxAcuteDeltaPerTurn = f
-		case "affect_max_drive_delta_per_turn":
-			gs.AffectMaxDriveDeltaPerTurn = f
-			schema.Limits.MaxDriveDeltaPerTurn = f
-		case "affect_salience_core_threshold":
-			gs.AffectSalienceCoreThreshold = f
-			schema.Limits.SalienceCoreThreshold = f
-		case "affect_episodic_semantic_weight":
-			gs.AffectEpisodicSemanticWeight = f
-			schema.Limits.EpisodicBlend.Semantic = f
-		case "affect_episodic_affect_weight":
-			gs.AffectEpisodicAffectWeight = f
-			schema.Limits.EpisodicBlend.Affect = f
-		case "affect_episodic_salience_weight":
-			gs.AffectEpisodicSalienceWeight = f
-			schema.Limits.EpisodicBlend.Salience = f
-		case "affect_tts_speed_max_offset":
-			gs.AffectTTSSpeedMaxOffset = f
-			schema.Limits.TTSSpeedMaxOffset = f
-		case "affect_intercom_contagion_gain":
-			gs.AffectIntercomContagionGain = f
-			schema.Limits.IntercomContagionGain = f
-		case "affect_loneliness_sad_pull":
-			gs.AffectLonelinessSadPull = f
-			schema.Limits.LonelinessSadPull = f
-		case "affect_low_purpose_sad_pull":
-			gs.AffectLowPurposeSadPull = f
-			schema.Limits.LowPurposeSadPull = f
-		case "affect_sentiment_bias_cap":
-			gs.AffectSentimentBiasCap = f
-			schema.Limits.SentimentBiasCap = f
-		case "affect_acute_effective_weight":
-			gs.AffectAcuteEffectiveWeight = f
-			schema.Limits.AcuteEffectiveWeight = f
-		}
-		_ = affect.SaveAffectSchema(schema)
-	case "affect_max_active_desires", "affect_sentiment_prompt_limit":
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return k + uiText("must_be_1"), false
-		}
-		schema := affect.LoadAffectSchema(false)
-		if strings.ToLower(k) == "affect_max_active_desires" {
-			gs.AffectMaxActiveDesires = n
-			schema.Limits.MaxActiveDesires = n
-		} else {
-			gs.AffectSentimentPromptLimit = n
-			schema.Limits.SentimentPromptLimit = n
-		}
-		_ = affect.SaveAffectSchema(schema)
-	default:
-		return uiText("unknown_setting_key") + k, false
-	}
-	if err := config.SaveGlobalSettings(gs); err != nil {
-		return fmt.Sprintf(uiText("save_failed_v"), err), false
-	}
-	return fmt.Sprintf(uiText("updated_s_s_2"), k, v), true
-}
-
 func (m *Model) toggleExpanded() tea.Cmd {
 	m.expanded = !m.expanded
 	for _, it := range m.items {
@@ -3173,406 +2602,6 @@ func (m *Model) toggleExpanded() tea.Cmd {
 		return m.showToast(toastInfo, uiText("expanded_tool_outputs"))
 	}
 	return m.showToast(toastInfo, uiText("collapsed_tool_outputs"))
-}
-
-func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
-	parts := strings.Fields(cmdLine)
-	cmd := strings.ToLower(parts[0])
-	args := parts[1:]
-
-	switch cmd {
-	case "/uninstall":
-		return m.uninstallCommand(args)
-	case "/update":
-		return m.startUpdate(), false
-	case "/quit", "/exit":
-		return nil, true
-
-	case "/theme":
-		if len(args) == 0 {
-			return m.openThemePicker(), false
-		}
-		name := strings.ToLower(args[0])
-		if !validThemeName(name) || len(args) != 1 {
-			return m.showToast(toastError, uiText("usage_theme_name")), false
-		}
-		if _, custom := m.customThemes[name]; !custom {
-			if _, ok := lookupTheme(name, nil); ok {
-				m.themeRefresh++
-				return m.saveTheme(name), false
-			}
-		}
-		return m.refreshThemes(name), false
-
-	case "/agents":
-		m.agentList = m.orch.Agents.AllAgents()
-		m.agentDefault = ""
-		if preferred, ok := m.orch.Agents.GetAgent(m.orch.Agents.GetDefaultAgentName()); ok {
-			m.agentDefault = preferred.Name
-		} else if len(m.agentList) > 0 {
-			m.agentDefault = m.agentList[0].Name
-		}
-		m.overlayCursor = 0
-		curr := m.orch.ActiveAgent().Name
-		for i, a := range m.agentList {
-			if a.Name == curr {
-				m.overlayCursor = i
-				break
-			}
-		}
-		m.overlay = overlayAgents
-		return nil, false
-
-	case "/sessions":
-		m.openLoadChat()
-		return nil, false
-
-	case "/expand":
-		return m.toggleExpanded(), false
-
-	case "/copy":
-		return m.copyLastAIResponse(), false
-
-	case "/mouse":
-		m.mouseOn = !m.mouseOn
-		if m.mouseOn {
-			return tea.Batch(tea.EnableMouseCellMotion, m.showToast(toastInfo, uiText("mouse_capture_enabled"))), false
-		}
-		if m.chatViewport != nil {
-			return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, uiText("mouse_scroll_disabled_terminal_selection"))), false
-		}
-		return tea.Batch(tea.DisableMouse, m.showToast(toastInfo, uiText("mouse_capture_disabled_native_scrollback"))), false
-
-	case "/onboarding":
-		return m.startGuidedOnboarding(strings.Join(args, " "), true), false
-
-	case "/runsettings":
-		return m.startIDERunSetup(args), false
-
-	case "/ide":
-		path := strings.TrimSpace(cmdLine[len(parts[0]):])
-		if len(path) >= 2 && (path[0] == '"' && path[len(path)-1] == '"' ||
-			path[0] == '\'' && path[len(path)-1] == '\'') {
-			path = path[1 : len(path)-1]
-		}
-		return m.openIDE(path), false
-
-	case "/edit_agent":
-		return m.handleEditAgentCmd(args)
-
-	case "/delete_agent":
-		if len(args) == 0 {
-			return m.showToast(toastWarn, uiText("usage_delete_agent_name")), false
-		}
-		name := strings.Join(args, " ")
-		if len(m.orch.Agents.AllAgents()) <= 1 {
-			return m.showToast(toastError, uiText("cannot_delete_last_agent")), false
-		}
-		a, ok := m.orch.Agents.GetAgent(name)
-		if !ok {
-			return m.showToast(toastError, uiText("agent_not_found_053")+name), false
-		}
-		m.orch.Agents.DeleteAgent(a.Name)
-		_ = m.orch.Keystore.SetAgentAPIKey(a.Name, false, "")
-		_ = m.orch.Keystore.SetAgentAPIKey(a.Name, true, "")
-		if m.orch.ActiveAgent().Name == a.Name {
-			next := m.orch.Agents.AllAgents()[0]
-			m.orch.SelectAgent(next.Name)
-			m.refreshPromptAndSuggestions()
-		}
-		return m.showToast(toastSuccess, uiText("deleted")+a.Name), false
-
-	case "/settings":
-		if len(args) > 0 && strings.EqualFold(args[0], "language") {
-			if len(args) != 2 || !slices.Contains(uiLanguages, strings.ToLower(args[1])) {
-				return m.showToast(toastInfo, fmt.Sprintf(uiText("language_usage"), strings.Join(uiLanguages, ", "))), false
-			}
-			settings := config.LoadGlobalSettings()
-			settings.UILanguage = strings.ToLower(args[1])
-			if err := config.SaveGlobalSettings(settings); err != nil {
-				return m.showToast(toastError, fmt.Sprintf(uiText("language_save_failed"), err)), false
-			}
-			setUILanguage(settings.UILanguage)
-			for _, it := range m.items {
-				it.Restyle(m.sty)
-			}
-			if m.chatViewport != nil {
-				m.chatViewport.dirty = true
-			} else if m.flushedCount > 0 {
-				m.flushedCount = 0
-				m.pendingClearBeforeFlush = true
-			}
-			m.refreshPromptAndSuggestions()
-			m.syncLayout()
-			return tea.Batch(tea.ClearScreen, m.showToast(toastSuccess, uiText("language_updated"))), false
-		}
-		if len(args) > 0 {
-			if strings.EqualFold(args[0], "animation") {
-				return m.handleAnimationSettings(args[1:]), false
-			}
-			target := highlightTarget(strings.ToLower(args[0]))
-			if target == userHighlightTarget || target == agentHighlightTarget {
-				editRGB := len(args) == 2 && strings.EqualFold(args[1], "rgb")
-				if len(args) == 1 || editRGB {
-					gs := config.LoadGlobalSettings()
-					m.openHighlightEditor(target, *target.value(&gs), editRGB, nil)
-					return nil, false
-				}
-			}
-		}
-		if len(args) == 1 {
-			if strings.EqualFold(args[0], "list") {
-				m.appendLog(uiText("settings"), formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
-				return nil, false
-			}
-			m.appendLog(uiText("settings"), formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory)+uiText("usage_settings")+args[0]+" <value>")
-			return nil, false
-		}
-		if len(args) >= 2 {
-			value := strings.Join(args[1:], " ")
-			msg, ok := applyGlobalSettingKV(args[0], value, m.orch.Keystore)
-			if ok {
-				switch strings.ToLower(args[0]) {
-				case "input_border", "input_highlight", string(userHighlightTarget), string(agentHighlightTarget):
-					m.applyChatAppearance(config.LoadGlobalSettings())
-				case "use_os_keychain":
-					m.orch.Keystore.SetUseOSKeychain(config.LoadGlobalSettings().UseOSKeychain)
-					if m.orch.Keystore.NeedsUnlock() {
-						m.mode = modeUnlock
-						m.resetActiveInput()
-					}
-				}
-				if strings.HasPrefix(strings.ToLower(args[0]), "embedding_") && m.orch.Memory != nil {
-					st := m.orch.Memory.DiagnosticStatus()
-					m.appendLog(uiText("memory"), st.Format())
-					if !st.Ready {
-						return m.showToast(toastWarn, msg+" — "+st.MissingReason), false
-					}
-				}
-				m.refreshPromptAndSuggestions()
-				m.syncLayout()
-				return m.showToast(toastSuccess, msg), false
-			}
-			return m.showToast(toastError, msg), false
-		}
-		if iphoneMode.Load() {
-			m.appendLog(uiText("settings"), formatAllGlobalSettings(m.orch.Keystore, m.orch.Memory))
-			return nil, false
-		}
-		return m.startSettingsForm(), false
-
-	case "/align":
-		modes := []string{"user_right", "agents_right", "both_left", "both_right"}
-		nextMode := ""
-		if len(args) == 0 {
-			cur := GetChatAlignment()
-			for i, mName := range modes {
-				if mName == cur {
-					nextMode = modes[(i+1)%len(modes)]
-					break
-				}
-			}
-			if nextMode == "" {
-				nextMode = "user_right"
-			}
-		} else {
-			nextMode = args[0]
-		}
-		msg, ok := applyGlobalSettingKV("chat_alignment", nextMode, nil)
-		if !ok {
-			return m.showToast(toastError, msg), false
-		}
-		m.syncLayout()
-		return m.showToast(toastSuccess, uiText("alignment")+GetChatAlignment()), false
-
-	case "/width":
-		if len(args) == 0 {
-			return m.showToast(toastInfo, fmt.Sprintf(uiText("chat_width_d_usage_width"), GetChatWidthPercent())), false
-		}
-		raw := strings.TrimSuffix(strings.TrimSpace(args[0]), "%")
-		msg, ok := applyGlobalSettingKV("chat_width_percent", raw, nil)
-		if !ok {
-			return m.showToast(toastError, msg), false
-		}
-		m.syncLayout()
-		return m.showToast(toastSuccess, fmt.Sprintf(uiText("chat_width_set_to_s"), raw)), false
-
-	case "/mcp":
-		return m.handleMCPCmd(args), false
-
-	case "/arm":
-		newMode := m.orch.CycleMode()
-		m.refreshPromptAndSuggestions()
-		return m.showToast(toastInfo, uiText("mode")+friendlyMode(newMode)), false
-
-	case "/safe":
-		m.orch.SetMode(react.ModeSafe)
-		m.refreshPromptAndSuggestions()
-		return m.showToast(toastInfo, uiText("mode_safe")), false
-
-	case "/mode":
-		if len(args) == 0 {
-			return m.showToast(toastInfo, uiText("mode")+friendlyMode(m.orch.Mode())), false
-		}
-		switch strings.ToLower(args[0]) {
-		case "safe", "plan":
-			m.orch.SetMode(react.ModeSafe)
-		case "semi", "semi-auto", "intermediate":
-			m.orch.SetMode(react.ModeSemiAuto)
-		case "full", "full-auto", "execute":
-			m.orch.SetMode(react.ModeFullAuto)
-		default:
-			return m.showToast(toastWarn, uiText("usage_mode_safe_semi_full")), false
-		}
-		m.refreshPromptAndSuggestions()
-		return m.showToast(toastSuccess, uiText("mode")+friendlyMode(m.orch.Mode())), false
-
-	case "/select", "/select_agent":
-		if len(args) == 0 {
-			return m.showToast(toastWarn, uiText("usage_select_agent_name")), false
-		}
-		name := strings.Join(args, " ")
-		if m.orch.SelectAgent(name) {
-			m.refreshPromptAndSuggestions()
-			return m.showToast(toastSuccess, uiText("active_agent")+m.orch.ActiveAgent().Name), false
-		}
-		return m.showToast(toastError, uiText("agent_not_found_053")+name), false
-
-	case "/tools":
-		m.openToolPicker()
-		return nil, false
-
-	case "/compress":
-		return func() tea.Msg {
-			if err := m.orch.CompressActiveAgent(context.Background()); err != nil {
-				return cmdOutputMsg{title: uiText("compress_title"), text: uiText("compress_error") + err.Error()}
-			}
-			return nil
-		}, false
-
-	case "/redraw":
-		if m.chatViewport != nil {
-			m.chatViewport.dirty = true
-			return tea.ClearScreen, false
-		}
-		m.flushedCount = 0
-		m.pendingClearBeforeFlush = true
-		return nil, false
-
-	case "/new", "/clear", "/clear_all":
-		return m.startFreshChat(false), false
-
-	case "/new_nomem", "/clear_nomem":
-		return m.startFreshChat(true), false
-
-	case "/backstory":
-		go m.orch.ForceUpdateAllBackstories(context.Background())
-		return m.showToast(toastInfo, uiText("updating_backstories")), false
-
-	case "/load":
-		if len(args) == 0 {
-			m.openLoadChat()
-			return nil, false
-		}
-		if err := m.orch.LoadChatFile(strings.Join(args, " ")); err != nil {
-			return m.showToast(toastError, uiText("load_error")+err.Error()), false
-		}
-		m.refreshPromptAndSuggestions()
-		m.replayChat(true)
-		return m.showToast(toastSuccess, uiText("session_loaded")), false
-
-	case "/team", "/teams":
-		return m.handleTeamCmd(args), false
-
-	case "/rollback":
-		steps := "1"
-		if len(args) > 0 {
-			steps = args[0]
-		}
-		target, err := m.orch.RollbackTeam(steps)
-		if err != nil {
-			return m.showToast(toastError, err.Error()), false
-		}
-		m.refreshPromptAndSuggestions()
-		if m.orch.ActiveAgent().Name == "" {
-			return tea.Batch(m.showToast(toastSuccess, uiText("rolled_back_to")+target), m.maybeStartOnboarding()), false
-		}
-		return m.showToast(toastSuccess, uiText("rolled_back_to")+target), false
-
-	case "/send_team":
-		if len(args) < 2 {
-			return m.showToast(toastWarn, uiText("usage_send_team_target_team")), false
-		}
-		target := args[0]
-		var files []string
-		var words []string
-		for _, a := range args[1:] {
-			if strings.HasPrefix(a, "&") {
-				files = append(files, strings.TrimPrefix(a, "&"))
-			} else {
-				words = append(words, a)
-			}
-		}
-		inst := strings.Join(words, " ")
-		return func() tea.Msg {
-			res := mesh.SendDispatch(m.orch.Paths, m.orch.Keystore, target, inst, files, "", func(alert string) {
-				m.hooks.OnLog("SECURITY", alert)
-			})
-			return cmdOutputMsg{title: "Mesh", text: res}
-		}, false
-
-	case "/skills":
-		ag := m.orch.ActiveAgent()
-		m.appendLog(uiText("skills"), memory.ListSkills(m.orch.Paths, ag.Name))
-		return nil, false
-
-	case "/memory":
-		ag := m.orch.ActiveAgent()
-		m.appendLog(uiText("memory"), memory.FormatPromptSections(m.orch.Paths, ag.Name, m.orch.Sessions.IsNoMemory()))
-		return nil, false
-
-	case "/inner_life", "/mood":
-		all := m.orch.Agents.AllAgents()
-		curr := m.orch.ActiveAgent().Name
-		m.ilAgentIdx = 0
-		for i, a := range all {
-			if a.Name == curr {
-				m.ilAgentIdx = i
-				break
-			}
-		}
-		m.ilAxisIdx = 0
-		m.ilEntityIdx = 0
-		m.ilScroll = 0
-		m.overlay = overlayInnerLife
-		return nil, false
-
-	case "/consolidate":
-		if err := m.orch.ConsolidateMemories(); err != nil {
-			return m.showToast(toastError, err.Error()), false
-		}
-		m.wasBusy = true
-		m.idleTicks = 0
-		return m.showToast(toastInfo, uiText("consolidating_memory")), false
-
-	case "/reindex_memory", "/reindex_memories":
-		forceFresh := len(args) > 0 && (strings.EqualFold(args[0], "fresh") || strings.EqualFold(args[0], "reset") || strings.EqualFold(args[0], "--fresh"))
-		return m.startReindex(forceFresh), false
-	case "/oauth":
-		mode := ""
-		if len(args) > 0 {
-			mode = args[0]
-		}
-		return m.runOAuthCmd(mode), false
-
-	case "/help":
-		help := uiText("commands_theme_name_search_themes")
-		m.appendLog(uiText("help"), help+"\n"+uiText("uninstall_help"))
-		return nil, false
-
-	default:
-		return m.showToast(toastWarn, uiText("unknown_command")+cmd), false
-	}
 }
 
 func (m *Model) copyLastAIResponse() tea.Cmd {
@@ -3607,367 +2636,6 @@ func (m *Model) copyLastAIResponse() tea.Cmd {
 	}(text)
 
 	return m.showToast(toastSuccess, uiText("copied_last_response"))
-}
-
-func (m *Model) handleMCPCmd(args []string) tea.Cmd {
-	if len(args) == 0 {
-		return m.openMCPPanel()
-	}
-	if args[0] == "list" {
-		tools := m.orch.MCP.AllTools()
-		if len(tools) == 0 {
-			m.appendLog("MCP", uiText("no_mcp_tools_loaded_use"))
-			return nil
-		}
-		var sb strings.Builder
-		sb.WriteString(uiText("loaded_mcp_tools"))
-		for _, t := range tools {
-			sb.WriteString(fmt.Sprintf("\n  %s / %s: %s", t.ServerName, t.RemoteName, t.Name))
-		}
-		m.appendLog("MCP", sb.String())
-		return nil
-	}
-
-	switch args[0] {
-	case "reload":
-		return func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			if err := m.orch.InitMCP(ctx, true); err != nil {
-				return cmdOutputMsg{title: "MCP", text: uiText("reload_error") + err.Error()}
-			}
-			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf(uiText("reloaded_d_tools"), len(m.orch.MCP.AllTools()))}
-		}
-
-	case "add", "del":
-		if args[0] == "add" && len(args) < 3 {
-			return m.showToast(toastWarn, uiText("usage_mcp_add_server_name"))
-		}
-		if len(args) < 2 {
-			return m.showToast(toastWarn, uiText("usage_mcp_del_server_name"))
-		}
-		orch := m.orch
-		team := orch.Paths.TeamDir()
-		return func() tea.Msg {
-			if team != orch.Paths.TeamDir() {
-				return cmdOutputMsg{title: "MCP", text: uiText("active_team_changed_run_the_command_again")}
-			}
-			if err := editMCPServer(orch.MCP, args); err != nil {
-				return cmdOutputMsg{title: "MCP", text: uiText("save_failed") + err.Error()}
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			if err := orch.InitMCP(ctx, true); err != nil {
-				return cmdOutputMsg{title: "MCP", text: uiText("saved_refresh_issues") + err.Error()}
-			}
-			return cmdOutputMsg{title: "MCP", text: fmt.Sprintf(uiText("saved_and_refreshed_d_tools"), len(orch.MCP.AllTools()))}
-		}
-
-	case "enable", "disable", "safe_allow", "safe_remove":
-		if len(args) < 2 {
-			return m.showToast(toastWarn, uiText("usage_mcp")+args[0]+" <tool_name>")
-		}
-		toolName := args[1]
-		ag := m.orch.ActiveAgent()
-		if _, ok := m.orch.MCP.GetTool(toolName); !ok {
-			return m.showToast(toastWarn, uiText("use_the_scoped_tool_id"))
-		}
-		switch args[0] {
-		case "enable":
-			permission := config.ToolDefault
-			if containsStr(ag.EnabledTools, toolName) {
-				permission = config.ToolSafe
-			}
-			ag.SetToolPermission(toolName, permission)
-		case "disable":
-			ag.SetToolPermission(toolName, config.ToolDisabled)
-		case "safe_allow":
-			ag.SetToolPermission(toolName, config.ToolSafe)
-		case "safe_remove":
-			if ag.ConfiguredToolPermission(toolName) == config.ToolSafe {
-				ag.SetToolPermission(toolName, config.ToolDefault)
-			}
-		}
-
-		if err := m.orch.Agents.SaveAgent(ag); err != nil {
-			return m.showToast(toastError, uiText("failed_to_update_agent")+err.Error())
-		}
-		m.orch.SelectAgent(ag.Name)
-		return m.showToast(toastSuccess, fmt.Sprintf(uiText("updated_s_s"), toolName, args[0]))
-
-	default:
-		return m.showToast(toastWarn, uiText("usage_mcp_list_add_del"))
-	}
-}
-
-// Keep the remaining JSON intact when a legacy subcommand edits one server.
-func editMCPServer(manager *mcp.Manager, args []string) error {
-	raw, err := manager.LoadConfigRaw()
-	if err != nil {
-		return err
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		return err
-	}
-	if doc == nil {
-		return errors.New(uiText("mcp_config_must_be_a_json_object"))
-	}
-	servers := make(map[string]json.RawMessage)
-	if data := doc["mcpServers"]; len(data) > 0 {
-		if err := json.Unmarshal(data, &servers); err != nil {
-			return err
-		}
-	}
-	if args[0] == "del" {
-		delete(servers, args[1])
-	} else {
-		if servers == nil {
-			servers = make(map[string]json.RawMessage)
-		}
-		var server mcp.ServerConfig
-		if target := args[2]; strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-			server.URL = target
-		} else {
-			server.Command, server.Args = args[2], args[3:]
-		}
-		servers[args[1]], err = json.Marshal(server)
-		if err != nil {
-			return err
-		}
-	}
-	doc["mcpServers"], err = json.Marshal(servers)
-	if err != nil {
-		return err
-	}
-	updated, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	return manager.SaveConfigRaw(string(updated))
-}
-
-func (m *Model) handleTeamCmd(args []string) tea.Cmd {
-	alertFn := func(alert string) { m.hooks.OnLog("SECURITY", alert) }
-	if len(args) == 0 || args[0] == "list" {
-		gs := config.LoadGlobalSettings()
-		curr := m.orch.Paths.TeamDir()
-		var sb strings.Builder
-		sb.WriteString(uiText("registered_teams"))
-		for _, t := range gs.RegisteredTeams {
-			abs := config.ExpandPath(t.Path)
-			mark := " "
-			if abs == curr {
-				mark = "*"
-			}
-			remote, _, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, abs)
-			fmt.Fprintf(&sb, "\n %s %s: %s", mark, t.Name, abs)
-			if remote != "" {
-				fmt.Fprintf(&sb, uiText("remote_s"), remote)
-			}
-		}
-		sb.WriteString(uiText("team_subcommands_help"))
-		m.appendLog(uiText("team_553"), sb.String())
-		return nil
-	}
-
-	sub := strings.ToLower(args[0])
-	rest := args[1:]
-	switch sub {
-	case "create":
-		if len(rest) < 1 {
-			return m.showToast(toastWarn, uiText("usage_team_create_name_folder"))
-		}
-		name := rest[0]
-		folder := ""
-		if len(rest) >= 2 {
-			folder = rest[1]
-		} else {
-			safe := strings.ToLower(strings.ReplaceAll(name, " ", "_"))
-			folder = filepath.Join(config.SysDir(), "teams", safe)
-		}
-		if !filepath.IsAbs(folder) && !strings.HasPrefix(folder, "~/") {
-			folder = filepath.Join(config.SysDir(), "teams", folder)
-		}
-		if err := m.orch.SwitchTeam(folder, name); err != nil {
-			return m.showToast(toastError, uiText("create_failed")+err.Error())
-		}
-		m.resetChatAfterTeamSwitch()
-		oCmd := m.maybeStartOnboarding()
-		return tea.Batch(m.showToast(toastSuccess, uiText("created_switched_to")+name), oCmd)
-
-	case "switch":
-		if len(rest) < 1 {
-			return m.showToast(toastWarn, uiText("usage_team_switch_name_or"))
-		}
-		target := strings.Join(rest, " ")
-		gs := config.LoadGlobalSettings()
-		resolvedPath := ""
-		resolvedName := ""
-		for _, t := range gs.RegisteredTeams {
-			if strings.EqualFold(t.Name, target) || config.ExpandPath(t.Path) == config.ExpandPath(target) {
-				resolvedPath = t.Path
-				resolvedName = t.Name
-				break
-			}
-		}
-		if resolvedPath == "" {
-			resolvedPath = target
-		}
-		if err := m.orch.SwitchTeam(resolvedPath, resolvedName); err != nil {
-			return m.showToast(toastError, uiText("switch_failed")+err.Error())
-		}
-		m.resetChatAfterTeamSwitch()
-		if m.orch.ActiveAgent().Name == "" {
-			return tea.Batch(m.showToast(toastSuccess, uiText("team_556")+m.orch.Paths.TeamName()), m.maybeStartOnboarding())
-		}
-		return m.showToast(toastSuccess, uiText("team_556")+m.orch.Paths.TeamName())
-
-	case "delete":
-		if len(rest) < 1 {
-			return m.showToast(toastWarn, uiText("usage_team_delete_name_purge"))
-		}
-		target := rest[0]
-		purge := len(rest) > 1 && strings.EqualFold(rest[1], "purge")
-		gs := config.LoadGlobalSettings()
-		if len(gs.RegisteredTeams) <= 1 {
-			return m.showToast(toastError, uiText("cannot_delete_the_only_remaining"))
-		}
-		var delPath, delName string
-		var kept []config.TeamEntry
-		for _, t := range gs.RegisteredTeams {
-			if strings.EqualFold(t.Name, target) && delPath == "" {
-				delPath = config.ExpandPath(t.Path)
-				delName = t.Name
-				continue
-			}
-			kept = append(kept, t)
-		}
-		if delPath == "" {
-			return m.showToast(toastError, uiText("team_not_found")+target)
-		}
-		if delPath == m.orch.Paths.TeamDir() {
-			if err := m.orch.SwitchTeam(kept[0].Path, kept[0].Name); err != nil {
-				return m.showToast(toastError, uiText("switch_failed")+err.Error())
-			}
-			m.resetChatAfterTeamSwitch()
-			gs = config.LoadGlobalSettings()
-		}
-		gs.RegisteredTeams = kept
-		_ = config.SaveGlobalSettings(gs)
-		go mesh.UnpublishTeam(m.orch.Paths, m.orch.Keystore, delName, delPath, alertFn)
-		if purge && len(delPath) > 3 && delPath != config.HomeDir() {
-			_ = os.RemoveAll(mesh.RelayLocalDir(m.orch.Paths, delPath))
-			_ = os.RemoveAll(delPath)
-		}
-		if m.orch.ActiveAgent().Name == "" {
-			return tea.Batch(m.showToast(toastSuccess, uiText("deleted_team")+delName), m.maybeStartOnboarding())
-		}
-		return m.showToast(toastSuccess, uiText("deleted_team")+delName)
-
-	case "readme":
-		readmePath := filepath.Join(m.orch.Paths.TeamDir(), "README.md")
-		if len(rest) == 0 {
-			b, err := os.ReadFile(readmePath)
-			if err != nil {
-				m.appendLog(uiText("team_553"), uiText("no_readme_md_set_for"))
-				return nil
-			}
-			m.appendLog(uiText("team_553"), string(b))
-			return nil
-		}
-		txt := strings.Join(rest, " ")
-		if err := os.WriteFile(readmePath, []byte(txt), 0o644); err != nil {
-			return m.showToast(toastError, uiText("write_failed")+err.Error())
-		}
-		go mesh.PublishTeamManifest(m.orch.Paths, m.orch.Keystore, m.orch.Paths.TeamName(), txt, "", "", alertFn)
-		return m.showToast(toastSuccess, uiText("updated_team_readme_md"))
-
-	case "git":
-		if len(rest) < 3 {
-			u, usr, _ := teamgit.GetTeamGitCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog(uiText("git"), fmt.Sprintf(uiText("current_remote_s_user_s"), u, usr))
-			return nil
-		}
-		if err := teamgit.SaveTeamGitCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
-			return m.showToast(toastError, uiText("save_failed")+err.Error())
-		}
-		return m.showToast(toastSuccess, uiText("saved_team_git_remote_pat"))
-
-	case "pull", "push", "sync", "auto_merge", "force_push", "reset_remote":
-		act := strings.ReplaceAll(sub, "_", "-")
-		if act == "reset-remote" {
-			act = "hard-reset-remote"
-		}
-		return func() tea.Msg {
-			ok, msg := teamgit.SyncTeamRemote(m.orch.Paths, m.orch.Keystore, m.orch.DB, act, "", alertFn)
-			if ok {
-				if act == "pull" || act == "sync" || act == "hard-reset-remote" {
-					m.orch.Agents.LoadAgents()
-					go m.orch.Sessions.SyncAllSessions()
-				}
-				return cmdOutputMsg{title: "Git", text: act + ": " + msg}
-			}
-			if msg == "CONFLICT" {
-				return cmdOutputMsg{title: "Git", text: uiText("conflict_detected_resolve_via_team_auto_merge")}
-			}
-			return cmdOutputMsg{title: uiText("git"), text: act + uiText("failed_suffix") + msg}
-		}
-
-	case "relay":
-		if len(rest) < 3 {
-			u, usr, _ := mesh.GetRelayCredentials(m.orch.Paths, m.orch.Keystore, "")
-			m.appendLog(uiText("mesh"), fmt.Sprintf(uiText("current_relay_s_user_s"), u, usr))
-			return nil
-		}
-		if err := mesh.SaveRelayCredentials(m.orch.Paths, m.orch.Keystore, rest[0], rest[1], rest[2], ""); err != nil {
-			return m.showToast(toastError, uiText("save_failed")+err.Error())
-		}
-		return func() tea.Msg {
-			ok := mesh.AutoPublishManifest(m.orch.Paths, m.orch.Keystore, "", alertFn)
-			if ok {
-				return cmdOutputMsg{title: "Mesh", text: uiText("relay_configured_and_team_manifest_published")}
-			}
-			return cmdOutputMsg{title: "Mesh", text: uiText("relay_credentials_saved_but_sync_publish_failed")}
-		}
-
-	case "psk":
-		if len(rest) == 0 {
-			seed, err := mesh.GetOrCreateSeed(m.orch.Paths, m.orch.Keystore, "")
-			if err != nil {
-				return m.showToast(toastError, err.Error())
-			}
-			m.appendLog(uiText("mesh"), uiText("current_channel_psk")+seed)
-			return nil
-		}
-		if err := mesh.SetSeed(m.orch.Paths, m.orch.Keystore, strings.Join(rest, " "), ""); err != nil {
-			return m.showToast(toastError, err.Error())
-		}
-		go mesh.AutoPublishManifest(m.orch.Paths, m.orch.Keystore, "", alertFn)
-		return m.showToast(toastSuccess, uiText("updated_channel_psk"))
-
-	case "peers":
-		return func() tea.Msg {
-			_ = mesh.SyncRelayRepo(m.orch.Paths, m.orch.Keystore, "", alertFn)
-			peers := mesh.DiscoverPeerTeams(m.orch.Paths, "")
-			if len(peers) == 0 {
-				return cmdOutputMsg{title: "Mesh", text: uiText("no_peer_teams_detected_on_this_channel")}
-			}
-			var sb strings.Builder
-			sb.WriteString(uiText("peer_teams_hdr"))
-			for pName, desc := range peers {
-				sb.WriteString(fmt.Sprintf("\n - %s: %s", pName, desc))
-			}
-			return cmdOutputMsg{title: "Mesh", text: sb.String()}
-		}
-
-	case "poll":
-		go m.orch.CheckMeshInbox()
-		return m.showToast(toastInfo, uiText("polling_mesh_relay_inbox"))
-
-	default:
-		return m.showToast(toastWarn, uiText("unknown_team_subcommand")+sub)
-	}
 }
 
 // --- Rendering ---
@@ -4301,9 +2969,6 @@ func (m *Model) renderActiveOverlay(w, h int) string {
 	case overlayInnerLife:
 		return m.renderInnerLifeOverlay(w, h)
 
-	case overlayAgentForm:
-		return m.renderAgentFormOverlay(w, h)
-
 	case overlaySettingsForm:
 		return m.renderSettingsFormOverlay(w, h)
 
@@ -4441,232 +3106,6 @@ func (m *Model) View() string {
 	return strings.Join(append(visible, botLines...), "\n")
 }
 
-func cleanReplayUserAttachments(s string) string {
-	s = replayPasteWrapRe.ReplaceAllString(s, "$1")
-	s = replayImgB64TokenRe.ReplaceAllString(s, "[image pasted]")
-	s = replayAttachDirRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := replayAttachDirRe.FindStringSubmatch(m)
-		if len(sub) != 4 {
-			return uiText("attached_folder_generic")
-		}
-		return fmt.Sprintf(uiText("attached_folder_fmt"), sub[1], sub[2], sub[3])
-	})
-	s = replayAttachFileRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := replayAttachFileRe.FindStringSubmatch(m)
-		if len(sub) != 3 {
-			return uiText("attached_file_generic")
-		}
-		return fmt.Sprintf(uiText("attached_file_lines_fmt"), sub[1], sub[2])
-	})
-	s = replayLegacyFileRe.ReplaceAllString(s, fmt.Sprintf(uiText("attached_file_fmt"), "$1"))
-	s = replayAttachImgRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := replayAttachImgRe.FindStringSubmatch(m)
-		if len(sub) != 2 {
-			return uiText("attached_image_generic")
-		}
-		return fmt.Sprintf(uiText("attached_image_fmt"), filepath.Base(strings.TrimSpace(sub[1])))
-	})
-	return strings.TrimSpace(s)
-}
-
-func scrubReplayText(s string) string {
-	s = replayB64TagRe.ReplaceAllString(s, "[ImageBase64: <data_transmitted>]")
-	s = replayB64DataRe.ReplaceAllString(s, "<base64_data_omitted>")
-	return s
-}
-
-func replayToolStatus(raw string) ToolStatus {
-	t := strings.TrimSpace(raw)
-	if strings.HasPrefix(t, "Error:") || strings.HasPrefix(t, "Error ") ||
-		strings.HasPrefix(t, "MCP Error:") || strings.HasPrefix(t, "MCP Tool Execution Failed:") {
-		return ToolStatusError
-	}
-	return ToolStatusSuccess
-}
-
-func (m *Model) activeReplayHistory() (string, []session.HistoryMessage) {
-	owner := m.orch.ActiveAgent().Name
-	hist := m.orch.Sessions.GetHistory(owner)
-	for _, hm := range hist {
-		if hm.Role != "system" {
-			return owner, hist
-		}
-	}
-	for _, cand := range m.orch.Sessions.ActiveAgentNames() {
-		ch := m.orch.Sessions.GetHistory(cand)
-		for _, hm := range ch {
-			if hm.Role != "system" {
-				return cand, ch
-			}
-		}
-	}
-	return owner, hist
-}
-
-func (m *Model) hasChatHistory() bool {
-	_, hist := m.activeReplayHistory()
-	for _, hm := range hist {
-		if hm.Role != "system" {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Model) replayChat(scrollToBottom bool) {
-	owner, hist := m.activeReplayHistory()
-	m.activeAI = map[string]*AIMsgItem{}
-	m.activeTools = map[string][]*ToolCallItem{}
-	m.agentTurns = map[string]*agentTurnState{}
-
-	gs := config.LoadGlobalSettings()
-	uName := gs.UserName
-	if uName == "" {
-		uName = "User"
-	}
-	uColor := gs.UserColor
-	if uColor == "" {
-		uColor = m.sty.Palette.Primary
-	}
-
-	agColor, agModel := m.agentMeta(owner)
-	newItems := m.initialChatItems()
-
-	for idx := 0; idx < len(hist); idx++ {
-		hm := hist[idx]
-		if hm.Role == "system" {
-			continue
-		}
-
-		switch hm.Role {
-		case "ai":
-			pending := append([]session.ToolOutputRecord(nil), hm.ToolOutputs...)
-			for _, tc := range hm.ToolCalls {
-				var matched *session.ToolOutputRecord
-				for j, out := range pending {
-					if (tc.ID != "" && out.ToolCallID == tc.ID) || (tc.ID == "" && out.Name == tc.Name) {
-						matched = &pending[j]
-						pending = append(pending[:j], pending[j+1:]...)
-						break
-					}
-				}
-				tcItem := NewToolCallItem(m.sty, owner, agColor, tc.Name, tc.Args, false)
-				tcItem.StartedAt = time.Time{}
-				tcItem.FinishedAt = time.Time{}
-				if matched != nil {
-					rawOut := matched.Content
-					if rawOut == "" {
-						rawOut = matched.CompressedContent
-					}
-					tcItem.Summary = scrubReplayText(rawOut)
-					tcItem.Status = replayToolStatus(rawOut)
-				} else if session.PrivateInternalTools[tc.Name] {
-					tcItem.Status = ToolStatusSuccess
-					tcItem.Summary = uiText("private_internal_tool_output")
-				} else {
-					tcItem.Status = ToolStatusCanceled
-				}
-				newItems = append(newItems, tcItem)
-			}
-			for _, out := range pending {
-				rawOut := out.Content
-				if rawOut == "" {
-					rawOut = out.CompressedContent
-				}
-				tcItem := NewToolCallItem(m.sty, owner, agColor, out.Name, nil, false)
-				tcItem.StartedAt = time.Time{}
-				tcItem.FinishedAt = time.Time{}
-				tcItem.Summary = scrubReplayText(rawOut)
-				tcItem.Status = replayToolStatus(rawOut)
-				newItems = append(newItems, tcItem)
-			}
-
-			cleanAI := affect.StripAffectTags(hm.Content)
-			if strings.TrimSpace(cleanAI) != "" {
-				aiItem := NewAIMsgItem(m.sty, owner, agColor, agModel)
-				aiItem.Streaming = false
-				aiItem.StartedAt = time.Time{}
-				aiItem.FinishedAt = time.Time{}
-				aiItem.Content = cleanAI
-				newItems = append(newItems, aiItem)
-			}
-
-		case "human":
-			trimmed := strings.TrimSpace(hm.Content)
-			if mm := replayIntercomRe.FindStringSubmatch(trimmed); len(mm) == 3 {
-				sender := strings.TrimSpace(mm[1])
-				body := strings.TrimSpace(replayTimePrefixRe.ReplaceAllString(mm[2], ""))
-				sColor, sModel := m.agentMeta(sender)
-
-				lookIdx := idx + 1
-				for lookIdx < len(hist) && hist[lookIdx].Role == "human" {
-					mTool := replayIntercomToolRe.FindStringSubmatch(strings.TrimSpace(hist[lookIdx].Content))
-					if len(mTool) == 4 && strings.TrimSpace(mTool[1]) == sender {
-						tName := strings.TrimSpace(mTool[2])
-						tBody := strings.TrimSpace(mTool[3])
-						tcItem := NewToolCallItem(m.sty, sender, sColor, tName, nil, false)
-						tcItem.StartedAt = time.Time{}
-						tcItem.FinishedAt = time.Time{}
-						tcItem.Summary = scrubReplayText(tBody)
-						tcItem.Status = replayToolStatus(tBody)
-						newItems = append(newItems, tcItem)
-						lookIdx++
-					} else {
-						break
-					}
-				}
-
-				body = affect.StripAffectTags(body)
-				if strings.TrimSpace(body) != "" {
-					aiItem := NewAIMsgItem(m.sty, sender, sColor, sModel)
-					aiItem.Streaming = false
-					aiItem.StartedAt = time.Time{}
-					aiItem.FinishedAt = time.Time{}
-					aiItem.Content = body
-					newItems = append(newItems, aiItem)
-				}
-				idx = lookIdx - 1
-				continue
-			}
-
-			if mTool := replayIntercomToolRe.FindStringSubmatch(trimmed); len(mTool) == 4 {
-				tAgent := strings.TrimSpace(mTool[1])
-				tName := strings.TrimSpace(mTool[2])
-				tBody := strings.TrimSpace(mTool[3])
-				sColor, _ := m.agentMeta(tAgent)
-				tcItem := NewToolCallItem(m.sty, tAgent, sColor, tName, nil, false)
-				tcItem.StartedAt = time.Time{}
-				tcItem.FinishedAt = time.Time{}
-				tcItem.Summary = scrubReplayText(tBody)
-				tcItem.Status = replayToolStatus(tBody)
-				newItems = append(newItems, tcItem)
-				continue
-			}
-
-			var ts time.Time
-			if tm := replayTimeExtractRe.FindStringSubmatch(hm.Content); len(tm) > 1 {
-				if parsed, err := time.Parse("15:04", tm[1]); err == nil {
-					ts = parsed
-				}
-			}
-			cleanUser := cleanReplayUserAttachments(strings.TrimSpace(replayTimePrefixRe.ReplaceAllString(hm.Content, "")))
-			if cleanUser != "" {
-				newItems = append(newItems, &UserMsgItem{
-					Author:    uName,
-					Color:     uColor,
-					Text:      cleanUser,
-					Timestamp: ts,
-				})
-			}
-		}
-	}
-
-	m.items = newItems
-	m.flushedCount = 0
-	m.pendingClearBeforeFlush = true
-	m.syncLayout()
-}
-
 func (m *Model) ApplyPromptFlag(prompt string) {
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
@@ -4680,7 +3119,7 @@ func (m *Model) submitInitialPrompt(raw string) tea.Cmd {
 	if trimmed == "" {
 		return nil
 	}
-	if m.orch.Keystore.NeedsUnlock() || m.mode == modeOnboarding || m.overlay == overlayAgentForm {
+	if m.orch.Keystore.NeedsUnlock() || m.mode == modeOnboarding {
 		m.pendingInitialPrompt = trimmed
 		return nil
 	}
@@ -4709,14 +3148,6 @@ func (m *Model) ApplyResumeFlag(offset int) {
 		m.syncLayout()
 		return
 	}
-	if m.overlay == overlayAgentForm && m.agentForm != nil && m.agentForm.isOnboarding {
-		ag := m.orch.ActiveAgent()
-		_, _, key := m.orch.LLMClient.ResolveEndpoint(ag)
-		if key != "" || (llm.IsChatGPTOAuthAgent(ag) && m.orch.OAuth.HasValidToken(context.Background())) {
-			m.overlay = overlayNone
-			m.agentForm = nil
-		}
-	}
 	if m.mode == modeOnboarding && m.onb != nil {
 		ag := m.orch.ActiveAgent()
 		_, _, key := m.orch.LLMClient.ResolveEndpoint(ag)
@@ -4725,222 +3156,9 @@ func (m *Model) ApplyResumeFlag(offset int) {
 			m.onb = nil
 		}
 	}
-	if m.mode == modeOnboarding && m.onb != nil {
-		ag := m.orch.ActiveAgent()
-		_, _, key := m.orch.LLMClient.ResolveEndpoint(ag)
-		if key != "" || (llm.IsChatGPTOAuthAgent(ag) && m.orch.OAuth.HasValidToken(context.Background())) {
-			m.mode = modeChat
-			m.onb = nil
-		}
-	}
-	m.refreshPromptAndSuggestions()
-	m.replayChat(true)
+	m.replayRestoredChat()
 	m.startupToast = m.showToast(toastSuccess, fmt.Sprintf(uiText("resumed_session_r_d"), offset))
 	m.syncLayout()
-}
-
-func normalizePastedText(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	return s
-}
-
-func (m *Model) cursorByteOffset() int {
-	val := m.input.Value()
-	if val == "" {
-		return 0
-	}
-	lines := strings.Split(val, "\n")
-	curLine := m.input.Line()
-	if curLine < 0 {
-		curLine = 0
-	}
-	if curLine > len(lines) {
-		curLine = len(lines)
-	}
-	off := 0
-	for i := 0; i < curLine && i < len(lines); i++ {
-		off += len(lines[i]) + 1
-	}
-	if curLine < len(lines) {
-		li := m.input.LineInfo()
-		lineRunes := []rune(lines[curLine])
-		approxRunes := li.StartColumn + li.CharOffset
-		if approxRunes < 0 {
-			approxRunes = 0
-		}
-		if approxRunes > len(lineRunes) {
-			approxRunes = len(lineRunes)
-		}
-		off += len(string(lineRunes[:approxRunes]))
-	}
-	if off > len(val) {
-		off = len(val)
-	}
-	return off
-}
-
-type pasteKey struct {
-	isImage bool
-	count   int
-}
-
-func reconcilePastedBlocks(val string, blocks []pasteBlock) []pasteBlock {
-	if len(blocks) == 0 {
-		return nil
-	}
-	countsInText := map[pasteKey]int{}
-	for _, sm := range pasteTokenRe.FindAllStringSubmatch(val, -1) {
-		if sm[1] == "" {
-			countsInText[pasteKey{isImage: true}]++
-		} else if n, err := strconv.Atoi(sm[1]); err == nil {
-			countsInText[pasteKey{count: n}]++
-		}
-	}
-	kept := make([]pasteBlock, 0, len(blocks))
-	used := map[pasteKey]int{}
-	for _, b := range blocks {
-		k := pasteKey{isImage: b.isImage, count: b.count}
-		if b.isImage {
-			k.count = 0
-		}
-		if used[k] < countsInText[k] {
-			kept = append(kept, b)
-			used[k]++
-		}
-	}
-	return kept
-}
-
-func (m *Model) insertPasteEntry(label string, blk pasteBlock) {
-	m.histIdx = -1
-	m.pastedBlocks = reconcilePastedBlocks(m.input.Value(), m.pastedBlocks)
-
-	val := m.input.Value()
-	curByte := m.cursorByteOffset()
-	before := val[:curByte]
-	insertAt := len(pasteTokenRe.FindAllStringIndex(before, -1))
-	if insertAt > len(m.pastedBlocks) {
-		insertAt = len(m.pastedBlocks)
-	}
-
-	m.pastedBlocks = append(m.pastedBlocks, pasteBlock{})
-	copy(m.pastedBlocks[insertAt+1:], m.pastedBlocks[insertAt:])
-	m.pastedBlocks[insertAt] = blk
-
-	m.input.SetHeight(5)
-	m.input.InsertString(label)
-	m.updateCompletions()
-	m.syncLayout()
-}
-
-func (m *Model) insertPastedBlock(pasted string) {
-	if pasted == "" {
-		return
-	}
-	count := utf8.RuneCountInString(pasted)
-	label := fmt.Sprintf("[%d characters pasted]", count)
-	m.insertPasteEntry(label, pasteBlock{count: count, content: pasted})
-}
-
-func (m *Model) insertPastedImage(mimeType string, rawBytes []byte) {
-	if len(rawBytes) == 0 {
-		return
-	}
-	if mimeType == "" {
-		mimeType = "image/png"
-	}
-	dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(rawBytes))
-	m.insertPasteEntry("[image pasted]", pasteBlock{isImage: true, mime: mimeType, content: dataURI})
-}
-
-func (m *Model) tryInsertDataImageURI(pasted string) bool {
-	trimmed := strings.TrimSpace(pasted)
-	mm := pastedDataImgURIRe.FindStringSubmatch(trimmed)
-	if len(mm) != 3 {
-		return false
-	}
-	b64 := strings.NewReplacer("\n", "", "\r", "", " ", "").Replace(mm[2])
-	dec, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil || len(dec) == 0 {
-		return false
-	}
-	m.insertPastedImage(strings.ToLower(mm[1]), dec)
-	return true
-}
-
-func expandPastedBlocks(raw string, blocks []pasteBlock) string {
-	if len(blocks) == 0 {
-		return raw
-	}
-	locs := pasteTokenRe.FindAllStringSubmatchIndex(raw, -1)
-	if len(locs) == 0 {
-		return raw
-	}
-
-	isSlash := strings.HasPrefix(strings.TrimSpace(raw), "/") && !strings.Contains(raw, "\n")
-	used := make([]bool, len(blocks))
-	var out strings.Builder
-	cursor := 0
-	lastResolvedEnd := -1
-	lastResolvedWasImage := false
-	lastResolvedContent := ""
-
-	for _, loc := range locs {
-		start, end := loc[0], loc[1]
-		isImg := loc[2] < 0
-		n := 0
-		if !isImg {
-			var err error
-			n, err = strconv.Atoi(raw[loc[2]:loc[3]])
-			if err != nil {
-				continue
-			}
-		}
-		matchedIdx := -1
-		for i, b := range blocks {
-			if used[i] {
-				continue
-			}
-			if isImg && b.isImage {
-				matchedIdx = i
-				break
-			}
-			if !isImg && !b.isImage && b.count == n {
-				matchedIdx = i
-				break
-			}
-		}
-		if matchedIdx == -1 {
-			out.WriteString(raw[cursor:end])
-			cursor = end
-			lastResolvedEnd = -1
-			continue
-		}
-
-		used[matchedIdx] = true
-		blk := blocks[matchedIdx]
-		out.WriteString(raw[cursor:start])
-		if lastResolvedEnd == start {
-			if blk.isImage || lastResolvedWasImage || (!strings.HasSuffix(lastResolvedContent, "\n") && !strings.HasPrefix(blk.content, "\n")) {
-				out.WriteByte('\n')
-			}
-		}
-		if blk.isImage {
-			out.WriteString(fmt.Sprintf("[ImageBase64: %s]", blk.content))
-		} else if isSlash {
-			out.WriteString(blk.content)
-		} else {
-			label := fmt.Sprintf("[%d characters pasted]", blk.count)
-			out.WriteString(fmt.Sprintf("<!-- FEDLITE_PASTE label=%q -->%s<!-- /FEDLITE_PASTE -->", label, blk.content))
-		}
-		lastResolvedEnd = end
-		lastResolvedWasImage = blk.isImage
-		lastResolvedContent = blk.content
-		cursor = end
-	}
-	out.WriteString(raw[cursor:])
-	return out.String()
 }
 
 // --- Helpers ---
@@ -5033,60 +3251,30 @@ func removeStr(slice []string, s string) []string {
 
 func (m *Model) resizeActiveHuhForms() {
 	_, innerW, innerH := m.huhModalBoxSize()
-	if m.agentForm != nil && m.agentForm.form != nil {
-		m.agentForm.form.WithWidth(innerW).WithHeight(innerH)
-	}
 	if m.settingsForm != nil && m.settingsForm.form != nil {
 		m.settingsForm.form.WithWidth(innerW).WithHeight(innerH)
 	}
 }
 
 func (m *Model) updateActiveHuhForm(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch m.overlay {
-	case overlayAgentForm:
-		if m.agentForm == nil || m.agentForm.form == nil {
-			m.overlay = overlayNone
-			return m, nil
-		}
-		fModel, cmd := m.agentForm.form.Update(msg)
-		if f, ok := fModel.(*huh.Form); ok {
-			m.agentForm.form = f
-		}
-		if m.agentForm.form.State == huh.StateAborted {
-			m.agentForm = nil
-			m.overlay = overlayNone
-			m.pendingInitialPrompt = ""
-			m.syncLayout()
-			return m, nil
-		}
-		if m.agentForm.form.State == huh.StateCompleted {
-			finishCmd := m.finishAgentForm()
-			m.syncLayout()
-			return m, tea.Batch(cmd, finishCmd)
-		}
-		return m, cmd
-
-	case overlaySettingsForm:
-		if m.settingsForm == nil || m.settingsForm.form == nil {
-			m.overlay = overlayNone
-			return m, nil
-		}
-		fModel, cmd := m.settingsForm.form.Update(msg)
-		if f, ok := fModel.(*huh.Form); ok {
-			m.settingsForm.form = f
-		}
-		if m.settingsForm.form.State == huh.StateAborted {
-			m.settingsForm = nil
-			m.overlay = overlayNone
-			m.syncLayout()
-			return m, nil
-		}
-		if m.settingsForm.form.State == huh.StateCompleted {
-			finishCmd := m.finishSettingsForm()
-			m.syncLayout()
-			return m, tea.Batch(cmd, finishCmd)
-		}
-		return m, cmd
+	if m.settingsForm == nil || m.settingsForm.form == nil {
+		m.overlay = overlayNone
+		return m, nil
 	}
-	return m, nil
+	fModel, cmd := m.settingsForm.form.Update(msg)
+	if f, ok := fModel.(*huh.Form); ok {
+		m.settingsForm.form = f
+	}
+	if m.settingsForm.form.State == huh.StateAborted {
+		m.settingsForm = nil
+		m.overlay = overlayNone
+		m.syncLayout()
+		return m, nil
+	}
+	if m.settingsForm.form.State == huh.StateCompleted {
+		finishCmd := m.finishSettingsForm()
+		m.syncLayout()
+		return m, tea.Batch(cmd, finishCmd)
+	}
+	return m, cmd
 }

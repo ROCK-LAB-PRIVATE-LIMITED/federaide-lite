@@ -94,7 +94,11 @@ func (m *Manager) loadConfigRaw(teamDir string) (string, error) {
 	m.configMu.Lock()
 	defer m.configMu.Unlock()
 	tag := config.TeamTagForDir(teamDir)
-	raw, err := m.keystore.GetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag)
+	key := "mcp_servers_" + tag
+	raw, err := m.keystore.Get(key)
+	if errors.Is(err, config.ErrSecretNotFound) {
+		raw, err = m.keystore.MigrateLegacySecret(key, "mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag)
+	}
 	if errors.Is(err, config.ErrSecretNotFound) || (err == nil && strings.TrimSpace(raw) == "") {
 		return emptyConfig, nil
 	}
@@ -127,7 +131,11 @@ func (m *Manager) SaveConfigRaw(rawJSON string) error {
 	tag := m.paths.TeamTag()
 	m.configMu.Lock()
 	defer m.configMu.Unlock()
-	return m.keystore.SetChunked("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag, rawJSON)
+	if err := m.keystore.Set("mcp_servers_"+tag, rawJSON); err != nil {
+		return err
+	}
+	_ = m.keystore.RemoveLegacySecret("mcp_chunk_count_"+tag, "mcp_chunk_"+tag+"_", "mcp_token_"+tag)
+	return nil
 }
 
 func closeSessions(sessions map[string]*sdkmcp.ClientSession) {

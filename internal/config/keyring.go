@@ -26,10 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,99 +405,6 @@ func (k *Keystore) SetAgentAPIKey(agentName string, isBackup bool, key string) e
 		return k.Delete(user)
 	}
 	return k.Set(user, strings.TrimSpace(key))
-}
-
-func (k *Keystore) GetChunked(countKey, prefixKey, legacyKey string) (string, error) {
-	if countStr, err := k.Get(countKey); err == nil {
-		if n, convErr := strconv.Atoi(strings.TrimSpace(countStr)); convErr == nil && n > 0 {
-			var sb strings.Builder
-			ok := true
-			for i := 0; i < n; i++ {
-				part, partErr := k.Get(fmt.Sprintf("%s%d", prefixKey, i))
-				if partErr != nil {
-					ok = false
-					break
-				}
-				sb.WriteString(part)
-			}
-			if ok {
-				return sb.String(), nil
-			}
-		}
-	}
-	if legacyKey != "" {
-		return k.Get(legacyKey)
-	}
-	return "", ErrSecretNotFound
-}
-
-func (k *Keystore) SetChunked(countKey, prefixKey, legacyKey, payload string) error {
-	chunks := splitKeyringValue(payload)
-
-	k.mu.RLock()
-	useOS := !forceDisableOSKeychain.Load() && k.useOS
-	k.mu.RUnlock()
-	if !useOS {
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		if !k.unlocked {
-			return ErrKeystoreLocked
-		}
-		current := k.fallbackCache
-		if !k.fallbackLoaded {
-			var err error
-			current, err = k.readFallbackMapLocked(k.masterPass)
-			if err != nil {
-				return err
-			}
-		}
-		updated := maps.Clone(current)
-		if updated == nil {
-			updated = make(map[string]string)
-		}
-		for key := range updated {
-			if index, ok := strings.CutPrefix(key, prefixKey); ok {
-				if _, err := strconv.Atoi(index); err == nil {
-					delete(updated, key)
-				}
-			}
-		}
-		delete(updated, legacyKey)
-		for idx, chunk := range chunks {
-			updated[fmt.Sprintf("%s%d", prefixKey, idx)] = chunk
-		}
-		updated[countKey] = strconv.Itoa(len(chunks))
-		if err := k.writeFallbackMapLocked(updated, k.masterPass); err != nil {
-			return err
-		}
-		k.fallbackCache, k.fallbackLoaded = updated, true
-		return nil
-	}
-
-	_ = k.DeleteChunked(countKey, prefixKey, legacyKey)
-	for idx, chunk := range chunks {
-		if err := k.Set(fmt.Sprintf("%s%d", prefixKey, idx), chunk); err != nil {
-			return err
-		}
-	}
-	return k.Set(countKey, strconv.Itoa(len(chunks)))
-}
-
-func (k *Keystore) DeleteChunked(countKey, prefixKey, legacyKey string) error {
-	maxChunks := 64
-	if countStr, err := k.Get(countKey); err == nil {
-		if n, convErr := strconv.Atoi(strings.TrimSpace(countStr)); convErr == nil && n > 0 {
-			maxChunks = n
-		}
-	}
-	for i := 0; i < maxChunks; i++ {
-		_ = k.Delete(fmt.Sprintf("%s%d", prefixKey, i))
-	}
-	_ = k.Delete(countKey)
-	if legacyKey != "" {
-		_ = k.Delete(legacyKey)
-	}
-	return nil
 }
 
 func (k *Keystore) GetEmbeddingAPIKey() string {

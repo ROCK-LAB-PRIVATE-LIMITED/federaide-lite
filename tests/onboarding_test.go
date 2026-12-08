@@ -264,8 +264,7 @@ func TestGuidedOnboardingDoesNotReuseKeysAcrossCustomEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tui.SetIPhoneMode(true)
-	t.Cleanup(func() { tui.SetIPhoneMode(false) })
+	tui.SetIPhoneMode(false)
 	m := tui.NewModel(orch, hooks)
 	m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
 	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }

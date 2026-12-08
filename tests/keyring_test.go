@@ -95,7 +95,7 @@ func osCredentialParts(t *testing.T, key, want string) []string {
 	return keys
 }
 
-func TestOAuthTokenKeepsExplicitKeyringChunks(t *testing.T) {
+func TestOAuthTokenRoundTripsThroughOSKeyring(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
@@ -103,23 +103,19 @@ func TestOAuthTokenKeepsExplicitKeyringChunks(t *testing.T) {
 	ks := config.NewKeystore(config.NewPaths(dir), true)
 	store := llm.NewOAuthTokenStore(ks)
 	want := llm.ChatGPTToken{
-		AccessToken:  strings.Repeat("a", 5000),
+		AccessToken:  strings.Repeat("a", 6000),
 		RefreshToken: strings.Repeat("r", 5000),
 		ExpiresAt:    time.Now().UTC().Add(time.Hour).Truncate(time.Second),
 	}
 	if err := store.SaveToken(want); err != nil {
 		t.Fatal(err)
 	}
-	rawCount, err := keyring.Get(config.AppServiceName, "chatgpt_token_chunk_count")
-	count, countErr := strconv.Atoi(rawCount)
-	if err != nil || countErr != nil || count < 2 {
-		t.Fatalf("missing OAuth chunk count: %v, %v", err, countErr)
+	marker, err := keyring.Get(config.AppServiceName, "chatgpt_oauth_token")
+	if err != nil || !strings.HasPrefix(marker, "fedlite-chunks-v1:") {
+		t.Fatalf("missing OAuth keyring chunk marker: %v", err)
 	}
-	for i := range count {
-		chunk, err := keyring.Get(config.AppServiceName, fmt.Sprintf("chatgpt_token_chunk_%d", i))
-		if err != nil || len(chunk) == 0 || len(chunk) > 256 || strings.HasPrefix(chunk, "fedlite-chunks-v1:") {
-			t.Fatalf("invalid OAuth chunk %d (%d bytes): %v", i, len(chunk), err)
-		}
+	if _, err := keyring.Get(config.AppServiceName, "chatgpt_token_chunk_count"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("unexpected explicit OAuth chunk count: %v", err)
 	}
 	if got, err := store.GetToken(t.Context()); got != want || err != nil {
 		t.Fatalf("OAuth token did not round-trip: %v", err)

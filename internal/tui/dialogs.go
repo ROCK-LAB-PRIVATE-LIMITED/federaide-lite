@@ -40,7 +40,6 @@ const (
 	overlayAgents
 	overlaySessions
 	overlayInnerLife
-	overlayAgentForm
 	overlaySettingsForm
 	overlayHighlight
 	overlayMCP

@@ -480,19 +480,8 @@ func getAgentLock(agentName string) *sync.Mutex {
 	return m
 }
 
-func safeAgentName(name string) string {
-	return strings.ReplaceAll(name, " ", "_")
-}
-
 func agentMemDir(paths *config.Paths, agentName string) string {
-	safe := filepath.Join(paths.AgentsDir(), "memory", safeAgentName(agentName))
-	raw := filepath.Join(paths.AgentsDir(), "memory", agentName)
-	if _, err := os.Stat(raw); err == nil {
-		if _, err2 := os.Stat(safe); os.IsNotExist(err2) {
-			return raw
-		}
-	}
-	return safe
+	return filepath.Join(paths.AgentsDir(), "memory", config.SafeAgentName(agentName))
 }
 
 func schemaPath() string {
@@ -557,51 +546,6 @@ func normalizeAxis(ax AxisDef) AxisDef {
 		}
 	}
 	return ax
-}
-
-func seedLimitsFromGlobalSettings(l AffectLimits) AffectLimits {
-	gs := config.LoadGlobalSettings()
-	if gs.AffectMaxAcuteDeltaPerTurn > 0 {
-		l.MaxAcuteDeltaPerTurn = gs.AffectMaxAcuteDeltaPerTurn
-	}
-	if gs.AffectMaxDriveDeltaPerTurn > 0 {
-		l.MaxDriveDeltaPerTurn = gs.AffectMaxDriveDeltaPerTurn
-	}
-	if gs.AffectMaxActiveDesires > 0 {
-		l.MaxActiveDesires = gs.AffectMaxActiveDesires
-	}
-	if gs.AffectSentimentPromptLimit > 0 {
-		l.SentimentPromptLimit = gs.AffectSentimentPromptLimit
-	}
-	if gs.AffectSalienceCoreThreshold >= 0 {
-		l.SalienceCoreThreshold = gs.AffectSalienceCoreThreshold
-	}
-	if gs.AffectTTSSpeedMaxOffset >= 0 {
-		l.TTSSpeedMaxOffset = gs.AffectTTSSpeedMaxOffset
-	}
-	if gs.AffectIntercomContagionGain >= 0 {
-		l.IntercomContagionGain = gs.AffectIntercomContagionGain
-	}
-	if gs.AffectLonelinessSadPull >= 0 {
-		l.LonelinessSadPull = gs.AffectLonelinessSadPull
-	}
-	if gs.AffectLowPurposeSadPull >= 0 {
-		l.LowPurposeSadPull = gs.AffectLowPurposeSadPull
-	}
-	if gs.AffectSentimentBiasCap >= 0 {
-		l.SentimentBiasCap = gs.AffectSentimentBiasCap
-	}
-	if gs.AffectAcuteEffectiveWeight >= 0 {
-		l.AcuteEffectiveWeight = gs.AffectAcuteEffectiveWeight
-	}
-	if gs.AffectEpisodicSemanticWeight > 0 || gs.AffectEpisodicAffectWeight > 0 || gs.AffectEpisodicSalienceWeight > 0 {
-		l.EpisodicBlend = EpisodicBlend{
-			Semantic: gs.AffectEpisodicSemanticWeight,
-			Affect:   gs.AffectEpisodicAffectWeight,
-			Salience: gs.AffectEpisodicSalienceWeight,
-		}
-	}
-	return l
 }
 
 func copySchema(s AffectSchema) AffectSchema {
@@ -687,7 +631,6 @@ func LoadAffectSchema(forceReload bool) AffectSchema {
 	info, statErr := os.Stat(p)
 	if os.IsNotExist(statErr) {
 		data := DefaultAffectSchema()
-		data.Limits = seedLimitsFromGlobalSettings(data.Limits)
 		if b, err := json.MarshalIndent(data, "", "    "); err == nil {
 			_ = config.AtomicWriteFile(p, b, 0o644)
 		}

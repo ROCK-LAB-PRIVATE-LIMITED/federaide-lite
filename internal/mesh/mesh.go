@@ -32,7 +32,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,32 +47,18 @@ import (
 
 var relayMu sync.Mutex
 
-func teamTagForDir(paths *config.Paths, teamDir string) string {
-	if teamDir == "" || teamDir == paths.TeamDir() {
-		return paths.TeamTag()
-	}
-	base := strings.ToLower(filepath.Base(teamDir))
-	var b strings.Builder
-	for _, r := range base {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteRune('_')
-		}
-	}
-	tag := strings.TrimLeft(b.String(), "_")
-	if tag == "" {
-		return "default"
-	}
-	return tag
-}
-
 func RelayLocalDir(paths *config.Paths, teamDir string) string {
-	return filepath.Join(config.SysDir(), "mesh_relays", teamTagForDir(paths, teamDir))
+	if teamDir == "" {
+		teamDir = paths.TeamDir()
+	}
+	return filepath.Join(config.SysDir(), "mesh_relays", config.TeamTagForDir(teamDir))
 }
 
 func GetOrCreateSeed(paths *config.Paths, ks *config.Keystore, teamDir string) (string, error) {
-	tag := teamTagForDir(paths, teamDir)
+	if teamDir == "" {
+		teamDir = paths.TeamDir()
+	}
+	tag := config.TeamTagForDir(teamDir)
 	seed, err := ks.Get("mesh_seed_" + tag)
 	if err != nil || strings.TrimSpace(seed) == "" {
 		seed, err = ks.Get("federation_user_seed")
@@ -92,7 +77,10 @@ func GetOrCreateSeed(paths *config.Paths, ks *config.Keystore, teamDir string) (
 }
 
 func SetSeed(paths *config.Paths, ks *config.Keystore, seedPhrase, teamDir string) error {
-	tag := teamTagForDir(paths, teamDir)
+	if teamDir == "" {
+		teamDir = paths.TeamDir()
+	}
+	tag := config.TeamTagForDir(teamDir)
 	return ks.Set("mesh_seed_"+tag, strings.TrimSpace(seedPhrase))
 }
 
@@ -100,17 +88,12 @@ func GetRelayCredentials(paths *config.Paths, ks *config.Keystore, teamDir strin
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
-	var ts config.TeamSettings
-	if teamDir == paths.TeamDir() {
-		ts = paths.LoadTeamSettings()
-	} else if raw, err := os.ReadFile(filepath.Join(teamDir, "team_settings.json")); err == nil {
-		_ = json.Unmarshal(raw, &ts)
-	}
+	ts := paths.LoadTeamSettingsAt(teamDir)
 	relayURL = strings.TrimSpace(ts.MeshRelayURL)
 	if relayURL == "" {
 		relayURL = strings.TrimSpace(config.LoadGlobalSettings().MeshRelayURL)
 	}
-	tag := teamTagForDir(paths, teamDir)
+	tag := config.TeamTagForDir(teamDir)
 	if ks != nil && !ks.NeedsUnlock() {
 		if u, err := ks.Get("mesh_relay_user_" + tag); err == nil && u != "" {
 			user = u
@@ -130,25 +113,13 @@ func SaveRelayCredentials(paths *config.Paths, ks *config.Keystore, relayURL, us
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
-	if teamDir == paths.TeamDir() {
-		ts := paths.LoadTeamSettings()
-		ts.MeshRelayURL = strings.TrimSpace(relayURL)
-		if err := paths.SaveTeamSettings(ts); err != nil {
-			return err
-		}
-	} else {
-		ts := config.TeamSettings{Theme: "tokyo-night"}
-		tsFile := filepath.Join(teamDir, "team_settings.json")
-		if raw, err := os.ReadFile(tsFile); err == nil {
-			_ = json.Unmarshal(raw, &ts)
-		}
-		ts.MeshRelayURL = strings.TrimSpace(relayURL)
-		if b, err := json.MarshalIndent(ts, "", "    "); err == nil {
-			_ = config.AtomicWriteFile(tsFile, b, 0o644)
-		}
+	ts := paths.LoadTeamSettingsAt(teamDir)
+	ts.MeshRelayURL = strings.TrimSpace(relayURL)
+	if err := paths.SaveTeamSettingsAt(teamDir, ts); err != nil {
+		return err
 	}
 
-	tag := teamTagForDir(paths, teamDir)
+	tag := config.TeamTagForDir(teamDir)
 	if ks != nil && !ks.NeedsUnlock() {
 		if strings.TrimSpace(user) != "" {
 			if err := ks.Set("mesh_relay_user_"+tag, strings.TrimSpace(user)); err != nil {
@@ -182,24 +153,6 @@ func DeriveSigningKey(seed string) (ed25519.PublicKey, ed25519.PrivateKey, strin
 	return pub, priv, pemStr, nil
 }
 
-func buildAuthURL(rawURL, user string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("invalid relay URL: %s", rawURL)
-	}
-	uPart := "git"
-	if strings.TrimSpace(user) != "" {
-		uPart = strings.TrimSpace(user)
-	}
-	host := u.Host
-	if idx := strings.LastIndex(host, "@"); idx != -1 {
-		host = host[idx+1:]
-	}
-	u.User = url.User(uPart)
-	u.Host = host
-	return u.String(), nil
-}
-
 func runRelayGit(dir string, env []string, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -225,7 +178,7 @@ func syncRelayRepoLocked(paths *config.Paths, ks *config.Keystore, teamDir strin
 	if relayURL == "" || pat == "" {
 		return false
 	}
-	safeURL, err := buildAuthURL(relayURL, user)
+	safeURL, err := gitauth.AuthRemoteURL(relayURL, user)
 	if err != nil {
 		return false
 	}
@@ -292,7 +245,7 @@ func pushRelayRepoLocked(paths *config.Paths, ks *config.Keystore, teamDir strin
 	if _, err := os.Stat(relayDir); os.IsNotExist(err) {
 		return false
 	}
-	safeURL, err := buildAuthURL(relayURL, user)
+	safeURL, err := gitauth.AuthRemoteURL(relayURL, user)
 	if err != nil {
 		return false
 	}

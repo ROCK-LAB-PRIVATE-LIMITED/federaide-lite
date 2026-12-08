@@ -235,6 +235,27 @@ func (d *DB) DeleteThreadCheckpoints(threadIDPrefix string) error {
 	return err
 }
 
+// DeleteSessionCheckpoints makes a restored chat hydrate from its saved history.
+func (d *DB) DeleteSessionCheckpoints(sessionID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	prefix := sessionID + "_"
+	// The byte after '_' bounds the range of thread IDs with this prefix.
+	end := sessionID + string('_'+1)
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM checkpoints WHERE thread_id >= ? AND thread_id < ?`, prefix, end); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM writes WHERE thread_id >= ? AND thread_id < ?`, prefix, end); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // PurgeCheckpoints mirrors toolbox.purge_db_checkpoints (preserves global_tool_results).
 func (d *DB) PurgeCheckpoints() error {
 	d.mu.Lock()

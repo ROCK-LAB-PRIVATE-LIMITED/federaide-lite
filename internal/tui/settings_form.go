@@ -481,37 +481,20 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 		return cur
 	}
 
-	gs.AffectMaxAcuteDeltaPerTurn = parseF(sf.affMaxAcuteStr, gs.AffectMaxAcuteDeltaPerTurn)
-	gs.AffectMaxDriveDeltaPerTurn = parseF(sf.affMaxDriveStr, gs.AffectMaxDriveDeltaPerTurn)
-	gs.AffectMaxActiveDesires = parseI(sf.affMaxDesiresStr, gs.AffectMaxActiveDesires)
-	gs.AffectSentimentPromptLimit = parseI(sf.affSentLimitStr, gs.AffectSentimentPromptLimit)
-	gs.AffectSalienceCoreThreshold = parseF(sf.affSalThreshStr, gs.AffectSalienceCoreThreshold)
-	gs.AffectAcuteEffectiveWeight = parseF(sf.affAcuteWStr, gs.AffectAcuteEffectiveWeight)
-	gs.AffectEpisodicSemanticWeight = parseF(sf.affEpSemStr, gs.AffectEpisodicSemanticWeight)
-	gs.AffectEpisodicAffectWeight = parseF(sf.affEpAffStr, gs.AffectEpisodicAffectWeight)
-	gs.AffectEpisodicSalienceWeight = parseF(sf.affEpSalStr, gs.AffectEpisodicSalienceWeight)
-	gs.AffectTTSSpeedMaxOffset = parseF(sf.affTTSOffStr, gs.AffectTTSSpeedMaxOffset)
-	gs.AffectIntercomContagionGain = parseF(sf.affContagionStr, gs.AffectIntercomContagionGain)
-	gs.AffectLonelinessSadPull = parseF(sf.affLonelyPullStr, gs.AffectLonelinessSadPull)
-	gs.AffectLowPurposeSadPull = parseF(sf.affPurpPullStr, gs.AffectLowPurposeSadPull)
-	gs.AffectSentimentBiasCap = parseF(sf.affSentBiasStr, gs.AffectSentimentBiasCap)
-
-	schema.Limits.MaxAcuteDeltaPerTurn = gs.AffectMaxAcuteDeltaPerTurn
-	schema.Limits.MaxDriveDeltaPerTurn = gs.AffectMaxDriveDeltaPerTurn
-	schema.Limits.MaxActiveDesires = gs.AffectMaxActiveDesires
-	schema.Limits.SentimentPromptLimit = gs.AffectSentimentPromptLimit
-	schema.Limits.SalienceCoreThreshold = gs.AffectSalienceCoreThreshold
-	schema.Limits.AcuteEffectiveWeight = gs.AffectAcuteEffectiveWeight
-	schema.Limits.EpisodicBlend = affect.EpisodicBlend{
-		Semantic: gs.AffectEpisodicSemanticWeight,
-		Affect:   gs.AffectEpisodicAffectWeight,
-		Salience: gs.AffectEpisodicSalienceWeight,
-	}
-	schema.Limits.TTSSpeedMaxOffset = gs.AffectTTSSpeedMaxOffset
-	schema.Limits.IntercomContagionGain = gs.AffectIntercomContagionGain
-	schema.Limits.LonelinessSadPull = gs.AffectLonelinessSadPull
-	schema.Limits.LowPurposeSadPull = gs.AffectLowPurposeSadPull
-	schema.Limits.SentimentBiasCap = gs.AffectSentimentBiasCap
+	schema.Limits.MaxAcuteDeltaPerTurn = parseF(sf.affMaxAcuteStr, schema.Limits.MaxAcuteDeltaPerTurn)
+	schema.Limits.MaxDriveDeltaPerTurn = parseF(sf.affMaxDriveStr, schema.Limits.MaxDriveDeltaPerTurn)
+	schema.Limits.MaxActiveDesires = parseI(sf.affMaxDesiresStr, schema.Limits.MaxActiveDesires)
+	schema.Limits.SentimentPromptLimit = parseI(sf.affSentLimitStr, schema.Limits.SentimentPromptLimit)
+	schema.Limits.SalienceCoreThreshold = parseF(sf.affSalThreshStr, schema.Limits.SalienceCoreThreshold)
+	schema.Limits.AcuteEffectiveWeight = parseF(sf.affAcuteWStr, schema.Limits.AcuteEffectiveWeight)
+	schema.Limits.EpisodicBlend.Semantic = parseF(sf.affEpSemStr, schema.Limits.EpisodicBlend.Semantic)
+	schema.Limits.EpisodicBlend.Affect = parseF(sf.affEpAffStr, schema.Limits.EpisodicBlend.Affect)
+	schema.Limits.EpisodicBlend.Salience = parseF(sf.affEpSalStr, schema.Limits.EpisodicBlend.Salience)
+	schema.Limits.TTSSpeedMaxOffset = parseF(sf.affTTSOffStr, schema.Limits.TTSSpeedMaxOffset)
+	schema.Limits.IntercomContagionGain = parseF(sf.affContagionStr, schema.Limits.IntercomContagionGain)
+	schema.Limits.LonelinessSadPull = parseF(sf.affLonelyPullStr, schema.Limits.LonelinessSadPull)
+	schema.Limits.LowPurposeSadPull = parseF(sf.affPurpPullStr, schema.Limits.LowPurposeSadPull)
+	schema.Limits.SentimentBiasCap = parseF(sf.affSentBiasStr, schema.Limits.SentimentBiasCap)
 
 	if err := config.SaveGlobalSettings(gs); err != nil {
 		m.appendLog(uiText("settings"), uiText("save_failed")+err.Error())
@@ -523,7 +506,7 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	if m.orch.Keystore != nil {
 		_ = m.orch.Keystore.SetEmbeddingAPIKey(sf.embeddingAPIKey)
 	}
-	_ = affect.SaveAffectSchema(schema)
+	affectErr := affect.SaveAffectSchema(schema)
 	SetChatWidthPercent(gs.ChatWidthPercent)
 	SetChatAlignment(gs.ChatAlignment)
 	m.orch.Keystore.SetUseOSKeychain(gs.UseOSKeychain)
@@ -533,6 +516,11 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	}
 	m.refreshPromptAndSuggestions()
 	m.syncLayout()
+	if affectErr != nil {
+		m.appendLog(uiText("settings"), uiText("save_failed")+affectErr.Error())
+		m.syncLayout()
+		return m.showToast(toastError, uiText("failed_to_save_settings"))
+	}
 	if m.orch.Memory != nil {
 		st := m.orch.Memory.DiagnosticStatus()
 		if !st.Ready && !(st.ResolvedProvider == "local" && memory.LocalEmbeddingsDisabled()) {
@@ -560,4 +548,48 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 	body := hdr + "\n" + rule + "\n" + m.settingsForm.form.View() + "\n" + rule + "\n" + footer
 	modal := m.sty.DialogBox.Width(modalW).Render(body)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
+}
+
+func newHuhTheme(sty *Styles) *huh.Theme {
+	t := huh.ThemeCharm()
+	p := sty.Palette
+	t.Group.Title = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Bold(true)
+	t.Group.Description = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle))
+	t.Focused.Base = t.Focused.Base.BorderForeground(lipgloss.Color(p.Primary))
+	t.Focused.Title = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Accent)).Bold(true)
+	t.Focused.Description = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMoreSubtle))
+	t.Focused.SelectSelector = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Secondary)).SetString("› ")
+	t.Focused.SelectedOption = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Success)).Bold(true)
+	t.Focused.MultiSelectSelector = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Secondary)).SetString("› ")
+	t.Focused.TextInput.Prompt = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Bold(true)
+	t.Focused.TextInput.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgBase))
+	t.Focused.TextInput.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMostSubtle))
+	t.Focused.TextInput.Cursor = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Secondary))
+	ink := ContrastInk(p.Primary, p.OnPrimary, p.FgBase)
+	t.Focused.FocusedButton = lipgloss.NewStyle().Foreground(lipgloss.Color(ink)).Background(lipgloss.Color(p.Primary)).Padding(0, 2).Bold(true)
+	t.Focused.BlurredButton = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgSubtle)).Background(lipgloss.Color(p.BgLessVisible)).Padding(0, 2)
+	t.Focused.ErrorMessage = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Destructive)).Bold(true)
+	t.Focused.ErrorIndicator = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Destructive)).SetString(" *")
+	t.Blurred.Title = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgSubtle))
+	t.Blurred.Description = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgMostSubtle))
+	t.Blurred.TextInput.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(p.FgSubtle))
+	return t
+}
+
+func (m *Model) huhModalBoxSize() (modalW, innerW, innerH int) {
+	w := m.width
+	h := m.height
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 28
+	}
+	modalW = minInt(maxInt(28, w-2), 92)
+	if w >= 60 {
+		modalW = minInt(w-8, 92)
+	}
+	innerW = maxInt(20, modalW-6)
+	innerH = maxInt(6, h-10)
+	return modalW, innerW, innerH
 }

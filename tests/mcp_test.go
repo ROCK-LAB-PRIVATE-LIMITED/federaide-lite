@@ -32,7 +32,7 @@ func TestMCPConfigUsesOSKeyring(t *testing.T) {
 		t.Fatal(err)
 	}
 	tag := paths.TeamTag()
-	got, err := keyring.Get(config.AppServiceName, "mcp_chunk_"+tag+"_0")
+	got, err := keyring.Get(config.AppServiceName, "mcp_servers_"+tag)
 	if err != nil || got != raw {
 		t.Fatalf("MCP config was not stored in the OS keyring: %v", err)
 	}

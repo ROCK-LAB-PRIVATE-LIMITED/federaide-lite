@@ -715,13 +715,13 @@ CONVERSATION TO SUMMARIZE:
 	newHist = append(newHist, verbatimSuffix...)
 
 	sm.SetHistory(agent.Name, newHist)
-	if affect.IsAgentEmotionsEnabled(agent, sm.IsNoMemory()) {
+	if sm.IsCurrent() && affect.IsAgentEmotionsEnabled(agent, sm.IsNoMemory()) {
 		affect.ApplyTelemetryEvent(paths, agent, "session_compressed", 1.0, true, sm.IsNoMemory(), sm.CurrentSessionID(), nil, "", nil)
 	}
 	finalTokens := EstimateHistoryTokens(newHist, agent)
 
 	threadID := fmt.Sprintf("%s_%s", sm.CurrentSessionID(), agent.Name)
-	if err := db.DeleteThreadCheckpoints(threadID); err != nil && logFn != nil {
+	if err := sm.WhileCurrent(func() error { return db.DeleteThreadCheckpoints(threadID) }); err != nil && logFn != nil {
 		logFn(fmt.Sprintf("Checkpointer sync error: %v", err))
 	}
 	if logFn != nil {

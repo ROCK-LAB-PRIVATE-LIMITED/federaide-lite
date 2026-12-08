@@ -56,7 +56,7 @@ func (m *Model) loadMCPAfterUnlock() tea.Cmd {
 		}
 		return nil
 	}
-	if m.pendingInitialPrompt == "" || m.overlay == overlayAgentForm {
+	if m.pendingInitialPrompt == "" || m.mode == modeOnboarding {
 		return load
 	}
 	prompt := m.pendingInitialPrompt

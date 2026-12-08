@@ -52,14 +52,6 @@ func LocalEmbeddingsDisabled() bool {
 	return localEmbeddingsDisabled.Load()
 }
 
-func SetEmbeddingsDisabled(v bool) {
-	localEmbeddingsDisabled.Store(v)
-}
-
-func EmbeddingsDisabled() bool {
-	return localEmbeddingsDisabled.Load()
-}
-
 func IsSemanticSearchDisabled() bool {
 	gs := config.LoadGlobalSettings()
 	prov := strings.ToLower(strings.TrimSpace(gs.EmbeddingProvider))

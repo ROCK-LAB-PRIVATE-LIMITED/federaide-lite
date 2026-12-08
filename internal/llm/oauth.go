@@ -55,7 +55,7 @@ const (
 	ChatGPTOAuthMarkerKey     = "CHATGPT_OAUTH_ACTIVE"
 	chatgptTokenChunkCountKey = "chatgpt_token_chunk_count"
 	chatgptTokenChunkPrefix   = "chatgpt_token_chunk_"
-	chatgptTokenLegacyKey     = "chatgpt_oauth_token"
+	chatgptTokenKey           = "chatgpt_oauth_token"
 )
 
 type ChatGPTToken struct {
@@ -108,7 +108,10 @@ func (s *OAuthTokenStore) GetToken(ctx context.Context) (ChatGPTToken, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	raw, err := s.ks.GetChunked(chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, chatgptTokenLegacyKey)
+	raw, err := s.ks.Get(chatgptTokenKey)
+	if errors.Is(err, config.ErrSecretNotFound) {
+		raw, err = s.ks.MigrateLegacySecret(chatgptTokenKey, chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, "")
+	}
 	if err != nil || raw == "" {
 		return ChatGPTToken{}, errors.New("no ChatGPT OAuth token found in keyring")
 	}
@@ -119,7 +122,7 @@ func (s *OAuthTokenStore) GetToken(ctx context.Context) (ChatGPTToken, error) {
 	if tok.IsExpired() {
 		refreshed, err := s.refreshToken(ctx, tok)
 		if err != nil {
-			_ = s.ks.DeleteChunked(chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, chatgptTokenLegacyKey)
+			_ = s.clearLocked()
 			return ChatGPTToken{}, fmt.Errorf("failed to refresh ChatGPT OAuth token: %w", err)
 		}
 		if saveErr := s.saveLocked(refreshed); saveErr != nil {
@@ -139,7 +142,14 @@ func (s *OAuthTokenStore) SaveToken(tok ChatGPTToken) error {
 func (s *OAuthTokenStore) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ks.DeleteChunked(chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, chatgptTokenLegacyKey)
+	return s.clearLocked()
+}
+
+func (s *OAuthTokenStore) clearLocked() error {
+	if err := s.ks.RemoveLegacySecret(chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, ""); err != nil {
+		return err
+	}
+	return s.ks.Delete(chatgptTokenKey)
 }
 
 func (s *OAuthTokenStore) saveLocked(tok ChatGPTToken) error {
@@ -147,7 +157,11 @@ func (s *OAuthTokenStore) saveLocked(tok ChatGPTToken) error {
 	if err != nil {
 		return err
 	}
-	return s.ks.SetChunked(chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, chatgptTokenLegacyKey, string(b))
+	if err := s.ks.Set(chatgptTokenKey, string(b)); err != nil {
+		return err
+	}
+	_ = s.ks.RemoveLegacySecret(chatgptTokenChunkCountKey, chatgptTokenChunkPrefix, "")
+	return nil
 }
 
 func (s *OAuthTokenStore) refreshToken(ctx context.Context, tok ChatGPTToken) (ChatGPTToken, error) {

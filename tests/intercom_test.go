@@ -64,9 +64,20 @@ func TestIntercomSystemPromptRefreshesExistingCheckpoint(t *testing.T) {
 	}
 	messages := request.Messages
 	if len(messages) != 3 || messages[0].Role != llm.RoleSystem ||
-		!strings.Contains(messages[0].Content, "The @mention is the dispatch action.") ||
 		!strings.Contains(messages[0].Content, "- Mira:") || messages[1].Content != priorTurn ||
 		!strings.Contains(messages[2].Content, userPrompt) {
 		t.Fatalf("expected refreshed intercom rules and preserved conversation, got %d messages", len(messages))
+	}
+	for _, rule := range []string{
+		"If a colleague can contribute, involve them in the current turn.",
+		"The @mention is the dispatch action.",
+		"Call send_team_dispatch only for a different team listed under PEER TEAMS IN FLEET",
+		"Dispatch proactively when another team owns the work",
+		"When the user explicitly requests subagents, call dispatch_subagent in the current turn.",
+		"make one tool call with a tasks array",
+	} {
+		if !strings.Contains(messages[0].Content, rule) {
+			t.Errorf("refreshed system prompt is missing %q", rule)
+		}
 	}
 }

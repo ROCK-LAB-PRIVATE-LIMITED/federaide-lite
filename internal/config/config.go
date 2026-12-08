@@ -70,51 +70,37 @@ type GlobalSettings struct {
 	UILanguage string            `json:"ui_language,omitempty"`
 	Animation  AnimationSettings `json:"animation"`
 
-	ActiveTeamDir                string      `json:"active_team_dir"`
-	RegisteredTeams              []TeamEntry `json:"registered_teams"`
-	UserName                     string      `json:"user_name"`
-	UserColor                    string      `json:"user_color"`
-	UserMessageHighlightColor    string      `json:"user_message_highlight_color"`
-	AgentMessageHighlightColor   string      `json:"agent_message_highlight_color"`
-	InputHighlight               bool        `json:"input_highlight"`
-	InputBorder                  string      `json:"input_border"`
-	ChatWidthPercent             int         `json:"chat_width_percent"`
-	ChatAlignment                string      `json:"chat_alignment"`
-	SearchPacingDelay            float64     `json:"search_pacing_delay"`
-	MaxAPIRetries                int         `json:"max_api_retries"`
-	APIRetryDelay                float64     `json:"api_retry_delay"`
-	QuotaRetryDelay              float64     `json:"quota_retry_delay"`
-	StreamRetryDelay             float64     `json:"stream_retry_delay"`
-	KeepVerbatimCount            int         `json:"keep_verbatim_count"`
-	ToolResultVisibility         string      `json:"tool_result_visibility"`
-	PrecompressMode              string      `json:"precompress_mode"`
-	UseOSKeychain                bool        `json:"use_os_keychain"`
-	SearchProvider               string      `json:"search_provider"`
-	SearXNGURL                   string      `json:"searxng_url"`
-	MaxSearchResults             int         `json:"max_search_results"`
-	ScraperMaxBytes              int64       `json:"scraper_max_bytes"`
-	ScraperTimeout               float64     `json:"scraper_timeout"`
-	ScraperMaxTokens             int         `json:"scraper_max_tokens"`
-	MeshRelayURL                 string      `json:"mesh_relay_url,omitempty"`
-	MeshPollInterval             float64     `json:"mesh_poll_interval"`
-	MeshDispatchWaitSeconds      int         `json:"mesh_dispatch_wait_seconds"`
-	EmbeddingModel               string      `json:"embedding_model"`
-	EmbeddingProvider            string      `json:"embedding_provider"`
-	EmbeddingBaseURL             string      `json:"embedding_base_url"`
-	AffectMaxAcuteDeltaPerTurn   float64     `json:"affect_max_acute_delta_per_turn"`
-	AffectMaxDriveDeltaPerTurn   float64     `json:"affect_max_drive_delta_per_turn"`
-	AffectMaxActiveDesires       int         `json:"affect_max_active_desires"`
-	AffectSentimentPromptLimit   int         `json:"affect_sentiment_prompt_limit"`
-	AffectSalienceCoreThreshold  float64     `json:"affect_salience_core_threshold"`
-	AffectEpisodicSemanticWeight float64     `json:"affect_episodic_semantic_weight"`
-	AffectEpisodicAffectWeight   float64     `json:"affect_episodic_affect_weight"`
-	AffectEpisodicSalienceWeight float64     `json:"affect_episodic_salience_weight"`
-	AffectTTSSpeedMaxOffset      float64     `json:"affect_tts_speed_max_offset"`
-	AffectIntercomContagionGain  float64     `json:"affect_intercom_contagion_gain"`
-	AffectLonelinessSadPull      float64     `json:"affect_loneliness_sad_pull"`
-	AffectLowPurposeSadPull      float64     `json:"affect_low_purpose_sad_pull"`
-	AffectSentimentBiasCap       float64     `json:"affect_sentiment_bias_cap"`
-	AffectAcuteEffectiveWeight   float64     `json:"affect_acute_effective_weight"`
+	ActiveTeamDir              string      `json:"active_team_dir"`
+	RegisteredTeams            []TeamEntry `json:"registered_teams"`
+	UserName                   string      `json:"user_name"`
+	UserColor                  string      `json:"user_color"`
+	UserMessageHighlightColor  string      `json:"user_message_highlight_color"`
+	AgentMessageHighlightColor string      `json:"agent_message_highlight_color"`
+	InputHighlight             bool        `json:"input_highlight"`
+	InputBorder                string      `json:"input_border"`
+	ChatWidthPercent           int         `json:"chat_width_percent"`
+	ChatAlignment              string      `json:"chat_alignment"`
+	SearchPacingDelay          float64     `json:"search_pacing_delay"`
+	MaxAPIRetries              int         `json:"max_api_retries"`
+	APIRetryDelay              float64     `json:"api_retry_delay"`
+	QuotaRetryDelay            float64     `json:"quota_retry_delay"`
+	StreamRetryDelay           float64     `json:"stream_retry_delay"`
+	KeepVerbatimCount          int         `json:"keep_verbatim_count"`
+	ToolResultVisibility       string      `json:"tool_result_visibility"`
+	PrecompressMode            string      `json:"precompress_mode"`
+	UseOSKeychain              bool        `json:"use_os_keychain"`
+	SearchProvider             string      `json:"search_provider"`
+	SearXNGURL                 string      `json:"searxng_url"`
+	MaxSearchResults           int         `json:"max_search_results"`
+	ScraperMaxBytes            int64       `json:"scraper_max_bytes"`
+	ScraperTimeout             float64     `json:"scraper_timeout"`
+	ScraperMaxTokens           int         `json:"scraper_max_tokens"`
+	MeshRelayURL               string      `json:"mesh_relay_url,omitempty"`
+	MeshPollInterval           float64     `json:"mesh_poll_interval"`
+	MeshDispatchWaitSeconds    int         `json:"mesh_dispatch_wait_seconds"`
+	EmbeddingModel             string      `json:"embedding_model"`
+	EmbeddingProvider          string      `json:"embedding_provider"`
+	EmbeddingBaseURL           string      `json:"embedding_base_url"`
 }
 
 type TeamSettings struct {
@@ -190,49 +176,35 @@ func DefaultAgentConfig(name string) AgentConfig {
 func DefaultGlobalSettings() GlobalSettings {
 	defTeam := DefaultTeamDir()
 	return GlobalSettings{
-		Animation:                    defaultAnimationSettings(),
-		ActiveTeamDir:                defTeam,
-		RegisteredTeams:              []TeamEntry{{Name: "Default", Path: defTeam}},
-		UserName:                     "User",
-		UserColor:                    "#dda0dd",
-		UserMessageHighlightColor:    HighlightColorOff,
-		AgentMessageHighlightColor:   HighlightColorOff,
-		InputBorder:                  InputBorderRounded,
-		ChatWidthPercent:             80,
-		ChatAlignment:                "user_right",
-		SearchPacingDelay:            65.0,
-		MaxAPIRetries:                20,
-		APIRetryDelay:                15.0,
-		QuotaRetryDelay:              120.0,
-		StreamRetryDelay:             75.0,
-		KeepVerbatimCount:            1,
-		ToolResultVisibility:         "private",
-		PrecompressMode:              "self",
-		UseOSKeychain:                true,
-		SearchProvider:               "duckduckgo",
-		SearXNGURL:                   "http://localhost:8080",
-		MaxSearchResults:             10,
-		ScraperMaxBytes:              1000000,
-		ScraperTimeout:               120.0,
-		ScraperMaxTokens:             30000,
-		MeshPollInterval:             60.0,
-		MeshDispatchWaitSeconds:      300,
-		EmbeddingModel:               "sentence-transformers/all-MiniLM-L6-v2",
-		EmbeddingProvider:            DefaultEmbeddingProvider(),
-		AffectMaxAcuteDeltaPerTurn:   0.35,
-		AffectMaxDriveDeltaPerTurn:   0.25,
-		AffectMaxActiveDesires:       8,
-		AffectSentimentPromptLimit:   8,
-		AffectSalienceCoreThreshold:  0.35,
-		AffectEpisodicSemanticWeight: 0.72,
-		AffectEpisodicAffectWeight:   0.18,
-		AffectEpisodicSalienceWeight: 0.10,
-		AffectTTSSpeedMaxOffset:      0.10,
-		AffectIntercomContagionGain:  0.10,
-		AffectLonelinessSadPull:      0.03,
-		AffectLowPurposeSadPull:      0.025,
-		AffectSentimentBiasCap:       0.25,
-		AffectAcuteEffectiveWeight:   0.65,
+		Animation:                  defaultAnimationSettings(),
+		ActiveTeamDir:              defTeam,
+		RegisteredTeams:            []TeamEntry{{Name: "Default", Path: defTeam}},
+		UserName:                   "User",
+		UserColor:                  "#dda0dd",
+		UserMessageHighlightColor:  HighlightColorOff,
+		AgentMessageHighlightColor: HighlightColorOff,
+		InputBorder:                InputBorderRounded,
+		ChatWidthPercent:           80,
+		ChatAlignment:              "user_right",
+		SearchPacingDelay:          65.0,
+		MaxAPIRetries:              20,
+		APIRetryDelay:              15.0,
+		QuotaRetryDelay:            120.0,
+		StreamRetryDelay:           75.0,
+		KeepVerbatimCount:          1,
+		ToolResultVisibility:       "private",
+		PrecompressMode:            "self",
+		UseOSKeychain:              true,
+		SearchProvider:             "duckduckgo",
+		SearXNGURL:                 "http://localhost:8080",
+		MaxSearchResults:           10,
+		ScraperMaxBytes:            1000000,
+		ScraperTimeout:             120.0,
+		ScraperMaxTokens:           30000,
+		MeshPollInterval:           60.0,
+		MeshDispatchWaitSeconds:    300,
+		EmbeddingModel:             "sentence-transformers/all-MiniLM-L6-v2",
+		EmbeddingProvider:          DefaultEmbeddingProvider(),
 	}
 }
 
@@ -398,9 +370,21 @@ func (p *Paths) TeamName() string {
 	return base
 }
 
+// SafeAgentName converts an agent name to its on-disk directory or file name.
+func SafeAgentName(name string) string {
+	return strings.ReplaceAll(name, " ", "_")
+}
+
 func (p *Paths) LoadTeamSettings() TeamSettings {
+	return p.LoadTeamSettingsAt("")
+}
+
+func (p *Paths) LoadTeamSettingsAt(teamDir string) TeamSettings {
+	if teamDir == "" {
+		teamDir = p.TeamDir()
+	}
 	ts := TeamSettings{Theme: "tokyo-night"}
-	fp := filepath.Join(p.TeamDir(), "team_settings.json")
+	fp := filepath.Join(teamDir, "team_settings.json")
 	data, err := os.ReadFile(fp)
 	if err == nil {
 		_ = json.Unmarshal(data, &ts)
@@ -409,7 +393,14 @@ func (p *Paths) LoadTeamSettings() TeamSettings {
 }
 
 func (p *Paths) SaveTeamSettings(ts TeamSettings) error {
-	fp := filepath.Join(p.TeamDir(), "team_settings.json")
+	return p.SaveTeamSettingsAt("", ts)
+}
+
+func (p *Paths) SaveTeamSettingsAt(teamDir string, ts TeamSettings) error {
+	if teamDir == "" {
+		teamDir = p.TeamDir()
+	}
+	fp := filepath.Join(teamDir, "team_settings.json")
 	if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
 		return err
 	}
@@ -428,18 +419,7 @@ func LoadGlobalSettings() GlobalSettings {
 	gs := DefaultGlobalSettings()
 	data, err := os.ReadFile(GlobalSettingsFile())
 	if err == nil {
-		saved := struct {
-			*GlobalSettings
-			LegacyUserHighlight *bool `json:"user_message_highlight"`
-		}{GlobalSettings: &gs}
-		_ = json.Unmarshal(data, &saved)
-		if old := saved.LegacyUserHighlight; old != nil {
-			if !*old {
-				gs.UserMessageHighlightColor = HighlightColorOff
-			} else if gs.UserMessageHighlightColor == HighlightColorOff {
-				gs.UserMessageHighlightColor = HighlightColorTheme
-			}
-		}
+		_ = json.Unmarshal(data, &gs)
 	}
 	gs.Animation.normalize()
 	gs.normalizeAppearance()
@@ -509,21 +489,6 @@ func LoadGlobalSettings() GlobalSettings {
 		if ml == "" || strings.HasPrefix(ml, "sentence-transformers/") || strings.HasPrefix(ml, "setu4993/") {
 			gs.EmbeddingProvider = "disabled"
 		}
-	}
-	if gs.AffectMaxAcuteDeltaPerTurn <= 0 {
-		gs.AffectMaxAcuteDeltaPerTurn = 0.35
-	}
-	if gs.AffectMaxDriveDeltaPerTurn <= 0 {
-		gs.AffectMaxDriveDeltaPerTurn = 0.25
-	}
-	if gs.AffectMaxActiveDesires <= 0 {
-		gs.AffectMaxActiveDesires = 8
-	}
-	if gs.AffectSentimentPromptLimit <= 0 {
-		gs.AffectSentimentPromptLimit = 8
-	}
-	if gs.AffectAcuteEffectiveWeight <= 0 {
-		gs.AffectAcuteEffectiveWeight = 0.65
 	}
 	return gs
 }

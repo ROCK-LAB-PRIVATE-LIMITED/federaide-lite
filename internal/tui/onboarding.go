@@ -29,7 +29,25 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/session"
 )
+
+type presetDef struct {
+	id      string
+	label   string
+	baseURL string
+	model   string
+}
+
+var providerPresets = []presetDef{
+	{id: "openrouter", label: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-flash"},
+	{id: "openai", label: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-6-luna"},
+	{id: "anthropic", label: "Anthropic", baseURL: "https://api.anthropic.com/v1", model: "claude-sonnet-4-20250514"},
+	{id: "gemini", label: "Google Gemini", baseURL: config.DefaultAgentBaseURL, model: config.DefaultAgentModel},
+	{id: "gemini_openai", label: "Google Gemini (OpenAI Compat)", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", model: config.DefaultAgentModel},
+	{id: "oauth", label: "ChatGPT Subscription (OAuth)", baseURL: "https://chatgpt.com/backend-api/codex", model: "gpt-6-luna"},
+	{id: "custom", label: "Custom / Local (Ollama/vLLM)", baseURL: "http://localhost:11434/v1", model: "qwen2.5:7b"},
+}
 
 type onboardingStep int
 
@@ -133,7 +151,7 @@ func (m *Model) startGuidedOnboarding(agentName string, isNew bool) tea.Cmd {
 	if strings.TrimSpace(cfg.Model) == "" {
 		cfg.Model = providerPresets[provider].model
 	}
-	if cfg.EnableStreaming == nil {
+	if isNew && cfg.EnableStreaming == nil {
 		streaming := false
 		cfg.EnableStreaming = &streaming
 	}
@@ -549,4 +567,21 @@ func (m *Model) completeGuidedOnboarding(msg onboardingSavedMsg) tea.Cmd {
 		cmds = append(cmds, m.submitInitialPrompt(p))
 	}
 	return tea.Batch(cmds...)
+}
+
+func (m *Model) verifyAgentCmd(cfg config.AgentConfig) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		translated, err := m.orch.TranslateBackstory(ctx, cfg)
+		if err == nil && translated != "" {
+			cache := m.orch.Agents.LoadTranslatedBackstories()
+			cache[cfg.Name] = session.BackstoryCacheEntry{
+				Original:   cfg.Backstory,
+				Translated: translated,
+			}
+			_ = m.orch.Agents.SaveTranslatedBackstories(cache)
+		}
+		return setupVerifiedMsg{agentName: cfg.Name, err: err}
+	}
 }

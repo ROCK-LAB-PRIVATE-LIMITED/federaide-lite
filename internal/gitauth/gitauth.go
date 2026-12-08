@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,6 +37,23 @@ import (
 
 	"github.com/rock-lab/fedlite/internal/debuglog"
 )
+
+// AuthRemoteURL sets the Git username while keeping the password in askpass.
+func AuthRemoteURL(rawURL, user string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("invalid remote URL: %s", rawURL)
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		user = "git"
+	}
+	u.User = url.User(user)
+	if _, host, ok := strings.Cut(u.Host, "@"); ok {
+		u.Host = host
+	}
+	return u.String(), nil
+}
 
 // RunAskpassClient runs as a short-lived subprocess invoked by Git via GIT_ASKPASS.
 // Usage: fedlite --git-askpass-client <host:port> <capHex> <claimedFile> <alarmFile> <git_prompt...>

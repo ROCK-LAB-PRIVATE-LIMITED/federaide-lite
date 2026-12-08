@@ -1,7 +1,9 @@
 package tests
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -9,8 +11,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rock-lab/fedlite/internal/affect"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/orchestrator"
+	"github.com/rock-lab/fedlite/internal/react"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
 
@@ -34,6 +38,13 @@ func newChatTestModel(t *testing.T) (tui.Model, *orchestrator.Orchestrator, *tui
 
 func newChatTestOrchestrator(t *testing.T) (*orchestrator.Orchestrator, *tui.Hooks) {
 	t.Helper()
+	hooks := tui.NewHooks()
+	t.Cleanup(hooks.Close)
+	return newChatTestOrchestratorWithHooks(t, hooks), hooks
+}
+
+func newChatTestOrchestratorWithHooks(t *testing.T, hooks react.Hooks) *orchestrator.Orchestrator {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -47,14 +58,12 @@ func newChatTestOrchestrator(t *testing.T) (*orchestrator.Orchestrator, *tui.Hoo
 		t.Fatal(err)
 	}
 
-	hooks := tui.NewHooks()
-	t.Cleanup(hooks.Close)
 	orch, err := orchestrator.New(t.TempDir(), hooks)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = orch.Close() })
-	return orch, hooks
+	return orch
 }
 
 func TestCancelDraftAndQuitFromModal(t *testing.T) {
@@ -203,6 +212,76 @@ func TestAgentsMenuSavesDefaultWithoutSwitchingActiveAgent(t *testing.T) {
 	defer reopened.Close()
 	if got := reopened.ActiveAgent().Name; got != "Nova" {
 		t.Fatalf("reopening did not select the saved default, got %q", got)
+	}
+}
+
+func TestSettingsRegistryUpdatesAffectSchemaAndAgentAliases(t *testing.T) {
+	m, orch, _ := newChatTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 25})
+	submit := func(command string) {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	before, err := os.ReadFile(config.GlobalSettingsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit("/settings affect_max_active_desires 12")
+	submit("/settings affect_max_active_desires 0")
+	if got := affect.LoadAffectSchema(true).Limits.MaxActiveDesires; got != 12 {
+		t.Fatalf("persisted max active desires = %d, want 12", got)
+	}
+	after, err := os.ReadFile(config.GlobalSettingsFile())
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("editing an affect limit changed global_settings.json: %v", err)
+	}
+
+	submit("/edit_agent vision true")
+	submit("/edit_agent streaming true")
+	submit("/edit_agent chars_per_token 4.5")
+	submit("/edit_agent enabled_tools add read")
+	agent, ok := orch.Agents.GetAgent("Rita")
+	if !ok || !agent.IsCapableVision || !agent.StreamingEnabled() || agent.TokenEquivalentCharNumber != 4.5 {
+		t.Fatalf("agent updates through CLI aliases did not persist: %+v", agent)
+	}
+	if len(agent.EnabledTools) != 1 || agent.EnabledTools[0] != "read" {
+		t.Fatalf("enabled tools = %v, want [read]", agent.EnabledTools)
+	}
+}
+
+func TestNSFWAffectCanOnlyBeEnabledInAgentJSON(t *testing.T) {
+	m, orch, _ := newChatTestModel(t)
+	agent := orch.ActiveAgent()
+	agent.EnableEmotions = true
+	agent.Pronouns = "she/her"
+	if err := orch.Agents.SaveAgent(agent); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 25})
+	_, candidates := tui.ComputeCompletions("/edit_agent enable_nsfw", tui.CompletionContext{ActiveAgent: agent})
+	for _, candidate := range candidates {
+		if candidate.Insert == "enable_nsfw_affect" {
+			t.Fatal("manual-only setting appeared in slash command completions")
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/edit_agent Rita enable_nsfw_affect true")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if saved, _ := orch.Agents.GetAgent(agent.Name); saved.EnableNSFWAffect {
+		t.Fatal("slash command enabled the manual-only setting")
+	}
+
+	path := filepath.Join(orch.Paths.AgentsDir(), agent.Name+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bytes.Replace(raw, []byte(`"enable_nsfw_affect": false`), []byte(`"enable_nsfw_affect": true`), 1)
+	if err := config.AtomicWriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orch.Agents.LoadAgents()
+	if saved, _ := orch.Agents.GetAgent(agent.Name); !affect.IsNSFWAffectEnabled(saved, false) {
+		t.Fatal("agent JSON could not enable the manual-only setting")
 	}
 }
 

@@ -6,6 +6,8 @@ This repository builds both the desktop CLI (`./cmd/fedlite`) and the iPhone/iSH
 
 Every UI update must route all new or changed user-facing text through `internal/tui/ui_text.csv`. This rule applies on every platform and covers labels, menus, prompts, placeholders, shortcut descriptions, tooltips, status lines, notifications, errors, and CLI output. Use a stable catalog key and the existing lookup for each message. Keep complete sentences and format strings in the catalog, preserving format placeholders and literal command syntax across translations. Pass user content, filenames, tool output, and other dynamic values as data.
 
+Before each Git commit, review the changes being committed against `internal/tui/ui_text.csv`. Verify that every new or changed user-facing message is reflected in the catalog and include any missing catalog updates in the same commit.
+
 ## 1. Build & Runtime Target (`buildiphone.sh`)
 - Build command:
   ```sh

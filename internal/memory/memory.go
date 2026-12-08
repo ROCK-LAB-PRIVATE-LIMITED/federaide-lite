@@ -68,10 +68,6 @@ type Memorylet struct {
 	Salience      float64            `json:"salience,omitempty"`
 }
 
-func safeAgentName(name string) string {
-	return strings.ReplaceAll(name, " ", "_")
-}
-
 func safeSkillFilename(skillName string) string {
 	var b strings.Builder
 	for _, r := range skillName {
@@ -148,7 +144,7 @@ func UpdateCoreMemory(paths *config.Paths, agent config.AgentConfig, allAgents [
 	memFileMu.Lock()
 	defer memFileMu.Unlock()
 
-	memDir := filepath.Join(paths.AgentsDir(), "memory", safeAgentName(agentName))
+	memDir := filepath.Join(paths.AgentsDir(), "memory", config.SafeAgentName(agentName))
 	_ = os.MkdirAll(memDir, 0o755)
 	fp := filepath.Join(memDir, sec+".json")
 	memories := loadMemoryJSON(fp)
@@ -233,7 +229,7 @@ func UpdateCoreMemory(paths *config.Paths, agent config.AgentConfig, allAgents [
 }
 
 func SaveSkill(paths *config.Paths, agentName, skillName, content string) string {
-	skillsDir := filepath.Join(paths.AgentsDir(), "skills", safeAgentName(agentName))
+	skillsDir := filepath.Join(paths.AgentsDir(), "skills", config.SafeAgentName(agentName))
 	_ = os.MkdirAll(skillsDir, 0o755)
 	safeSkill := safeSkillFilename(skillName)
 	fp := filepath.Join(skillsDir, safeSkill+".md")
@@ -244,7 +240,7 @@ func SaveSkill(paths *config.Paths, agentName, skillName, content string) string
 }
 
 func ReadSkill(paths *config.Paths, agentName, skillName string) string {
-	skillsDir := filepath.Join(paths.AgentsDir(), "skills", safeAgentName(agentName))
+	skillsDir := filepath.Join(paths.AgentsDir(), "skills", config.SafeAgentName(agentName))
 	safeSkill := safeSkillFilename(skillName)
 
 	mdPath := filepath.Join(skillsDir, safeSkill+".md")
@@ -259,7 +255,7 @@ func ReadSkill(paths *config.Paths, agentName, skillName string) string {
 }
 
 func DeletePassiveSkill(paths *config.Paths, agentName, skillName string) string {
-	skillsDir := filepath.Join(paths.AgentsDir(), "skills", safeAgentName(agentName))
+	skillsDir := filepath.Join(paths.AgentsDir(), "skills", config.SafeAgentName(agentName))
 	safeSkill := safeSkillFilename(skillName)
 	fp := filepath.Join(skillsDir, safeSkill+".md")
 	if err := os.Remove(fp); err == nil {
@@ -269,7 +265,7 @@ func DeletePassiveSkill(paths *config.Paths, agentName, skillName string) string
 }
 
 func ListPassiveSkillNames(paths *config.Paths, agentName string) []string {
-	skillsDir := filepath.Join(paths.AgentsDir(), "skills", safeAgentName(agentName))
+	skillsDir := filepath.Join(paths.AgentsDir(), "skills", config.SafeAgentName(agentName))
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {
 		return nil
@@ -300,7 +296,7 @@ func ListSkills(paths *config.Paths, agentName string) string {
 
 func DistillJourney(paths *config.Paths, agent config.AgentConfig, allAgents []config.AgentConfig, isNoMem bool, sessionID, skillName, taskSummary, successfulSteps string) string {
 	agentName := agent.Name
-	skillsDir := filepath.Join(paths.AgentsDir(), "skills", safeAgentName(agentName))
+	skillsDir := filepath.Join(paths.AgentsDir(), "skills", config.SafeAgentName(agentName))
 	_ = os.MkdirAll(skillsDir, 0o755)
 	safeSkill := safeSkillFilename(skillName)
 	fp := filepath.Join(skillsDir, safeSkill+".md")
@@ -317,7 +313,7 @@ func DistillJourney(paths *config.Paths, agent config.AgentConfig, allAgents []c
 func MarkQuagmire(paths *config.Paths, agentName, trapName, whatFailed, avoidanceStrategy string) string {
 	memFileMu.Lock()
 	defer memFileMu.Unlock()
-	memDir := filepath.Join(paths.AgentsDir(), "memory", safeAgentName(agentName))
+	memDir := filepath.Join(paths.AgentsDir(), "memory", config.SafeAgentName(agentName))
 	_ = os.MkdirAll(memDir, 0o755)
 	fp := filepath.Join(memDir, "QUAGMIRES.md")
 	entry := fmt.Sprintf("\n### TRAP: %s\n- **What failed:** %s\n- **How to avoid:** %s\n", trapName, whatFailed, avoidanceStrategy)
@@ -333,7 +329,7 @@ func MarkQuagmire(paths *config.Paths, agentName, trapName, whatFailed, avoidanc
 }
 
 func FormatPromptSections(paths *config.Paths, agentName string, isNoMemory bool) string {
-	safe := safeAgentName(agentName)
+	safe := config.SafeAgentName(agentName)
 	memDir := filepath.Join(paths.AgentsDir(), "memory", safe)
 	_ = os.MkdirAll(memDir, 0o755)
 	skillsDir := filepath.Join(paths.AgentsDir(), "skills", safe)
@@ -819,7 +815,7 @@ func RetrieveEpisodicMemory(
 	logFn func(string),
 ) string {
 	sessionsDir := paths.SessionsDir()
-	sessionFile := fmt.Sprintf("%s_%s.json", sessionID, safeAgentName(agent.Name))
+	sessionFile := fmt.Sprintf("%s_%s.json", sessionID, config.SafeAgentName(agent.Name))
 	targetPath := filepath.Join(sessionsDir, sessionFile)
 	if _, err := os.Stat(targetPath); os.IsNotExist(err) {
 		matches, _ := filepath.Glob(filepath.Join(sessionsDir, sessionID+"_*.json"))

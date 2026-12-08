@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -114,4 +115,80 @@ func (k *Keystore) deleteOSSecret(key string) error {
 	}
 	parseKeyringChunks(value).remove()
 	return nil
+}
+
+// MigrateLegacySecret reads an old explicitly chunked value, writes the new entry,
+// and then removes the old keys. The caller serializes operations for this secret.
+func (k *Keystore) MigrateLegacySecret(key, countKey, prefix, oldKey string) (string, error) {
+	count, err := k.legacyChunkCount(countKey)
+	if err != nil {
+		return "", err
+	}
+	var value string
+	if count > 0 {
+		var chunks strings.Builder
+		for index := range count {
+			part, err := k.Get(fmt.Sprintf("%s%d", prefix, index))
+			if err != nil {
+				return "", fmt.Errorf("read legacy credential chunk %d: %w", index+1, err)
+			}
+			chunks.WriteString(part)
+		}
+		value = chunks.String()
+	} else if oldKey != "" {
+		value, err = k.Get(oldKey)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		return "", ErrSecretNotFound
+	}
+	if err := k.Set(key, value); err != nil {
+		return "", err
+	}
+	// The new value is durable. A later write or clear can retry cleanup.
+	_ = k.RemoveLegacySecret(countKey, prefix, oldKey)
+	return value, nil
+}
+
+// RemoveLegacySecret removes only entries with a recorded chunk count.
+func (k *Keystore) RemoveLegacySecret(countKey, prefix, oldKey string) error {
+	count, err := k.legacyChunkCount(countKey)
+	if err != nil {
+		return err
+	}
+	for index := range count {
+		if err := k.Delete(fmt.Sprintf("%s%d", prefix, index)); err != nil {
+			return err
+		}
+	}
+	if count > 0 {
+		if err := k.Delete(countKey); err != nil {
+			return err
+		}
+	}
+	if oldKey != "" {
+		if _, err := k.Get(oldKey); !errors.Is(err, ErrSecretNotFound) {
+			if err != nil {
+				return err
+			}
+			return k.Delete(oldKey)
+		}
+	}
+	return nil
+}
+
+func (k *Keystore) legacyChunkCount(key string) (int, error) {
+	raw, err := k.Get(key)
+	if errors.Is(err, ErrSecretNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || count <= 0 {
+		return 0, fmt.Errorf("invalid legacy credential chunk count")
+	}
+	return count, nil
 }

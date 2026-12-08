@@ -946,7 +946,13 @@ func execSetToolResult(db *store.DB, sm *session.SessionManager, callerAgent str
 			callerAgent, idVal, rec.AgentName)
 	}
 
-	updated, ok, err := db.ToggleToolResultVisibility(idVal, sessID)
+	var updated store.ToolResultRecord
+	var ok bool
+	err = sm.WhileCurrent(func() error {
+		var err error
+		updated, ok, err = db.ToggleToolResultVisibility(idVal, sessID)
+		return err
+	})
 	if err != nil || !ok {
 		return fmt.Sprintf("Error toggling tool result: %v", err)
 	}
@@ -1017,11 +1023,33 @@ func NewRunner(
 	}
 }
 
+func (r *Runner) ForSession(sm *session.SessionManager) *Runner {
+	if sm == r.sm {
+		return r
+	}
+	scoped := *r
+	scoped.sm = sm
+	scoped.hooks = ScopeHooks(r.hooks, sm)
+	return &scoped
+}
+
+func (r *Runner) putCheckpoint(threadID string, step int, messages []llm.Message) error {
+	return r.sm.WhileCurrent(func() error {
+		return r.db.PutCheckpoint(threadID, step, messages)
+	})
+}
+
 func (r *Runner) Run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string) (RunResult, error) {
-	return r.run(ctx, agent, mode, overrideThreadID, incomingPrompt, "")
+	return r.ForSession(r.sm.Scope()).run(ctx, agent, mode, overrideThreadID, incomingPrompt, "")
 }
 
 func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode OperatingMode, overrideThreadID string, incomingPrompt string, firstProviderFailure string) (RunResult, error) {
+	if err := ctx.Err(); err != nil {
+		return RunResult{Aborted: true}, err
+	}
+	if !r.sm.IsCurrent() {
+		return RunResult{Aborted: true}, context.Canceled
+	}
 	provider := agent
 	model, baseURL, apiKey := r.client.ResolveEndpoint(provider)
 	if apiKey == "" {
@@ -1052,7 +1080,10 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 		}
 	}
 	if emotionsActive && !strings.Contains(overrideThreadID, "_rst_") {
-		affect.OnTurnStart(r.paths, agent, incomingPrompt, isNoMem, r.sm.CurrentSessionID(), allAgents)
+		_ = r.sm.WhileCurrent(func() error {
+			affect.OnTurnStart(r.paths, agent, incomingPrompt, isNoMem, r.sm.CurrentSessionID(), allAgents)
+			return nil
+		})
 	}
 	var streamFilter *affect.AffectStreamFilter
 	var turnAffectUpdates []affect.AffectUpdate
@@ -1075,7 +1106,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	if cpState == nil || len(cpState.Messages) == 0 {
 		activeMessages = langchainMessages
 		stepCounter = 0
-		if err := r.db.PutCheckpoint(threadID, stepCounter, activeMessages); err != nil {
+		if err := r.putCheckpoint(threadID, stepCounter, activeMessages); err != nil {
 			return RunResult{}, err
 		}
 	} else {
@@ -1130,7 +1161,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				})
 			}
 			stepCounter++
-			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
+			if err := r.putCheckpoint(threadID, stepCounter, existing); err != nil {
 				return RunResult{}, err
 			}
 		}
@@ -1152,7 +1183,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 		if len(missing) > 0 || systemPromptChanged {
 			existing = append(existing, missing...)
 			stepCounter++
-			if err := r.db.PutCheckpoint(threadID, stepCounter, existing); err != nil {
+			if err := r.putCheckpoint(threadID, stepCounter, existing); err != nil {
 				return RunResult{}, err
 			}
 		}
@@ -1175,6 +1206,9 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 			for step := 0; step < recursionLimit; step++ {
 				if ctx.Err() != nil {
 					return ctx.Err()
+				}
+				if !r.sm.IsCurrent() {
+					return context.Canceled
 				}
 
 				preprocessed := r.client.PreprocessMessages(ctx, activeMessages, agent.IsCapableVision, r.paths.WorkspaceDir())
@@ -1292,10 +1326,11 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				if mountedBox && r.hooks != nil {
 					r.hooks.OnAIMessageEnd(agent.Name)
 				}
+				if err := ctx.Err(); err != nil {
+					fullAIResponse.WriteString(currentAIText.String())
+					return err
+				}
 				if streamErr != nil {
-					if ctx.Err() != nil {
-						fullAIResponse.WriteString(currentAIText.String())
-					}
 					if emotionsActive {
 						streamFilter = affect.NewAffectStreamFilter()
 					}
@@ -1317,7 +1352,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 				activeMessages = append(activeMessages, aiMsg)
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				_ = r.putCheckpoint(threadID, stepCounter, activeMessages)
 
 				if len(resp.ToolCalls) == 0 {
 					return nil // Agent node produced final text response without tool calls.
@@ -1444,7 +1479,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				}
 
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				_ = r.putCheckpoint(threadID, stepCounter, activeMessages)
 			}
 			return fmt.Errorf("recursion limit (%d) exceeded", recursionLimit)
 		}()
@@ -1524,7 +1559,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					activeMessages[i].Content = strings.ReplaceAll(activeMessages[i].Content, "[Attached Image:", "[ImagePath:")
 				}
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				_ = r.putCheckpoint(threadID, stepCounter, activeMessages)
 				if emotionsActive {
 					streamFilter = affect.NewAffectStreamFilter()
 				}
@@ -1548,7 +1583,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				return r.run(ctx, provider, mode, newThread, incomingPrompt, firstProviderFailure)
 			}
 			debuglog.Log("react.Run failed agent=%s thread=%s err=%s", agent.Name, threadID, debuglog.CompactErr(turnErr))
-			_ = r.db.DeleteThreadCheckpoints(threadID)
+			_ = r.sm.WhileCurrent(func() error { return r.db.DeleteThreadCheckpoints(threadID) })
 			return RunResult{}, turnErr
 		}
 
@@ -1570,7 +1605,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					Content: "System Guardrail: You have not provided a text response to the user. Please continue your turn and provide a response.",
 				})
 				stepCounter++
-				_ = r.db.PutCheckpoint(threadID, stepCounter, activeMessages)
+				_ = r.putCheckpoint(threadID, stepCounter, activeMessages)
 				continue
 			}
 			return RunResult{}, fmt.Errorf("empty response received from API after %d retries", maxConsecutiveFails)
@@ -1581,10 +1616,9 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 
 	finalResp := strings.TrimSpace(fullAIResponse.String())
 	var affectSnap *affect.AffectSnapshot
-	if emotionsActive && (finalResp != "" || len(collectedOutputs) > 0 || len(collectedCalls) > 0) {
+	if emotionsActive && ctx.Err() == nil && (finalResp != "" || len(collectedOutputs) > 0 || len(collectedCalls) > 0) {
 		finalResp = affect.StripAffectTags(finalResp)
 		isConsolidation := strings.Contains(incomingPrompt, "[Memory Consolidation Task]")
-		affect.OnTurnComplete(r.paths, agent, turnAffectUpdates, isConsolidation, len(collectedOutputs) > 0, interlocutor, isNoMem, r.sm.CurrentSessionID(), allAgents)
 		lastThought := ""
 		for i := len(turnAffectUpdates) - 1; i >= 0; i-- {
 			if turnAffectUpdates[i].Thought != "" {
@@ -1592,7 +1626,11 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 				break
 			}
 		}
-		affectSnap = affect.GetAffectSnapshot(r.paths, agent, lastThought, isNoMem, r.sm.CurrentSessionID(), interlocutor, allAgents)
+		_ = r.sm.WhileCurrent(func() error {
+			affect.OnTurnComplete(r.paths, agent, turnAffectUpdates, isConsolidation, len(collectedOutputs) > 0, interlocutor, isNoMem, r.sm.CurrentSessionID(), allAgents)
+			affectSnap = affect.GetAffectSnapshot(r.paths, agent, lastThought, isNoMem, r.sm.CurrentSessionID(), interlocutor, allAgents)
+			return nil
+		})
 	}
 	return RunResult{
 		FullAIResponse: finalResp,
@@ -1633,6 +1671,9 @@ func chatProviderRetry(err error, streaming bool) (string, time.Duration) {
 }
 
 func (r *Runner) healAndSaveAborted(agent config.AgentConfig, partialAI string, calls []session.ToolCallRecord, outputs *[]session.ToolOutputRecord, allAgents []config.AgentConfig) {
+	if !r.sm.IsCurrent() {
+		return
+	}
 	completedIDs := map[string]bool{}
 	completedCounts := map[string]int{}
 	for _, o := range *outputs {
@@ -1665,8 +1706,11 @@ func (r *Runner) healAndSaveAborted(agent config.AgentConfig, partialAI string, 
 	var abortSnap *affect.AffectSnapshot
 	isNoMem := r.sm.IsNoMemory()
 	if affect.IsAgentEmotionsEnabled(agent, isNoMem) {
-		affect.OnTurnAbort(r.paths, agent, isNoMem, r.sm.CurrentSessionID(), allAgents)
-		abortSnap = affect.GetAffectSnapshot(r.paths, agent, "", isNoMem, r.sm.CurrentSessionID(), "", allAgents)
+		_ = r.sm.WhileCurrent(func() error {
+			affect.OnTurnAbort(r.paths, agent, isNoMem, r.sm.CurrentSessionID(), allAgents)
+			abortSnap = affect.GetAffectSnapshot(r.paths, agent, "", isNoMem, r.sm.CurrentSessionID(), "", allAgents)
+			return nil
+		})
 	}
 	if len(*outputs) > 0 || len(calls) > 0 {
 		resp := strings.TrimSpace(partialAI)
