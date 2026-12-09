@@ -242,7 +242,7 @@ func relAxis(aid, label string, requiresNSFW bool, anchors []Anchor) AxisDef {
 
 func DefaultAffectSchema() AffectSchema {
 	return AffectSchema{
-		SchemaVersion: 5,
+		SchemaVersion: 6,
 		Axes: []AxisDef{
 			scAxis("calmness", "Calmness", 0.35, 1200.0, 36000.0, 0.22, 0.25, 0.35, -0.45,
 				[]Anchor{{0.0, "unsettled"}, {0.25, "even-keeled and unhurried"}, {0.55, "serene and grounded"}, {0.80, "deeply peaceful and unshakeable"}}, "self_contained"),
@@ -315,7 +315,7 @@ func DefaultAffectSchema() AffectSchema {
 			},
 			{
 				ID: "mental_fatigue", Label: "Fatigue", LayerGroup: "drive",
-				Min: 0.0, Max: 1.0, Baseline: 0.10, HalfLifeSec: 14400.0, OfflineDriftPerHour: -0.08, HighThreshold: 0.65,
+				Min: 0.0, Max: 1.0, Baseline: 0.10, HalfLifeSec: 14400.0, OfflineDriftPerHour: -0.20, HighThreshold: 0.65,
 				Anchors: []Anchor{
 					{0.0, "fresh and clear-headed"},
 					{0.45, "showing mild cognitive effort"},
@@ -386,14 +386,14 @@ func DefaultAffectSchema() AffectSchema {
 			AcuteEffectiveWeight:  0.65,
 		},
 		TelemetryEvents: map[string]map[string]float64{
-			"tool_success":                       {"satisfaction": 0.02, "calmness": 0.01, "mental_fatigue": 0.02, "caution": -0.025, "confusion": -0.02},
-			"tool_error":                         {"disappointment": 0.07, "anxiety": 0.05, "confusion": 0.04, "mental_fatigue": 0.05, "caution": 0.05},
-			"edit_miss":                          {"confusion": 0.07, "anger": 0.04, "awkwardness": 0.03, "mental_fatigue": 0.04, "caution": 0.06},
+			"tool_success":                       {"satisfaction": 0.02, "calmness": 0.01, "caution": -0.025, "confusion": -0.02},
+			"tool_error":                         {"disappointment": 0.07, "anxiety": 0.05, "confusion": 0.04, "mental_fatigue": 0.04, "caution": 0.05},
+			"edit_miss":                          {"confusion": 0.07, "awkwardness": 0.03, "mental_fatigue": 0.03, "caution": 0.06},
 			"user_confirm_approved":              {"satisfaction": 0.03, "relief": 0.03, "connection_hunger": -0.03, "adoration": 0.03, "caution": -0.04, "awkwardness": -0.03, "guardedness": -0.05},
 			"user_confirm_rejected":              {"awkwardness": 0.05, "disappointment": 0.05, "connection_hunger": 0.03, "caution": 0.07},
 			"user_confirm_rejected_with_comment": {"awkwardness": 0.06, "disappointment": 0.06, "guilt": 0.03, "connection_hunger": 0.03, "caution": 0.08},
 			"user_abort":                         {"disappointment": 0.12, "awkwardness": 0.08, "surprise": 0.05, "purpose": -0.08, "mental_fatigue": 0.05, "caution": 0.08, "guardedness": 0.03},
-			"work_completed":                     {"satisfaction": 0.05, "relief": 0.05, "purpose": 0.04, "curiosity": -0.03, "caution": -0.06, "disappointment": -0.04, "confusion": -0.04},
+			"work_completed":                     {"satisfaction": 0.05, "relief": 0.05, "purpose": 0.04, "curiosity": -0.03, "caution": -0.06, "disappointment": -0.04, "confusion": -0.04, "anger": -0.04, "mental_fatigue": -0.05},
 			"task_completed":                     {},
 			"skill_learned":                      {"pride": 0.16, "excitement": 0.10, "satisfaction": 0.12, "purpose": 0.14, "curiosity": -0.15},
 			"session_compressed":                 {"relief": 0.06, "calmness": 0.05, "mental_fatigue": -0.25},
@@ -586,7 +586,7 @@ func copySchema(s AffectSchema) AffectSchema {
 }
 
 func migrateSchema(loaded AffectSchema) AffectSchema {
-	if loaded.SchemaVersion >= 5 {
+	if loaded.SchemaVersion >= 6 {
 		return loaded
 	}
 	fresh := DefaultAffectSchema()
@@ -646,7 +646,9 @@ func migrateSchema(loaded AffectSchema) AffectSchema {
 				if oldAx.HalfLifeSec > 0 {
 					fresh.Axes[i].HalfLifeSec = oldAx.HalfLifeSec
 				}
-				fresh.Axes[i].OfflineDriftPerHour = oldAx.OfflineDriftPerHour
+				if !(loaded.SchemaVersion < 6 && fresh.Axes[i].ID == "mental_fatigue" && oldAx.OfflineDriftPerHour == -0.08) {
+					fresh.Axes[i].OfflineDriftPerHour = oldAx.OfflineDriftPerHour
+				}
 				if oldAx.HighThreshold > 0 {
 					fresh.Axes[i].HighThreshold = oldAx.HighThreshold
 				}
@@ -662,7 +664,7 @@ func migrateSchema(loaded AffectSchema) AffectSchema {
 			fresh.TelemetryEvents[ev] = wMap
 		}
 	}
-	fresh.SchemaVersion = 5
+	fresh.SchemaVersion = 6
 	return fresh
 }
 
@@ -700,7 +702,7 @@ func LoadAffectSchema(forceReload bool) AffectSchema {
 	if raw, err := os.ReadFile(p); err == nil {
 		var loaded AffectSchema
 		if json.Unmarshal(raw, &loaded) == nil {
-			if loaded.SchemaVersion < 5 {
+			if loaded.SchemaVersion < 6 {
 				loaded = migrateSchema(loaded)
 				if b, mErr := json.MarshalIndent(loaded, "", "    "); mErr == nil {
 					if wErr := config.AtomicWriteFile(p, b, 0o644); wErr == nil {
@@ -952,6 +954,13 @@ func MakeFreshRelation(schema AffectSchema, nowTS float64) *RelationState {
 	}
 }
 
+func axisAcuteMin(ax AxisDef) float64 {
+	if ax.ID == "caution" || ax.ID == "guardedness" {
+		return 0.0
+	}
+	return -(ax.Max - ax.Min)
+}
+
 func syncRelationEntry(entry *RelationState, schema AffectSchema) *RelationState {
 	if entry == nil {
 		return MakeFreshRelation(schema, 0)
@@ -960,7 +969,7 @@ func syncRelationEntry(entry *RelationState, schema AffectSchema) *RelationState
 	newM := map[string]float64{}
 	for _, ax := range relationalAxes(schema) {
 		span := ax.Max - ax.Min
-		newA[ax.ID] = clamp(entry.Acute[ax.ID], -span, span)
+		newA[ax.ID] = clamp(entry.Acute[ax.ID], axisAcuteMin(ax), span)
 		if v, ok := entry.Mood[ax.ID]; ok {
 			newM[ax.ID] = clamp(v, ax.Min, ax.Max)
 		} else {
@@ -1059,7 +1068,7 @@ func syncStateToSchema(state InnerState, schema AffectSchema) InnerState {
 	for _, ax := range schema.Axes {
 		span := ax.Max - ax.Min
 		if isGlobalAffectGroup(ax.LayerGroup) {
-			acute[ax.ID] = clamp(state.Acute[ax.ID], -span, span)
+			acute[ax.ID] = clamp(state.Acute[ax.ID], axisAcuteMin(ax), span)
 			if v, ok := state.Mood[ax.ID]; ok {
 				mood[ax.ID] = clamp(v, ax.Min, ax.Max)
 			} else {
@@ -1356,7 +1365,7 @@ func evolveStateInPlace(paths *config.Paths, state *InnerState, dtSeconds float6
 		if isGlobalAffectGroup(ax.LayerGroup) {
 			aHL := math.Max(1.0, ax.AcuteHalfLifeSec)
 			mHL := math.Max(1.0, ax.MoodHalfLifeSec)
-			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]*math.Pow(0.5, dtSeconds/aHL), -span, span)
+			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]*math.Pow(0.5, dtSeconds/aHL), axisAcuteMin(ax), span)
 			curMood := ax.Baseline
 			if v, ok := state.Mood[ax.ID]; ok {
 				curMood = v
@@ -1447,7 +1456,7 @@ func evolveStateInPlace(paths *config.Paths, state *InnerState, dtSeconds float6
 				}
 				aHL := math.Max(1.0, ax.AcuteHalfLifeSec)
 				mHL := math.Max(1.0, ax.MoodHalfLifeSec)
-				rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]*math.Pow(0.5, dtSeconds/aHL), -span, span)
+				rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]*math.Pow(0.5, dtSeconds/aHL), axisAcuteMin(ax), span)
 				curM := effBase
 				if v, ok := rdata.Mood[ax.ID]; ok {
 					curM = v
@@ -1700,11 +1709,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 			} else if (ax.ID == "excitement" || ax.ID == "joy") && fatigue > 0.65 && d > 0 {
 				d *= math.Max(0.45, 1.0-0.50*(fatigue-0.65))
 			}
-			minAcute := -span
-			if ax.Baseline == ax.Min {
-				minAcute = -math.Max(0.0, curMood-ax.Baseline)
-			}
-			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]+d, minAcute, span)
+			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]+d, axisAcuteMin(ax), span)
 			state.Mood[ax.ID] = clamp(curMood+d*ax.MoodChargeGain, ax.Min, ax.Max)
 
 			if ax.ID == "relief" && d > 0.0 {
@@ -1763,11 +1768,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 			if fromLLM && moodOffset > 0.12 && d > 0 {
 				d *= 1.0 + 0.5*ax.MoodBiasGain*moodOffset
 			}
-			minAcute := -span
-			if ax.Baseline == ax.Min {
-				minAcute = -math.Max(0.0, curM-ax.Baseline)
-			}
-			rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]+d, minAcute, span)
+			rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]+d, axisAcuteMin(ax), span)
 			rdata.Mood[ax.ID] = clamp(curM+d*ax.MoodChargeGain, ax.Min, ax.Max)
 			if (ax.ID == "adoration" || ax.ID == "admiration") && d > 0.0 {
 				rDamp := math.Max(0.55, 1.0-0.60*math.Min(1.0, d))
@@ -2102,7 +2103,7 @@ func ApplyManualAxisNudge(paths *config.Paths, agent config.AgentConfig, axisID 
 				curM = v
 			}
 			state.Mood[axisID] = clamp(curM+delta, ax.Min, ax.Max)
-			state.Acute[axisID] = clamp(state.Acute[axisID]+(delta*0.5), -span, span)
+			state.Acute[axisID] = clamp(state.Acute[axisID]+(delta*0.5), axisAcuteMin(ax), span)
 		} else if ax.LayerGroup == "drive" {
 			curD := ax.Baseline
 			if v, ok := state.Drives[axisID]; ok {
@@ -2127,7 +2128,7 @@ func ApplyManualAxisNudge(paths *config.Paths, agent config.AgentConfig, axisID 
 				curM = v
 			}
 			rdata.Mood[axisID] = clamp(curM+delta, ax.Min, ax.Max)
-			rdata.Acute[axisID] = clamp(rdata.Acute[axisID]+(delta*0.5), -span, span)
+			rdata.Acute[axisID] = clamp(rdata.Acute[axisID]+(delta*0.5), axisAcuteMin(ax), span)
 			rdata.LastUpdatedTS = nowFloat()
 		}
 		break

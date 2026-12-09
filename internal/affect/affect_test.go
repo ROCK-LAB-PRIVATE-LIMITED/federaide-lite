@@ -158,14 +158,22 @@ func TestToolFailuresAndRejectionsStayOffRelationalGuardedness(t *testing.T) {
 		t.Fatalf("expected User guardedness to recover after approval: before=%v after=%v", prevGuard, st.Relations["User"].Acute["guardedness"])
 	}
 
-	// Repeated successes at zero must never create negative acute debt.
+	// Repeated approvals/successes while Mood > 0 must clear acute to 0 without going negative.
 	for range 10 {
+		ApplyTelemetryEvent(paths, ag, "user_confirm_approved", 1.0, true, false, "sess_r1", nil, "User", all)
 		ApplyTelemetryEvent(paths, ag, "tool_success", 1.0, true, false, "sess_r1", nil, "", all)
 		ApplyTelemetryEvent(paths, ag, "user_interaction", 1.0, true, false, "sess_r1", nil, "User", all)
+		st = LoadInnerState(paths, ag.Name, false, "sess_r1")
+		if st.Acute["caution"] < 0 || st.Relations["User"].Acute["guardedness"] < 0 {
+			t.Fatalf("negative acute debt formed: caution=%v guardedness=%v", st.Acute["caution"], st.Relations["User"].Acute["guardedness"])
+		}
 	}
+	// Manual negative nudges must also respect the zero floor on caution and guardedness.
+	ApplyManualAxisNudge(paths, ag, "caution", -0.5, false, "sess_r1", "", all)
+	ApplyManualAxisNudge(paths, ag, "guardedness", -0.5, false, "sess_r1", "User", all)
 	st = LoadInnerState(paths, ag.Name, false, "sess_r1")
 	if st.Acute["caution"] < 0 || st.Relations["User"].Acute["guardedness"] < 0 {
-		t.Fatalf("negative acute debt formed: caution=%v guardedness=%v", st.Acute["caution"], st.Relations["User"].Acute["guardedness"])
+		t.Fatalf("manual nudge drove acute below 0: caution=%v guardedness=%v", st.Acute["caution"], st.Relations["User"].Acute["guardedness"])
 	}
 }
 
@@ -192,8 +200,8 @@ func TestSchemaV4ToV5Migration(t *testing.T) {
 	}
 
 	schema := LoadAffectSchema(true)
-	if schema.SchemaVersion != 5 {
-		t.Fatalf("expected migrated schema version 5, got %d", schema.SchemaVersion)
+	if schema.SchemaVersion != 6 {
+		t.Fatalf("expected migrated schema version 6, got %d", schema.SchemaVersion)
 	}
 	var hasGlobalCaution, hasGuardedness bool
 	for _, ax := range schema.Axes {
@@ -239,5 +247,28 @@ func TestSchemaV4ToV5Migration(t *testing.T) {
 	}
 	if _, stillOld := rel.Mood["caution"]; stillOld {
 		t.Fatalf("expected old relational caution key removed")
+	}
+
+	// Existing negative acute caution/guardedness values saved by v1.0.55 must clear to 0 on load.
+	v5NegState := map[string]any{
+		"schema_version":  5,
+		"last_updated_ts": 1.0,
+		"acute":           map[string]float64{"caution": -0.05},
+		"mood":            map[string]float64{"caution": 0.10},
+		"relations": map[string]any{
+			"User": map[string]any{
+				"last_updated_ts": 1.0,
+				"acute":           map[string]float64{"guardedness": -0.0044},
+				"mood":            map[string]float64{"guardedness": 0.05},
+			},
+		},
+	}
+	nb, _ := json.MarshalIndent(v5NegState, "", "  ")
+	if err := config.AtomicWriteFile(filepath.Join(memDir, "INNER_STATE.json"), nb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stNeg := LoadInnerState(paths, ag.Name, false, "sess_v5neg")
+	if stNeg.Acute["caution"] != 0 || stNeg.Relations["User"].Acute["guardedness"] != 0 {
+		t.Fatalf("expected negative v1.0.55 acute values cleared to 0, got caution=%v guardedness=%v", stNeg.Acute["caution"], stNeg.Relations["User"].Acute["guardedness"])
 	}
 }
