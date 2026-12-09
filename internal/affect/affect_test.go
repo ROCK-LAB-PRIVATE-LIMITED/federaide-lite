@@ -158,22 +158,42 @@ func TestToolFailuresAndRejectionsStayOffRelationalGuardedness(t *testing.T) {
 		t.Fatalf("expected User guardedness to recover after approval: before=%v after=%v", prevGuard, st.Relations["User"].Acute["guardedness"])
 	}
 
-	// Repeated approvals/successes while Mood > 0 must clear acute to 0 without going negative.
-	for range 10 {
-		ApplyTelemetryEvent(paths, ag, "user_confirm_approved", 1.0, true, false, "sess_r1", nil, "User", all)
-		ApplyTelemetryEvent(paths, ag, "tool_success", 1.0, true, false, "sess_r1", nil, "", all)
-		ApplyTelemetryEvent(paths, ag, "user_interaction", 1.0, true, false, "sess_r1", nil, "User", all)
-		st = LoadInnerState(paths, ag.Name, false, "sess_r1")
-		if st.Acute["caution"] < 0 || st.Relations["User"].Acute["guardedness"] < 0 {
-			t.Fatalf("negative acute debt formed: caution=%v guardedness=%v", st.Acute["caution"], st.Relations["User"].Acute["guardedness"])
+	assertNonnegativeAcute := func(stage string, state *InnerState) {
+		t.Helper()
+		if state.Acute["caution"] < 0 || state.Relations["User"].Acute["guardedness"] < 0 {
+			t.Fatalf("%s drove acute below zero: caution=%v guardedness=%v", stage,
+				state.Acute["caution"], state.Relations["User"].Acute["guardedness"])
 		}
 	}
-	// Manual negative nudges must also respect the zero floor on caution and guardedness.
-	ApplyManualAxisNudge(paths, ag, "caution", -0.5, false, "sess_r1", "", all)
-	ApplyManualAxisNudge(paths, ag, "guardedness", -0.5, false, "sess_r1", "User", all)
-	st = LoadInnerState(paths, ag.Name, false, "sess_r1")
-	if st.Acute["caution"] < 0 || st.Relations["User"].Acute["guardedness"] < 0 {
-		t.Fatalf("manual nudge drove acute below 0: caution=%v guardedness=%v", st.Acute["caution"], st.Relations["User"].Acute["guardedness"])
+	// Check returned state because loading it would clamp negative values.
+	var updated *InnerState
+	for range 10 {
+		assertNonnegativeAcute("approval", ApplyTelemetryEvent(paths, ag, "user_confirm_approved", 1.0, true, false, "sess_r1", nil, "User", all))
+		assertNonnegativeAcute("tool success", ApplyTelemetryEvent(paths, ag, "tool_success", 1.0, true, false, "sess_r1", nil, "", all))
+		updated = ApplyTelemetryEvent(paths, ag, "user_interaction", 1.0, true, false, "sess_r1", nil, "User", all)
+		assertNonnegativeAcute("user interaction", updated)
+	}
+	if updated.Acute["caution"] != 0 || updated.Relations["User"].Acute["guardedness"] != 0 {
+		t.Fatalf("expected acute caution and guardedness to clear: caution=%v guardedness=%v",
+			updated.Acute["caution"], updated.Relations["User"].Acute["guardedness"])
+	}
+
+	assertNonnegativeAcute("manual caution nudge", ApplyManualAxisNudge(paths, ag, "caution", -0.5, false, "sess_r1", "", all))
+	assertNonnegativeAcute("manual guardedness nudge", ApplyManualAxisNudge(paths, ag, "guardedness", -0.5, false, "sess_r1", "User", all))
+}
+
+func TestWorkCompletedPreservesBaselineAcuteFloor(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	paths := config.NewPaths(tmp)
+	paths.SetTeamDir(filepath.Join(tmp, "team"))
+	agent := config.DefaultAgentConfig("Rita")
+
+	state := ApplyTelemetryEvent(paths, agent, "work_completed", 1, false, false, "sess_fresh", nil, "", []config.AgentConfig{agent})
+	for _, axis := range []string{"anger", "confusion", "disappointment"} {
+		if state.Acute[axis] != 0 {
+			t.Errorf("work_completed from baseline changed acute %s to %v", axis, state.Acute[axis])
+		}
 	}
 }
 

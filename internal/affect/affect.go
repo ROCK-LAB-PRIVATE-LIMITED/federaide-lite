@@ -1588,6 +1588,14 @@ func expandLegacyAndFallbackDeltas(deltas map[string]float64, explicitTarget, ha
 	return out
 }
 
+func integratedAcuteMin(ax AxisDef, mood float64) float64 {
+	minimum := axisAcuteMin(ax)
+	if minimum < 0 && ax.Baseline == ax.Min {
+		return -math.Max(0, mood-ax.Baseline)
+	}
+	return minimum
+}
+
 func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent config.AgentConfig, schema AffectSchema, fromLLM bool, targetEntity string, explicitTarget bool, isNoMem bool, allAgents []config.AgentConfig) {
 	if len(deltas) == 0 {
 		return
@@ -1709,7 +1717,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 			} else if (ax.ID == "excitement" || ax.ID == "joy") && fatigue > 0.65 && d > 0 {
 				d *= math.Max(0.45, 1.0-0.50*(fatigue-0.65))
 			}
-			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]+d, axisAcuteMin(ax), span)
+			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]+d, integratedAcuteMin(ax, curMood), span)
 			state.Mood[ax.ID] = clamp(curMood+d*ax.MoodChargeGain, ax.Min, ax.Max)
 
 			if ax.ID == "relief" && d > 0.0 {
@@ -1768,7 +1776,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 			if fromLLM && moodOffset > 0.12 && d > 0 {
 				d *= 1.0 + 0.5*ax.MoodBiasGain*moodOffset
 			}
-			rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]+d, axisAcuteMin(ax), span)
+			rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]+d, integratedAcuteMin(ax, curM), span)
 			rdata.Mood[ax.ID] = clamp(curM+d*ax.MoodChargeGain, ax.Min, ax.Max)
 			if (ax.ID == "adoration" || ax.ID == "admiration") && d > 0.0 {
 				rDamp := math.Max(0.55, 1.0-0.60*math.Min(1.0, d))
