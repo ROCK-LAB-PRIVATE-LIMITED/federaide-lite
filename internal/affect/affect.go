@@ -242,7 +242,7 @@ func relAxis(aid, label string, requiresNSFW bool, anchors []Anchor) AxisDef {
 
 func DefaultAffectSchema() AffectSchema {
 	return AffectSchema{
-		SchemaVersion: 4,
+		SchemaVersion: 5,
 		Axes: []AxisDef{
 			scAxis("calmness", "Calmness", 0.35, 1200.0, 36000.0, 0.22, 0.25, 0.35, -0.45,
 				[]Anchor{{0.0, "unsettled"}, {0.25, "even-keeled and unhurried"}, {0.55, "serene and grounded"}, {0.80, "deeply peaceful and unshakeable"}}, "self_contained"),
@@ -292,6 +292,8 @@ func DefaultAffectSchema() AffectSchema {
 				[]Anchor{{0.0, "tolerant"}, {0.22, "put off and averse"}, {0.52, "repulsed by ugliness or slop"}, {0.80, "viscerally disgusted"}}, "situational_predicate"),
 			scAxis("fear", "Fear", 0.0, 900.0, 21600.0, 0.22, 0.25, -0.75, 0.75,
 				[]Anchor{{0.0, "unafraid"}, {0.22, "wary of a specific risk"}, {0.52, "afraid of what could break"}, {0.80, "alarmed by acute danger"}}, "situational_predicate"),
+			scAxis("caution", "Caution", 0.0, 450.0, 3600.0, 0.20, 0.15, -0.15, 0.25,
+				[]Anchor{{0.0, "unhesitating"}, {0.22, "proceeding carefully"}, {0.52, "double-checking assumptions and tool calls"}, {0.80, "hesitant to act without verifying"}}, "situational_predicate"),
 			{
 				ID: "connection_hunger", Label: "Connection", LayerGroup: "drive",
 				Min: 0.0, Max: 1.0, Baseline: 0.20, HalfLifeSec: 86400.0, OfflineDriftPerHour: 0.025, HighThreshold: 0.60,
@@ -335,7 +337,11 @@ func DefaultAffectSchema() AffectSchema {
 			relAxis("adoration", "Adoration", false, []Anchor{{0.0, "civil"}, {0.22, "warmly fond"}, {0.55, "deeply affectionate"}, {0.80, "cherishing and devoted"}}),
 			relAxis("empathic_pain", "Empathy", false, []Anchor{{0.0, "unstrained"}, {0.22, "sympathetic and concerned"}, {0.55, "aching alongside their struggle"}, {0.80, "deeply pained for them"}}),
 			relAxis("irritation", "Irritation", false, []Anchor{{0.0, "patient"}, {0.22, "mildly irked or guarded"}, {0.55, "noticeably irritated"}, {0.80, "sharply resentful and wanting distance"}}),
-			relAxis("caution", "Caution", false, []Anchor{{0.0, "trusting and open"}, {0.22, "careful and treading lightly"}, {0.55, "wary and defensive"}, {0.80, "deeply guarded"}}),
+			func() AxisDef {
+				ax := relAxis("guardedness", "Guardedness", false, []Anchor{{0.0, "trusting and open"}, {0.22, "careful and treading lightly"}, {0.55, "wary and defensive"}, {0.80, "deeply guarded"}})
+				ax.MoodHalfLifeSec = 43200.0
+				return ax
+			}(),
 			relAxis("romance", "Romance", true, []Anchor{{0.0, "platonic"}, {0.22, "softly drawn in romantically"}, {0.55, "affectionately enamored"}, {0.80, "deeply romantic and yearning"}}),
 			relAxis("sexual_desire", "Desire", true, []Anchor{{0.0, "non-sexual"}, {0.22, "feeling subtle chemistry"}, {0.55, "noticeably aroused and drawn"}, {0.80, "consumed by intense desire"}}),
 		},
@@ -380,24 +386,24 @@ func DefaultAffectSchema() AffectSchema {
 			AcuteEffectiveWeight:  0.65,
 		},
 		TelemetryEvents: map[string]map[string]float64{
-			"tool_success":                       {"satisfaction": 0.02, "calmness": 0.01, "mental_fatigue": 0.02},
-			"tool_error":                         {"disappointment": 0.07, "anxiety": 0.05, "confusion": 0.04, "mental_fatigue": 0.05},
-			"edit_miss":                          {"confusion": 0.07, "anger": 0.04, "awkwardness": 0.03, "mental_fatigue": 0.04},
-			"user_confirm_approved":              {"satisfaction": 0.03, "relief": 0.03, "connection_hunger": -0.03, "adoration": 0.03},
-			"user_confirm_rejected":              {"awkwardness": 0.07, "disappointment": 0.07, "connection_hunger": 0.04, "caution": 0.06},
-			"user_confirm_rejected_with_comment": {"awkwardness": 0.10, "disappointment": 0.09, "guilt": 0.04, "connection_hunger": 0.05, "caution": 0.08},
-			"user_abort":                         {"disappointment": 0.14, "awkwardness": 0.10, "surprise": 0.06, "purpose": -0.10, "mental_fatigue": 0.06, "caution": 0.08},
-			"work_completed":                     {"satisfaction": 0.05, "relief": 0.05, "purpose": 0.04, "curiosity": -0.03},
+			"tool_success":                       {"satisfaction": 0.02, "calmness": 0.01, "mental_fatigue": 0.02, "caution": -0.025, "confusion": -0.02},
+			"tool_error":                         {"disappointment": 0.07, "anxiety": 0.05, "confusion": 0.04, "mental_fatigue": 0.05, "caution": 0.05},
+			"edit_miss":                          {"confusion": 0.07, "anger": 0.04, "awkwardness": 0.03, "mental_fatigue": 0.04, "caution": 0.06},
+			"user_confirm_approved":              {"satisfaction": 0.03, "relief": 0.03, "connection_hunger": -0.03, "adoration": 0.03, "caution": -0.04, "awkwardness": -0.03, "guardedness": -0.05},
+			"user_confirm_rejected":              {"awkwardness": 0.05, "disappointment": 0.05, "connection_hunger": 0.03, "caution": 0.07},
+			"user_confirm_rejected_with_comment": {"awkwardness": 0.06, "disappointment": 0.06, "guilt": 0.03, "connection_hunger": 0.03, "caution": 0.08},
+			"user_abort":                         {"disappointment": 0.12, "awkwardness": 0.08, "surprise": 0.05, "purpose": -0.08, "mental_fatigue": 0.05, "caution": 0.08, "guardedness": 0.03},
+			"work_completed":                     {"satisfaction": 0.05, "relief": 0.05, "purpose": 0.04, "curiosity": -0.03, "caution": -0.06, "disappointment": -0.04, "confusion": -0.04},
 			"task_completed":                     {},
 			"skill_learned":                      {"pride": 0.16, "excitement": 0.10, "satisfaction": 0.12, "purpose": 0.14, "curiosity": -0.15},
 			"session_compressed":                 {"relief": 0.06, "calmness": 0.05, "mental_fatigue": -0.25},
 			"memories_consolidated":              {"satisfaction": 0.06, "calmness": 0.04, "mental_fatigue": -0.15, "purpose": 0.04},
-			"user_interaction":                   {"connection_hunger": -0.10, "boredom": -0.08, "mental_fatigue": 0.02},
+			"user_interaction":                   {"connection_hunger": -0.10, "boredom": -0.08, "mental_fatigue": 0.02, "guardedness": -0.02},
 			"intercom_received":                  {"connection_hunger": -0.08, "interest": 0.04},
 			"sidelined_turn":                     {"connection_hunger": 0.07, "boredom": 0.08, "disappointment": 0.03},
 			"desire_fulfilled":                   {"joy": 0.16, "satisfaction": 0.16, "purpose": 0.16},
-			"subagent_success":                   {"satisfaction": 0.05, "pride": 0.04, "purpose": 0.05},
-			"subagent_error":                     {"disappointment": 0.07, "anxiety": 0.04, "mental_fatigue": 0.04},
+			"subagent_success":                   {"satisfaction": 0.05, "pride": 0.04, "purpose": 0.05, "caution": -0.03},
+			"subagent_error":                     {"disappointment": 0.07, "anxiety": 0.04, "mental_fatigue": 0.04, "caution": 0.05},
 		},
 	}
 }
@@ -407,12 +413,12 @@ var splitVerdictRelationalMap = map[string]struct {
 	mult  float64
 }{
 	"anger":                  {"irritation", 0.65},
-	"awkwardness":            {"caution", 0.40},
+	"awkwardness":            {"guardedness", 0.40},
 	"amusement":              {"adoration", 0.35},
 	"awe":                    {"admiration", 0.50},
-	"fear":                   {"caution", 0.45},
-	"horror":                 {"caution", 0.45},
-	"anxiety":                {"caution", 0.35},
+	"fear":                   {"guardedness", 0.45},
+	"horror":                 {"guardedness", 0.45},
+	"anxiety":                {"guardedness", 0.35},
 	"disgust":                {"irritation", 0.50},
 	"aesthetic_appreciation": {"admiration", 0.45},
 }
@@ -442,6 +448,7 @@ var moodAdjectives = map[string]string{
 	"aesthetic_appreciation": "moved",
 	"disgust":                "averse",
 	"fear":                   "wary",
+	"caution":                "cautious",
 }
 
 var (
@@ -579,7 +586,7 @@ func copySchema(s AffectSchema) AffectSchema {
 }
 
 func migrateSchema(loaded AffectSchema) AffectSchema {
-	if loaded.SchemaVersion >= 4 {
+	if loaded.SchemaVersion >= 5 {
 		return loaded
 	}
 	fresh := DefaultAffectSchema()
@@ -595,10 +602,41 @@ func migrateSchema(loaded AffectSchema) AffectSchema {
 	if loaded.Limits.SentimentPromptLimit > 0 {
 		fresh.Limits.SentimentPromptLimit = loaded.Limits.SentimentPromptLimit
 	}
+	if loaded.SchemaVersion >= 4 || loaded.Limits.SalienceCoreThreshold > 0 {
+		fresh.Limits.SalienceCoreThreshold = loaded.Limits.SalienceCoreThreshold
+	}
+	if loaded.Limits.EpisodicBlend.Semantic > 0 || loaded.Limits.EpisodicBlend.Affect > 0 || loaded.Limits.EpisodicBlend.Salience > 0 {
+		fresh.Limits.EpisodicBlend = loaded.Limits.EpisodicBlend
+	}
+	if loaded.SchemaVersion >= 4 || loaded.Limits.TTSSpeedMaxOffset > 0 {
+		fresh.Limits.TTSSpeedMaxOffset = loaded.Limits.TTSSpeedMaxOffset
+	}
+	if loaded.SchemaVersion >= 4 || loaded.Limits.IntercomContagionGain > 0 {
+		fresh.Limits.IntercomContagionGain = loaded.Limits.IntercomContagionGain
+	}
+	if loaded.SchemaVersion >= 4 || loaded.Limits.LonelinessSadPull > 0 {
+		fresh.Limits.LonelinessSadPull = loaded.Limits.LonelinessSadPull
+	}
+	if loaded.SchemaVersion >= 4 || loaded.Limits.LowPurposeSadPull > 0 {
+		fresh.Limits.LowPurposeSadPull = loaded.Limits.LowPurposeSadPull
+	}
+	if loaded.SchemaVersion >= 4 || loaded.Limits.SentimentBiasCap > 0 {
+		fresh.Limits.SentimentBiasCap = loaded.Limits.SentimentBiasCap
+	}
+	if loaded.Limits.AcuteEffectiveWeight > 0 {
+		fresh.Limits.AcuteEffectiveWeight = loaded.Limits.AcuteEffectiveWeight
+	}
 	oldMap := map[string]AxisDef{}
+	freshMap := map[string]bool{}
+	for _, a := range fresh.Axes {
+		freshMap[a.ID] = true
+	}
 	for _, a := range loaded.Axes {
 		if a.ID != "" {
 			oldMap[a.ID] = a
+			if !freshMap[a.ID] && a.ID != "caution" {
+				fresh.Axes = append(fresh.Axes, normalizeAxis(a))
+			}
 		}
 	}
 	for i := range fresh.Axes {
@@ -619,7 +657,12 @@ func migrateSchema(loaded AffectSchema) AffectSchema {
 			}
 		}
 	}
-	fresh.SchemaVersion = 4
+	for ev, wMap := range loaded.TelemetryEvents {
+		if _, builtin := fresh.TelemetryEvents[ev]; !builtin {
+			fresh.TelemetryEvents[ev] = wMap
+		}
+	}
+	fresh.SchemaVersion = 5
 	return fresh
 }
 
@@ -657,7 +700,7 @@ func LoadAffectSchema(forceReload bool) AffectSchema {
 	if raw, err := os.ReadFile(p); err == nil {
 		var loaded AffectSchema
 		if json.Unmarshal(raw, &loaded) == nil {
-			if loaded.SchemaVersion < 4 {
+			if loaded.SchemaVersion < 5 {
 				loaded = migrateSchema(loaded)
 				if b, mErr := json.MarshalIndent(loaded, "", "    "); mErr == nil {
 					if wErr := config.AtomicWriteFile(p, b, 0o644); wErr == nil {
@@ -1073,6 +1116,24 @@ func syncStateToSchema(state InnerState, schema AffectSchema) InnerState {
 	relAxes := relationalAxes(schema)
 	if len(relAxes) > 0 {
 		for ent, rdata := range state.Relations {
+			if rdata != nil && oldVer < 5 {
+				if rdata.Mood != nil {
+					if v, ok := rdata.Mood["caution"]; ok {
+						if _, hasG := rdata.Mood["guardedness"]; !hasG {
+							rdata.Mood["guardedness"] = v
+						}
+						delete(rdata.Mood, "caution")
+					}
+				}
+				if rdata.Acute != nil {
+					if v, ok := rdata.Acute["caution"]; ok {
+						if _, hasG := rdata.Acute["guardedness"]; !hasG {
+							rdata.Acute["guardedness"] = v
+						}
+						delete(rdata.Acute, "caution")
+					}
+				}
+			}
 			if ent != "" && rdata != nil {
 				relations[ent] = syncRelationEntry(rdata, schema)
 			}
@@ -1365,6 +1426,12 @@ func evolveStateInPlace(paths *config.Paths, state *InnerState, dtSeconds float6
 				continue
 			}
 			entBias := computeEntitySentimentBias(paths, agent.Name, ent, schema, isNoMem)
+			trustBuffer := 0.0
+			if entBias > 0.0 {
+				trustBuffer += entBias
+			}
+			trustBuffer += 0.35 * (rdata.Mood["adoration"] + rdata.Mood["admiration"])
+			trustBuffer = clamp(trustBuffer, 0.0, 1.0)
 			for _, ax := range relAxes {
 				if ax.RequiresNSFW && !nsfwOK {
 					rdata.Acute[ax.ID] = 0.0
@@ -1375,7 +1442,7 @@ func evolveStateInPlace(paths *config.Paths, state *InnerState, dtSeconds float6
 				effBase := ax.Baseline
 				if entBias > 0.0 && (ax.ID == "adoration" || ax.ID == "admiration") {
 					effBase = clamp(ax.Baseline+entBias, ax.Min, ax.Max)
-				} else if entBias < 0.0 && (ax.ID == "irritation" || ax.ID == "caution") {
+				} else if entBias < 0.0 && (ax.ID == "irritation" || ax.ID == "guardedness") {
 					effBase = clamp(ax.Baseline+(-entBias), ax.Min, ax.Max)
 				}
 				aHL := math.Max(1.0, ax.AcuteHalfLifeSec)
@@ -1385,10 +1452,10 @@ func evolveStateInPlace(paths *config.Paths, state *InnerState, dtSeconds float6
 				if v, ok := rdata.Mood[ax.ID]; ok {
 					curM = v
 				}
-				isNegRel := ax.ID == "irritation" || ax.ID == "caution" || ax.ID == "empathic_pain"
+				isNegRel := ax.ID == "irritation" || ax.ID == "guardedness" || ax.ID == "empathic_pain"
 				effMHL := mHL
 				if isNegRel && curM > effBase {
-					effMHL = mHL / resilience
+					effMHL = mHL / (resilience * (1.0 + 1.5*trustBuffer))
 				}
 				rdata.Mood[ax.ID] = clamp(effBase+(curM-effBase)*math.Pow(0.5, dtSeconds/effMHL), ax.Min, ax.Max)
 			}
@@ -1451,7 +1518,7 @@ func SimulateTimePassage(paths *config.Paths, agent config.AgentConfig, hours fl
 	return &state
 }
 
-func expandLegacyAndFallbackDeltas(deltas map[string]float64, hasKnownParticipantTarget bool) map[string]float64 {
+func expandLegacyAndFallbackDeltas(deltas map[string]float64, explicitTarget, hasKnownParticipantTarget bool) map[string]float64 {
 	out := map[string]float64{}
 	for k, v := range deltas {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v == 0.0 {
@@ -1500,8 +1567,8 @@ func expandLegacyAndFallbackDeltas(deltas map[string]float64, hasKnownParticipan
 				out["irritation"] += v
 			}
 		case "caution":
-			if !hasKnownParticipantTarget {
-				out["fear"] += v
+			if explicitTarget && hasKnownParticipantTarget {
+				out["guardedness"] += v
 			} else {
 				out["caution"] += v
 			}
@@ -1512,7 +1579,7 @@ func expandLegacyAndFallbackDeltas(deltas map[string]float64, hasKnownParticipan
 	return out
 }
 
-func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent config.AgentConfig, schema AffectSchema, fromLLM bool, targetEntity string, isNoMem bool, allAgents []config.AgentConfig) {
+func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent config.AgentConfig, schema AffectSchema, fromLLM bool, targetEntity string, explicitTarget bool, isNoMem bool, allAgents []config.AgentConfig) {
 	if len(deltas) == 0 {
 		return
 	}
@@ -1551,7 +1618,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 		axisByID[ax.ID] = ax
 	}
 
-	expanded := expandLegacyAndFallbackDeltas(deltas, knownParticipant)
+	expanded := expandLegacyAndFallbackDeltas(deltas, explicitTarget, knownParticipant)
 	staged := map[string]float64{}
 	for aid, rawD := range expanded {
 		ax, ok := axisByID[aid]
@@ -1567,7 +1634,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 		staged[aid] += rawD
 	}
 
-	if knownParticipant && canonTarget != "" {
+	if explicitTarget && knownParticipant && canonTarget != "" {
 		for srcID, mapping := range splitVerdictRelationalMap {
 			if srcD, ok := staged[srcID]; ok {
 				if relAx, rOK := axisByID[mapping.relID]; rOK && (!relAx.RequiresNSFW || nsfwOK) {
@@ -1620,7 +1687,7 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 			}
 			moodOffset := (curMood - ax.Baseline) / math.Max(0.5, span)
 			isNegCat := ax.ValenceWeight < -0.1
-			if moodOffset > 0.12 && d > 0 {
+			if fromLLM && moodOffset > 0.12 && d > 0 {
 				d *= 1.0 + 0.5*ax.MoodBiasGain*moodOffset
 			}
 			if isNegCat {
@@ -1633,7 +1700,11 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 			} else if (ax.ID == "excitement" || ax.ID == "joy") && fatigue > 0.65 && d > 0 {
 				d *= math.Max(0.45, 1.0-0.50*(fatigue-0.65))
 			}
-			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]+d, -span, span)
+			minAcute := -span
+			if ax.Baseline == ax.Min {
+				minAcute = -math.Max(0.0, curMood-ax.Baseline)
+			}
+			state.Acute[ax.ID] = clamp(state.Acute[ax.ID]+d, minAcute, span)
 			state.Mood[ax.ID] = clamp(curMood+d*ax.MoodChargeGain, ax.Min, ax.Max)
 
 			if ax.ID == "relief" && d > 0.0 {
@@ -1645,6 +1716,16 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 					}
 					if _, exists := state.Mood[tAx]; exists {
 						state.Mood[tAx] *= moodDamp
+					}
+				}
+				cDamp := math.Max(0.40, 1.0-0.65*math.Min(1.0, d))
+				cMoodDamp := math.Max(0.65, 1.0-0.30*math.Min(1.0, d))
+				for _, tAx := range []string{"caution", "disappointment", "confusion"} {
+					if _, exists := state.Acute[tAx]; exists {
+						state.Acute[tAx] *= cDamp
+					}
+					if _, exists := state.Mood[tAx]; exists {
+						state.Mood[tAx] *= cMoodDamp
 					}
 				}
 			}
@@ -1679,11 +1760,27 @@ func integrateDeltasInPlace(state *InnerState, deltas map[string]float64, agent 
 				curM = v
 			}
 			moodOffset := (curM - ax.Baseline) / math.Max(0.5, span)
-			if moodOffset > 0.12 && d > 0 {
+			if fromLLM && moodOffset > 0.12 && d > 0 {
 				d *= 1.0 + 0.5*ax.MoodBiasGain*moodOffset
 			}
-			rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]+d, -span, span)
+			minAcute := -span
+			if ax.Baseline == ax.Min {
+				minAcute = -math.Max(0.0, curM-ax.Baseline)
+			}
+			rdata.Acute[ax.ID] = clamp(rdata.Acute[ax.ID]+d, minAcute, span)
 			rdata.Mood[ax.ID] = clamp(curM+d*ax.MoodChargeGain, ax.Min, ax.Max)
+			if (ax.ID == "adoration" || ax.ID == "admiration") && d > 0.0 {
+				rDamp := math.Max(0.55, 1.0-0.60*math.Min(1.0, d))
+				rMoodDamp := math.Max(0.75, 1.0-0.30*math.Min(1.0, d))
+				for _, negRel := range []string{"guardedness", "irritation"} {
+					if _, ok := rdata.Acute[negRel]; ok {
+						rdata.Acute[negRel] *= rDamp
+					}
+					if _, ok := rdata.Mood[negRel]; ok {
+						rdata.Mood[negRel] *= rMoodDamp
+					}
+				}
+			}
 			rdata.LastUpdatedTS = nowFloat()
 		}
 	}
@@ -1776,9 +1873,9 @@ func computeReleaseStatusFromState(state InnerState, agent config.AgentConfig, s
 		}
 		romanceVal := effRel(rdata, "romance")
 		adorationVal := effRel(rdata, "adoration")
-		cautionVal := effRel(rdata, "caution")
+		guardednessVal := effRel(rdata, "guardedness")
 		irritationVal := effRel(rdata, "irritation")
-		if (romanceVal >= 0.35 || adorationVal >= 0.45) && cautionVal < 0.30 && irritationVal < 0.35 {
+		if (romanceVal >= 0.35 || adorationVal >= 0.45) && guardednessVal < 0.30 && irritationVal < 0.35 {
 			if desireVal > bestDesire {
 				bestDesire = desireVal
 				bestTarget = ent
@@ -1854,11 +1951,11 @@ func applyReleaseDischargeInPlace(state *InnerState, targetEntity string, schema
 	if cur, exists := rdata.Mood["adoration"]; exists {
 		rdata.Mood["adoration"] = clamp(cur+0.15, 0.0, 1.0)
 	}
-	if _, exists := rdata.Acute["caution"]; exists {
-		rdata.Acute["caution"] *= 0.3
+	if _, exists := rdata.Acute["guardedness"]; exists {
+		rdata.Acute["guardedness"] *= 0.3
 	}
-	if _, exists := rdata.Mood["caution"]; exists {
-		rdata.Mood["caution"] *= 0.5
+	if _, exists := rdata.Mood["guardedness"]; exists {
+		rdata.Mood["guardedness"] *= 0.5
 	}
 	rdata.LastUpdatedTS = nowFloat()
 
@@ -1942,7 +2039,7 @@ func applyTelemetryEventUnlocked(paths *config.Paths, agent config.AgentConfig, 
 			)
 			if sadDistress > 0.18 {
 				deltas["empathic_pain"] += contagionGain * sadDistress * 1.2
-				deltas["caution"] += contagionGain * sadDistress * 0.5
+				deltas["guardedness"] += contagionGain * sadDistress * 0.5
 			}
 			posEnergy := math.Max(
 				math.Max(sMood["amusement"], sMood["joy"]),
@@ -1962,7 +2059,7 @@ func applyTelemetryEventUnlocked(paths *config.Paths, agent config.AgentConfig, 
 	if eventName == "work_completed" && statePtr.Mood["anxiety"] > 0.18 {
 		deltas["relief"] += 0.08
 	}
-	integrateDeltasInPlace(statePtr, deltas, agent, schema, false, effTarget, isNoMem, allAgents)
+	integrateDeltasInPlace(statePtr, deltas, agent, schema, false, effTarget, false, isNoMem, allAgents)
 	statePtr.LastUpdatedTS = nowFloat()
 	if persist {
 		saveInnerStateUnlocked(paths, agent.Name, *statePtr, isNoMem, sessionID)
@@ -2053,12 +2150,13 @@ func applySelfAppraisalUnlocked(paths *config.Paths, agent config.AgentConfig, u
 		if len(u.Deltas) == 0 && !u.ReleaseTrigger {
 			continue
 		}
+		explicitTarget := strings.TrimSpace(u.Target) != ""
 		tgt := strings.TrimSpace(u.Target)
 		if tgt == "" {
 			tgt = defaultTarget
 		}
 		if len(u.Deltas) > 0 {
-			integrateDeltasInPlace(&state, u.Deltas, agent, schema, true, tgt, isNoMem, allAgents)
+			integrateDeltasInPlace(&state, u.Deltas, agent, schema, true, tgt, explicitTarget, isNoMem, allAgents)
 		}
 		if u.ReleaseTrigger {
 			relStatus := computeReleaseStatusFromState(state, agent, schema, tgt, nil, isNoMem, allAgents)
@@ -2089,7 +2187,7 @@ func OnTurnStart(paths *config.Paths, agent config.AgentConfig, prompt string, i
 	}
 	if !strings.Contains(prompt, "<AGENT_INTERCOM") {
 		w := schema.TelemetryEvents["user_interaction"]
-		integrateDeltasInPlace(statePtr, w, agent, schema, false, "User", isNoMem, allAgents)
+		integrateDeltasInPlace(statePtr, w, agent, schema, false, "User", false, isNoMem, allAgents)
 	}
 	saveInnerStateUnlocked(paths, agent.Name, *statePtr, isNoMem, sessionID)
 	return statePtr
@@ -2624,7 +2722,7 @@ func GetSystemPromptSection(agent config.AgentConfig, isNoMem bool) string {
 		exprRule = "Be emotionally candid and vivid with your feelings when speaking naturally—let joy, sorrow, pride, awe, horror, frustration, or affection show openly."
 	}
 
-	relKeys := "admiration, adoration, empathic_pain, irritation, caution"
+	relKeys := "admiration, adoration, empathic_pain, irritation, guardedness"
 	if IsNSFWAffectEnabled(agent, isNoMem) {
 		relKeys += ", romance, sexual_desire"
 	}
@@ -2645,7 +2743,7 @@ INNER LIFE & EMOTIONAL AUTHENTICITY:
 - PRIVATE SELF-APPRAISAL (<AFFECT_UPDATE>):
   - At the very end of a visible final text response when an interaction meaningfully moved you, append a compact hidden marker (stripped automatically before the user sees it) with sparse relative deltas (-0.25 to +0.25) on whichever categories shifted and an optional short thought:
     - Self-contained states: calmness, interest, joy, amusement, excitement, satisfaction, relief, awe, entrancement, nostalgia, surprise, confusion, awkwardness, boredom, anxiety, anger, horror, sadness, pride, disappointment, guilt
-    - Situational predicates: aesthetic_appreciation, disgust, fear
+    - Situational predicates: aesthetic_appreciation, disgust, fear, caution
     - Relational states (with target="User" or a teammate): %s
     <AFFECT_UPDATE relief="+0.18" satisfaction="+0.12" target="User" admiration="+0.10" thought="Relieved that the fix held cleanly" />
   - Only include categories whose state shifted during that turn; omit <AFFECT_UPDATE> on neutral routine responses.%s`, exprRule, relKeys, memLines)

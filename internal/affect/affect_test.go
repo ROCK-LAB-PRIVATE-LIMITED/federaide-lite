@@ -19,6 +19,9 @@
 package affect
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,5 +103,141 @@ func TestTurnsGradientAndTimeEvolution(t *testing.T) {
 	tag := FormatIntercomTag("Rita", ag, "Hi", snap, false)
 	if !strings.Contains(tag, `mood="`) {
 		t.Fatalf("expected mood attribute on intercom tag: %s", tag)
+	}
+}
+
+func TestToolFailuresAndRejectionsStayOffRelationalGuardedness(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	paths := config.NewPaths(tmp)
+	paths.SetTeamDir(filepath.Join(tmp, "team"))
+
+	ag := config.DefaultAgentConfig("Rita")
+	all := []config.AgentConfig{ag}
+
+	ApplyTelemetryEvent(paths, ag, "tool_error", 1.0, true, false, "sess_r1", nil, "", all)
+	ApplyTelemetryEvent(paths, ag, "edit_miss", 1.0, true, false, "sess_r1", nil, "", all)
+	ApplyTelemetryEvent(paths, ag, "user_confirm_rejected", 1.0, true, false, "sess_r1", nil, "User", all)
+	ApplyTelemetryEvent(paths, ag, "user_confirm_rejected_with_comment", 1.0, true, false, "sess_r1", nil, "User", all)
+
+	// Untargeted anxiety/caution/awkwardness from LLM must stay global and not leak into Relations["User"].
+	OnTurnComplete(paths, ag, []AffectUpdate{{
+		Deltas: map[string]float64{"anxiety": 0.25, "caution": 0.20, "awkwardness": 0.15},
+	}}, false, false, "User", false, "sess_r1", all)
+
+	st := LoadInnerState(paths, ag.Name, false, "sess_r1")
+	if st.Acute["caution"] <= 0.20 || st.Mood["caution"] <= 0 {
+		t.Fatalf("expected global situational caution to rise, got acute=%v mood=%v", st.Acute["caution"], st.Mood["caution"])
+	}
+	if rel := st.Relations["User"]; rel != nil && (rel.Acute["guardedness"] != 0 || rel.Mood["guardedness"] != 0) {
+		t.Fatalf("expected User relational guardedness to stay 0, got acute=%v mood=%v", rel.Acute["guardedness"], rel.Mood["guardedness"])
+	}
+
+	// Explicit target="User" caution/guardedness does affect Relations["User"].guardedness.
+	OnTurnComplete(paths, ag, []AffectUpdate{{
+		Target: "User",
+		Deltas: map[string]float64{"caution": 0.25},
+	}}, false, false, "User", false, "sess_r1", all)
+	st = LoadInnerState(paths, ag.Name, false, "sess_r1")
+	rel := st.Relations["User"]
+	if rel == nil || rel.Acute["guardedness"] <= 0 || rel.Mood["guardedness"] <= 0 {
+		t.Fatalf("expected explicit targeted caution to raise User guardedness, got %+v", rel)
+	}
+
+	prevCaution := st.Acute["caution"]
+	prevGuard := rel.Acute["guardedness"]
+	ApplyTelemetryEvent(paths, ag, "user_confirm_approved", 1.0, true, false, "sess_r1", nil, "User", all)
+	ApplyTelemetryEvent(paths, ag, "tool_success", 1.0, true, false, "sess_r1", nil, "", all)
+	ApplyTelemetryEvent(paths, ag, "work_completed", 1.0, true, false, "sess_r1", nil, "", all)
+
+	st = LoadInnerState(paths, ag.Name, false, "sess_r1")
+	if st.Acute["caution"] >= prevCaution {
+		t.Fatalf("expected situational caution to recover after approval/success: before=%v after=%v", prevCaution, st.Acute["caution"])
+	}
+	if st.Relations["User"].Acute["guardedness"] >= prevGuard {
+		t.Fatalf("expected User guardedness to recover after approval: before=%v after=%v", prevGuard, st.Relations["User"].Acute["guardedness"])
+	}
+
+	// Repeated successes at zero must never create negative acute debt.
+	for range 10 {
+		ApplyTelemetryEvent(paths, ag, "tool_success", 1.0, true, false, "sess_r1", nil, "", all)
+		ApplyTelemetryEvent(paths, ag, "user_interaction", 1.0, true, false, "sess_r1", nil, "User", all)
+	}
+	st = LoadInnerState(paths, ag.Name, false, "sess_r1")
+	if st.Acute["caution"] < 0 || st.Relations["User"].Acute["guardedness"] < 0 {
+		t.Fatalf("negative acute debt formed: caution=%v guardedness=%v", st.Acute["caution"], st.Relations["User"].Acute["guardedness"])
+	}
+}
+
+func TestSchemaV4ToV5Migration(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	paths := config.NewPaths(tmp)
+	paths.SetTeamDir(filepath.Join(tmp, "team"))
+
+	v4Schema := map[string]any{
+		"schema_version": 4,
+		"axes": []map[string]any{
+			{"id": "caution", "label": "Caution", "layer_group": "relational", "min": 0.0, "max": 1.0, "baseline": 0.0},
+			{"id": "curiosity", "label": "Curiosity", "layer_group": "drive", "min": 0.0, "max": 1.0, "baseline": 0.55},
+		},
+		"limits": map[string]any{"max_acute_delta_per_turn": 0.35, "salience_core_threshold": 0.35},
+		"telemetry_events": map[string]any{
+			"user_confirm_rejected": map[string]float64{"caution": 0.06},
+		},
+	}
+	b, _ := json.MarshalIndent(v4Schema, "", "  ")
+	if err := config.AtomicWriteFile(filepath.Join(config.SysDir(), "affect_schema.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	schema := LoadAffectSchema(true)
+	if schema.SchemaVersion != 5 {
+		t.Fatalf("expected migrated schema version 5, got %d", schema.SchemaVersion)
+	}
+	var hasGlobalCaution, hasGuardedness bool
+	for _, ax := range schema.Axes {
+		if ax.ID == "caution" && ax.LayerGroup == "situational_predicate" {
+			hasGlobalCaution = true
+		}
+		if ax.ID == "guardedness" && ax.LayerGroup == "relational" {
+			hasGuardedness = true
+		}
+		if ax.ID == "curiosity" && ax.Baseline != 0.55 {
+			t.Fatalf("expected custom drive baseline preserved, got %v", ax.Baseline)
+		}
+	}
+	if !hasGlobalCaution || !hasGuardedness {
+		t.Fatalf("missing migrated axes: globalCaution=%v guardedness=%v", hasGlobalCaution, hasGuardedness)
+	}
+	if schema.TelemetryEvents["user_confirm_rejected"]["guardedness"] != 0 {
+		t.Fatalf("expected v5 telemetry without relational guardedness")
+	}
+
+	ag := config.DefaultAgentConfig("Rita")
+	memDir := filepath.Join(paths.AgentsDir(), "memory", config.SafeAgentName(ag.Name))
+	_ = os.MkdirAll(memDir, 0o755)
+	v4State := map[string]any{
+		"schema_version":  4,
+		"last_updated_ts": 1.0,
+		"relations": map[string]any{
+			"User": map[string]any{
+				"last_updated_ts": 1.0,
+				"acute":           map[string]float64{"caution": 0.20},
+				"mood":            map[string]float64{"caution": 0.45},
+			},
+		},
+	}
+	sb, _ := json.MarshalIndent(v4State, "", "  ")
+	if err := config.AtomicWriteFile(filepath.Join(memDir, "INNER_STATE.json"), sb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := LoadInnerState(paths, ag.Name, false, "sess_mig")
+	rel := st.Relations["User"]
+	if rel == nil || rel.Mood["guardedness"] != 0.45 || rel.Acute["guardedness"] != 0.20 {
+		t.Fatalf("expected User caution migrated to guardedness, got %+v", rel)
+	}
+	if _, stillOld := rel.Mood["caution"]; stillOld {
+		t.Fatalf("expected old relational caution key removed")
 	}
 }
