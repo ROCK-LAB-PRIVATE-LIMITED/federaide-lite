@@ -67,7 +67,7 @@ type Hooks interface {
 	OnToolResult(agentName, color, toolName, summary string)
 	OnToolError(agentName, color, toolName, errMsg string)
 	ConfirmToolExecution(ctx context.Context, agentName, toolName string, args map[string]any) (approved bool, comment string)
-	RequestClarification(ctx context.Context, agentName string, options []string) string
+	RequestClarification(ctx context.Context, agentName, question string, options []string) string
 	RequestTerminalInput(ctx context.Context, agentName, command, sessionID, promptText string, isSecret bool) (action string, input string)
 	ConfirmTeamDispatch(ctx context.Context, senderTeam, instruction string, attachments []string) bool
 }
@@ -103,10 +103,76 @@ func BuildToolRegistry(
 	sm *session.SessionManager,
 	am *session.AgentManager,
 	hooks Hooks,
+	runtimes ...TerminalRuntime,
 ) *ToolRegistry {
 	reg := &ToolRegistry{
 		entries: map[string]ToolEntry{},
 	}
+	var terminalRuntime TerminalRuntime
+	if len(runtimes) > 0 {
+		terminalRuntime = runtimes[0]
+	}
+	if sm != nil {
+		sm = sm.Scope()
+	}
+	owner := tools.TerminalOwner{Team: paths.TeamDir(), Agent: agent.Name}
+	if sm != nil {
+		owner.Conversation = sm.CurrentSessionID()
+	}
+	checkTerminal := func(name string) (bool, bool) {
+		if sm != nil && !sm.IsCurrent() {
+			return false, false
+		}
+		current, currentMode := agent, mode
+		if terminalRuntime.Mode != nil {
+			currentMode = terminalRuntime.Mode()
+			if am != nil {
+				var ok bool
+				current, ok = am.GetAgent(agent.Name)
+				if !ok {
+					return false, false
+				}
+			}
+		}
+		return terminalPolicy(current, currentMode, name)
+	}
+	registerTerminal := func(def llm.ToolDefinition, validate func(map[string]any) string, mutates func(map[string]any) bool, execute func(context.Context, map[string]any) string) {
+		name := def.Function.Name
+		allowed, _ := terminalPolicy(agent, mode, name)
+		reg.entries[name] = ToolEntry{Def: def, BoundToLLM: allowed, Execute: func(ctx context.Context, args map[string]any) string {
+			if !allowed || ctx.Err() != nil {
+				return terminalPermissionError()
+			}
+			if reason := validate(args); reason != "" {
+				return reason
+			}
+			live, confirm := checkTerminal(name)
+			if !live {
+				return terminalPermissionError()
+			}
+			ctx = terminalContext(ctx, owner)
+			approved := false
+			if confirm && mutates(args) {
+				entry := ToolEntry{Def: def}
+				if reason := entry.confirm(ctx, hooks, agent.Name, args, paths.WorkspaceDir()); reason != "" {
+					return reason
+				}
+				approved = true
+			}
+			authorize := func() bool {
+				live, confirm := checkTerminal(name)
+				return ctx.Err() == nil && live && (!confirm || !mutates(args) || approved)
+			}
+			if !authorize() {
+				return terminalPermissionError()
+			}
+			return execute(tools.WithTerminalAuthorization(ctx, authorize), args)
+		}}
+		if allowed {
+			reg.llmDefs = append(reg.llmDefs, def)
+		}
+	}
+
 	terminalDescription := "Executes a shell command in a PTY in the workspace root with live output streaming. If the command stalls for timeout_seconds (default 600s) or prompts for input, it pauses and returns a Session ID so you can respond, wait with a custom timeout_seconds, or defer to the user via resume_terminal_command."
 	if runtime.GOOS == "windows" {
 		terminalDescription += " " + i18n.T("terminal_windows_shell_syntax", "On Windows this tool runs commands in cmd.exe. Use Command Prompt syntax, or explicitly invoke PowerShell if needed.")
@@ -182,21 +248,28 @@ func BuildToolRegistry(
 				Type: "function",
 				Function: llm.FunctionDefinition{
 					Name:        "get_user_clarification",
-					Description: "Pause execution and ask the user for clarification or a choice. Returns the user's typed response or selected option.",
+					Description: "Pause execution and show the user a question and optional choices. Returns the user's typed response or selected option.",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
+							"question": map[string]any{"type": "string", "description": "The question to show the user."},
 							"options": map[string]any{
 								"type":  "array",
 								"items": map[string]any{"type": "string"},
 							},
 						},
+						"required": []string{"question"},
 					},
 				},
 			},
 			fn: func(ctx context.Context, args map[string]any) string {
 				if hooks == nil {
 					return "Error: User interface not available for clarification."
+				}
+				question, _ := args["question"].(string)
+				question = strings.TrimSpace(question)
+				if question == "" {
+					return i18n.T("clarification_question_required", "Error: Provide a question for the user.")
 				}
 				var opts []string
 				if rawOpts, ok := args["options"].([]any); ok {
@@ -206,7 +279,7 @@ func BuildToolRegistry(
 						}
 					}
 				}
-				return hooks.RequestClarification(ctx, agent.Name, opts)
+				return hooks.RequestClarification(ctx, agent.Name, question, opts)
 			},
 		},
 		{
@@ -518,7 +591,7 @@ func BuildToolRegistry(
 						provider.UseBackup = current.UseBackup
 					}
 				}
-				return workers.dispatch(ctx, args, paths.WorkspaceDir(), provider, client, pacer, reg, hooks, logForAgent)
+				return workers.dispatch(terminalContext(ctx, owner), args, paths.WorkspaceDir(), provider, client, pacer, reg, hooks, logForAgent)
 			},
 		},
 		{
@@ -706,9 +779,6 @@ func BuildToolRegistry(
 			},
 			highPriv: true,
 			exec: func(ctx context.Context, args map[string]any) string {
-				if errMsg := validateRunTerminalArgs(args); errMsg != "" {
-					return errMsg
-				}
 				cmdStr, _ := args["command"].(string)
 				timeout, _ := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds)
 				return tools.RunTerminalCommandWithTimeout(ctx, paths.WorkspaceDir(), paths.TeamDir(), cmdStr, timeout, logForAgent, terminalChanges("run_terminal_command"))
@@ -815,10 +885,14 @@ func BuildToolRegistry(
 			continue
 		}
 		bCopy := b
+		if bCopy.def.Function.Name == "run_terminal_command" {
+			registerTerminal(bCopy.def, validateRunTerminalArgs, func(map[string]any) bool { return true }, bCopy.exec)
+			continue
+		}
 		registerCandidate(bCopy.def.Function.Name, bCopy.def, bCopy.highPriv, bCopy.exec)
 	}
 
-	// Register resume_terminal_command mirroring run_terminal_command authorization (no extra confirmation prompt)
+	// Resume is read-only only when explicitly waiting.
 	resumeDef := llm.ToolDefinition{
 		Type: "function",
 		Function: llm.FunctionDefinition{
@@ -842,44 +916,53 @@ func BuildToolRegistry(
 			},
 		},
 	}
-	if agent.ToolPermission("run_terminal_command") == config.ToolDisabled || agent.ToolPermission("resume_terminal_command") == config.ToolDisabled {
-		reg.entries["resume_terminal_command"] = ToolEntry{
-			Def:        resumeDef,
-			BoundToLLM: false,
-			Execute: func(_ context.Context, _ map[string]any) string {
-				return "Error: Tool 'resume_terminal_command' is unauthorized for this agent."
-			},
+	registerTerminal(resumeDef, validateResumeTerminalArgs, func(args map[string]any) bool {
+		wait, _ := strictArgBool(args, "wait_only", false)
+		return !wait
+	}, func(ctx context.Context, args map[string]any) string {
+		sid, _ := args["session_id"].(string)
+		sid = strings.TrimSpace(sid)
+		inp, _ := args["input"].(string)
+		appendNL, _ := strictArgBool(args, "append_newline", true)
+		sendEOF, _ := strictArgBool(args, "send_eof", false)
+		waitOnly, _ := strictArgBool(args, "wait_only", false)
+		askUser, _ := strictArgBool(args, "ask_user", false)
+		userPrompt, _ := args["prompt"].(string)
+		isSecret, _ := strictArgBool(args, "is_secret", false)
+		terminate, _ := strictArgBool(args, "terminate", false)
+		timeout, _ := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds)
+		var onPrompt tools.TerminalPromptCallback
+		if hooks != nil {
+			onPrompt = func(sessionID, command, promptTail string, sec bool) (string, string) {
+				return hooks.RequestTerminalInput(ctx, agent.Name, command, sessionID, promptTail, sec)
+			}
 		}
-	} else if mode != ModeSafe || agent.ToolPermission("run_terminal_command") == config.ToolSafe {
-		reg.entries["resume_terminal_command"] = ToolEntry{
-			Def:                  resumeDef,
-			BoundToLLM:           true,
-			RequiresConfirmation: false,
-			Execute: func(ctx context.Context, args map[string]any) string {
-				if errMsg := validateResumeTerminalArgs(args); errMsg != "" {
-					return errMsg
+		return tools.ResumeTerminalCommand(ctx, sid, inp, appendNL, sendEOF, waitOnly, askUser, userPrompt, isSecret, terminate, timeout, logForAgent, onPrompt, terminalChanges("resume_terminal_command"))
+	})
+	if terminalRuntime.Notify != nil {
+		registerTerminal(backgroundJobDefinition(), func(args map[string]any) string {
+			if !validateBackgroundJobArgs(args) {
+				return i18n.T("background_job_invalid", "Error: Specify one background job action and only its required arguments.")
+			}
+			return ""
+		}, func(args map[string]any) bool { return args["action"] != "logs" && args["action"] != "status" }, func(ctx context.Context, args map[string]any) string {
+			action := args["action"].(string)
+			if action == "start" {
+				id, err := tools.StartBackgroundJob(ctx, paths.WorkspaceDir(), paths.TeamDir(), args["command"].(string), terminalRuntime.Notify)
+				if err != nil {
+					return i18n.Tf("background_job_start_failed", "Error starting background job: %v", err)
 				}
-				sid, _ := args["session_id"].(string)
-				sid = strings.TrimSpace(sid)
-				inp, _ := args["input"].(string)
-				appendNL, _ := strictArgBool(args, "append_newline", true)
-				sendEOF, _ := strictArgBool(args, "send_eof", false)
-				waitOnly, _ := strictArgBool(args, "wait_only", false)
-				askUser, _ := strictArgBool(args, "ask_user", false)
-				userPrompt, _ := args["prompt"].(string)
-				isSecret, _ := strictArgBool(args, "is_secret", false)
-				terminate, _ := strictArgBool(args, "terminate", false)
-				timeout, _ := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds)
-				var onPrompt tools.TerminalPromptCallback
-				if hooks != nil {
-					onPrompt = func(sessionID, command, promptTail string, sec bool) (string, string) {
-						return hooks.RequestTerminalInput(ctx, agent.Name, command, sessionID, promptTail, sec)
-					}
+				return i18n.Tf("background_job_started", "Background job %s started.", id)
+			}
+			var prompt tools.TerminalPromptCallback
+			if hooks != nil {
+				prompt = func(id, command, tail string, secret bool) (string, string) {
+					return hooks.RequestTerminalInput(ctx, agent.Name, command, id, tail, secret)
 				}
-				return tools.ResumeTerminalCommand(ctx, sid, inp, appendNL, sendEOF, waitOnly, askUser, userPrompt, isSecret, terminate, timeout, logForAgent, onPrompt, terminalChanges("resume_terminal_command"))
-			},
-		}
-		reg.llmDefs = append(reg.llmDefs, resumeDef)
+			}
+			input, _ := args["input"].(string)
+			return tools.ControlBackgroundJob(ctx, args["job_id"].(string), action, input, prompt)
+		})
 	}
 
 	// 3. MCP tools (high-priv)
@@ -995,16 +1078,17 @@ type RunResult struct {
 }
 
 type Runner struct {
-	paths    *config.Paths
-	db       *store.DB
-	keystore *config.Keystore
-	client   *llm.Client
-	pacer    *llm.Pacer
-	mcpMgr   *mcp.Manager
-	mem      *memory.Engine
-	sm       *session.SessionManager
-	am       *session.AgentManager
-	hooks    Hooks
+	paths           *config.Paths
+	db              *store.DB
+	keystore        *config.Keystore
+	client          *llm.Client
+	pacer           *llm.Pacer
+	mcpMgr          *mcp.Manager
+	mem             *memory.Engine
+	sm              *session.SessionManager
+	am              *session.AgentManager
+	hooks           Hooks
+	terminalRuntime TerminalRuntime
 }
 
 func NewRunner(
@@ -1040,6 +1124,12 @@ func (r *Runner) ForSession(sm *session.SessionManager) *Runner {
 	scoped := *r
 	scoped.sm = sm
 	scoped.hooks = ScopeHooks(r.hooks, sm)
+	return &scoped
+}
+
+func (r *Runner) WithTerminalRuntime(runtime TerminalRuntime) *Runner {
+	scoped := *r
+	scoped.terminalRuntime = runtime
 	return &scoped
 }
 
@@ -1082,7 +1172,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 		defer r.hooks.OnTurnEnd(agent.Name)
 	}
 
-	reg := BuildToolRegistry(r.paths, r.keystore, r.client, r.pacer, r.mem, agent, mode, r.mcpMgr, r.db, r.sm, r.am, r.hooks)
+	reg := BuildToolRegistry(r.paths, r.keystore, r.client, r.pacer, r.mem, agent, mode, r.mcpMgr, r.db, r.sm, r.am, r.hooks, r.terminalRuntime)
 	isNoMem := r.sm.IsNoMemory()
 	emotionsActive := affect.IsAgentEmotionsEnabled(agent, isNoMem)
 	var allAgents []config.AgentConfig
@@ -1966,12 +2056,16 @@ func validateResumeTerminalArgs(args map[string]any) string {
 	sendEOF, _ := strictArgBool(args, "send_eof", false)
 	terminate, _ := strictArgBool(args, "terminate", false)
 	inp, _ := args["input"].(string)
-	if askUser && (inp != "" || waitOnly || sendEOF || terminate) {
-		return "Error: Invalid combination: when 'ask_user=true', do not also pass 'input', 'wait_only', 'send_eof', or 'terminate'. Re-call cleanly."
+	actions := 0
+	for _, active := range []bool{askUser, waitOnly, sendEOF, terminate, inp != ""} {
+		if active {
+			actions++
+		}
 	}
-	if !askUser && !waitOnly && !sendEOF && !terminate && inp == "" {
-		return "Error: Missing action in resume_terminal_command. Specify one of: ask_user=true, input='...', wait_only=true, send_eof=true, or terminate=true."
+	if actions != 1 {
+		return i18n.T("terminal_resume_one_action", "Error: Specify exactly one resume action: ask_user, input, wait_only, send_eof, or terminate.")
 	}
+
 	return ""
 }
 func scrubSummary(s string) string {

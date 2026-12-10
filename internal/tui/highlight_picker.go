@@ -198,11 +198,11 @@ func (m *Model) handleHighlightKey(key tea.KeyMsg) tea.Cmd {
 
 func (m *Model) renderHighlightEditor(w, h int) string {
 	e := m.highlightEditor
-	width := min(w, 52)
-	boxed := !iphoneMode.Load() && w >= 28 && h >= 12
-	if boxed {
-		width -= m.sty.DialogBox.GetHorizontalFrameSize()
+	style := m.sty.DialogBox
+	if iphoneMode.Load() || w < 28 || h < 12 {
+		style = style.Border(lipgloss.Border{}).Padding(0)
 	}
+	box, width := fullWidthDialog(style, w)
 	rows := []string{m.sty.DialogTitle.Render(TruncateANSI(e.target.title(), width, "…"))}
 	hint := uiText("select_enter_apply_esc_close")
 	if e.rgb != nil {
@@ -220,9 +220,6 @@ func (m *Model) renderHighlightEditor(w, h int) string {
 		}
 	}
 	rows = append(rows, m.sty.DialogHint.Width(max(1, width)).Render(hint))
-	body := strings.Join(rows, "\n")
-	if boxed {
-		body = m.sty.DialogBox.Width(width).Render(body)
-	}
+	body := box.Render(strings.Join(rows, "\n"))
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, body)
 }

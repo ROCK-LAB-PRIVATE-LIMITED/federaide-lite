@@ -535,7 +535,8 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 	if m.settingsForm == nil || m.settingsForm.form == nil {
 		return ""
 	}
-	modalW, innerW, _ := m.huhModalBoxSize()
+	_, innerW, _ := m.huhModalBoxSize()
+	box, _ := fullWidthDialog(m.sty.DialogBox, w)
 	title := uiText("global_harness_settings")
 	if m.settingsForm.animationOnly {
 		title = uiText("animation_parameters")
@@ -546,7 +547,7 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 	footer := m.sty.DialogHint.Render(uiText("enter_tab_next_shift_tab"))
 
 	body := hdr + "\n" + rule + "\n" + m.settingsForm.form.View() + "\n" + rule + "\n" + footer
-	modal := m.sty.DialogBox.Width(modalW).Render(body)
+	modal := box.Render(body)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 }
 
@@ -585,11 +586,8 @@ func (m *Model) huhModalBoxSize() (modalW, innerW, innerH int) {
 	if h <= 0 {
 		h = 28
 	}
-	modalW = minInt(maxInt(28, w-2), 92)
-	if w >= 60 {
-		modalW = minInt(w-8, 92)
-	}
-	innerW = maxInt(20, modalW-6)
+	modalW = w
+	_, innerW = fullWidthDialog(m.sty.DialogBox, w)
 	innerH = maxInt(6, h-10)
 	return modalW, innerW, innerH
 }

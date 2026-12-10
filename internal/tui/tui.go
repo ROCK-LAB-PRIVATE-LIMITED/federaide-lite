@@ -1740,8 +1740,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.mode == modeOnboarding && m.onb != nil && m.onb.auth != nil {
 				return m, m.cancelGuidedOnboarding()
 			}
-			if m.orch.IsBusy() {
-				m.orch.Abort()
+			if m.orch.AbortIfActive() {
 				m.drainPendingReqsOnAbort()
 				m.finalizeAllOnAbort()
 				m.refreshPromptAndSuggestions()
@@ -2853,7 +2852,7 @@ func (m *Model) renderHeader() string {
 
 func (m *Model) renderBottomArea() string {
 	w := m.width
-	if w < 16 {
+	if w <= 0 {
 		w = 80
 	}
 	var parts []string

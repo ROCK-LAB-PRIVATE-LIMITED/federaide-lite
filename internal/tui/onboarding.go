@@ -400,8 +400,11 @@ func (m *Model) authorizeOnboarding() tea.Cmd {
 
 func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, height int) string {
 	sty := m.sty
-	w := minInt(maxInt(24, width-4), 88)
-	innerW := w - 4
+	style := sty.DialogBox
+	if o.step == onbStepColor && height < 16 {
+		style = style.Padding(0, 1)
+	}
+	card, innerW := fullWidthDialog(style, width)
 	number := int(o.step) + 1
 	if o.step >= onbStepAPIKey {
 		number--
@@ -490,10 +493,6 @@ func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, he
 		footer += uiText("move_cursor")
 	}
 	body = append(body, sty.DialogHint.Width(innerW).Render(footer))
-	card := sty.DialogBox.Width(w)
-	if o.step == onbStepColor && height < 16 {
-		card = card.Padding(0, 1)
-	}
 	return card.Render(strings.Join(body, "\n"))
 }
 

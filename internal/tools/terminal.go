@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"regexp"
 	"runtime"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	gopty "github.com/aymanbagabas/go-pty"
 	"github.com/rock-lab/fedlite/internal/debuglog"
+	"github.com/rock-lab/fedlite/internal/i18n"
 )
 
 // TerminalPromptCallback handles a prompt explicitly deferred to the user by the agent via ask_user=true.
@@ -49,24 +51,29 @@ var (
 	replTailPromptRe = regexp.MustCompile(`(?:>>>|\.{3}|[?$#%])\s*$`)
 
 	termMgr = &terminalManager{
-		sessions: map[string]*terminalSession{},
+		sessions:   map[string]*terminalSession{},
+		foreground: map[TerminalOwner]*terminalSession{},
 	}
 )
 
 type terminalManager struct {
-	mu       sync.Mutex
-	seq      atomic.Int64
-	sessions map[string]*terminalSession
+	mu         sync.Mutex
+	seq        atomic.Int64
+	sessions   map[string]*terminalSession
+	foreground map[TerminalOwner]*terminalSession
 }
 
 type terminalSession struct {
+	owner           TerminalOwner
+	background      bool
+	outputVersion   uint64
+	actionMu        sync.Mutex
 	gitBefore       *terminalGitState
 	gitReportOnce   sync.Once
 	id              string
 	command         string
 	pty             gopty.Pty
 	cmd             *gopty.Cmd
-	pid             int
 	mu              sync.Mutex
 	rawBuf          bytes.Buffer
 	readOffset      int
@@ -82,16 +89,76 @@ type terminalSession struct {
 	readerDone      chan struct{}
 }
 
-func CloseAllTerminalSessions() {
+// TerminalOwner is supplied by the harness, never by tool arguments.
+type TerminalOwner struct{ Team, Conversation, Agent, Worker string }
+type terminalOwnerKey struct{}
+type terminalAuthorizeKey struct{}
+
+func WithTerminalAuthorization(ctx context.Context, authorize func() bool) context.Context {
+	return context.WithValue(ctx, terminalAuthorizeKey{}, authorize)
+}
+
+func terminalAuthorized(ctx context.Context) bool {
+	authorize, _ := ctx.Value(terminalAuthorizeKey{}).(func() bool)
+	return ctx.Err() == nil && (authorize == nil || authorize())
+}
+
+func WithTerminalOwner(ctx context.Context, owner TerminalOwner) context.Context {
+	return context.WithValue(ctx, terminalOwnerKey{}, owner)
+}
+
+func TerminalOwnerFrom(ctx context.Context) TerminalOwner {
+	owner, _ := ctx.Value(terminalOwnerKey{}).(TerminalOwner)
+	return owner
+}
+
+// HasActiveTerminalSessions excludes completed background jobs whose log
+// tails are retained. A foreground slot still needs attention until released.
+func HasActiveTerminalSessions() bool {
 	termMgr.mu.Lock()
-	list := make([]*terminalSession, 0, len(termMgr.sessions))
-	for id, s := range termMgr.sessions {
-		list = append(list, s)
-		delete(termMgr.sessions, id)
+	defer termMgr.mu.Unlock()
+	for _, s := range termMgr.sessions {
+		if !s.background {
+			return true
+		}
+		s.mu.Lock()
+		active := !s.exited && !s.closed
+		s.mu.Unlock()
+		if active {
+			return true
+		}
+	}
+	return false
+}
+
+func CloseAllTerminalSessions() { closeTerminalSessions(func(*terminalSession) bool { return true }) }
+func CloseForegroundTerminalSessions() {
+	closeTerminalSessions(func(s *terminalSession) bool { return !s.background })
+}
+func CloseWorkerTerminals(owner TerminalOwner) {
+	closeTerminalSessions(func(s *terminalSession) bool { return !s.background && s.owner == owner })
+}
+
+func closeTerminalSessions(match func(*terminalSession) bool) {
+	termMgr.mu.Lock()
+	var list []*terminalSession
+	for _, s := range termMgr.sessions {
+		if match(s) {
+			list = append(list, s)
+		}
 	}
 	termMgr.mu.Unlock()
 	for _, s := range list {
 		s.terminate()
+	}
+}
+
+func (s *terminalSession) unregister() {
+	termMgr.mu.Lock()
+	defer termMgr.mu.Unlock()
+	delete(termMgr.sessions, s.id)
+	if termMgr.foreground[s.owner] == s {
+		delete(termMgr.foreground, s.owner)
 	}
 }
 
@@ -167,42 +234,50 @@ func classifyPromptWait(cleaned string, silentFallback time.Duration) (kind stri
 	return "long-running / silent", false, silentFallback
 }
 
-func startTerminalSession(workspaceDir, teamDir, command string, before *terminalGitState) (*terminalSession, error) {
+func startTerminalSession(ctx context.Context, workspaceDir, teamDir, command string, before *terminalGitState, background bool) (*terminalSession, error) {
+	owner := TerminalOwnerFrom(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !terminalAuthorized(ctx) {
+		return nil, fmt.Errorf("%s", i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled."))
+	}
+	termMgr.mu.Lock()
+	defer termMgr.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !background {
+		if previous := termMgr.foreground[owner]; previous != nil {
+			return nil, fmt.Errorf("%s", i18n.Tf("terminal_slot_busy", "Foreground terminal %s is occupied by %q. Resume it to collect the result, answer a prompt, or stop it before starting another command.", previous.id, previous.command))
+		}
+	}
 	p, err := gopty.New()
 	if err != nil {
 		return nil, err
 	}
 	_ = p.Resize(120, 36)
-
 	cmd, err := startTerminalShell(p, command, workspaceDir, buildTerminalEnv(teamDir))
 	if err != nil {
 		_ = p.Close()
 		return nil, err
 	}
-
-	pid := 0
-	if cmd.Process != nil {
-		pid = cmd.Process.Pid
+	if unix, ok := p.(gopty.UnixPty); ok {
+		_ = unix.Slave().Close()
 	}
-
 	id := fmt.Sprintf("term_%d", termMgr.seq.Add(1))
 	sess := &terminalSession{
-		id:           id,
-		gitBefore:    before,
-		command:      command,
-		pty:          p,
-		cmd:          cmd,
-		pid:          pid,
-		lastOutputAt: time.Now(),
-		notifyCh:     make(chan struct{}, 1),
-		procDone:     make(chan struct{}),
-		readerDone:   make(chan struct{}),
+		id: id, owner: owner, background: background, gitBefore: before, command: command,
+		pty: p, cmd: cmd, lastOutputAt: time.Now(),
+		notifyCh: make(chan struct{}, 1), procDone: make(chan struct{}), readerDone: make(chan struct{}),
 	}
-
-	termMgr.mu.Lock()
 	termMgr.sessions[id] = sess
-	termMgr.mu.Unlock()
-
+	if !background {
+		termMgr.foreground[owner] = sess
+	}
+	if !background {
+		sess.actionMu.Lock()
+	}
 	go sess.readLoop()
 	go sess.waitLoop()
 	return sess, nil
@@ -224,6 +299,10 @@ func (s *terminalSession) readLoop() {
 		if n > 0 {
 			s.mu.Lock()
 			s.rawBuf.Write(buf[:n])
+			s.outputVersion++
+			if s.background && s.rawBuf.Len() > backgroundLogLimit {
+				s.rawBuf.Next(s.rawBuf.Len() - backgroundLogLimit)
+			}
 			s.lastOutputAt = time.Now()
 			s.mu.Unlock()
 			s.signalOutput()
@@ -242,6 +321,7 @@ func (s *terminalSession) closePtyOnce() {
 
 func (s *terminalSession) waitLoop() {
 	defer close(s.procDone)
+	defer s.closePtyOnce()
 	defer debuglog.RecoverWorker("pty.waitLoop:" + s.id)
 	err := s.cmd.Wait()
 	s.mu.Lock()
@@ -311,6 +391,10 @@ func (s *terminalSession) markRead(offset int) {
 
 func (s *terminalSession) writeInput(data []byte) error {
 	s.mu.Lock()
+	if s.closed || s.exited {
+		s.mu.Unlock()
+		return io.ErrClosedPipe
+	}
 	s.lastOutputAt = time.Now()
 	s.mu.Unlock()
 	_, err := s.pty.Write(data)
@@ -318,39 +402,32 @@ func (s *terminalSession) writeInput(data []byte) error {
 }
 
 func (s *terminalSession) terminate() {
+	s.stopProcess()
+	s.unregister()
+}
+
+func (s *terminalSession) stopProcess() {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		<-s.procDone
 		return
 	}
 	s.closed = true
-	for i := range s.secrets {
-		s.secrets[i] = ""
+	if !s.exited && s.cmd.Process != nil {
+		_ = s.cmd.Process.Kill()
 	}
-	s.secrets = nil
 	s.mu.Unlock()
-
-	killPIDTree(s.pid)
 	go s.closePtyOnce()
-	termMgr.mu.Lock()
-	delete(termMgr.sessions, s.id)
-	termMgr.mu.Unlock()
+	<-s.procDone
 }
 
 func (s *terminalSession) finish() {
 	s.mu.Lock()
-	if !s.closed {
-		s.closed = true
-		for i := range s.secrets {
-			s.secrets[i] = ""
-		}
-		s.secrets = nil
-	}
+	s.closed = true
 	s.mu.Unlock()
 	go s.closePtyOnce()
-	termMgr.mu.Lock()
-	delete(termMgr.sessions, s.id)
-	termMgr.mu.Unlock()
+	s.unregister()
 }
 
 const DefaultTerminalTimeoutSeconds = 600
@@ -361,7 +438,6 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 		silentFallback = DefaultTerminalTimeoutSeconds * time.Second
 	}
 	startWait := time.Now()
-	var exitedSince time.Time
 	lastLoggedOffset := s.readOffset
 	lastWaitEmit := time.Time{}
 	emitWaitCountdown := func(d time.Duration) {
@@ -444,22 +520,9 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 
 		case <-ticker.C:
 			flushLogs()
-			out, snapLen, lastOut, exited, exitErr := s.unreadCleaned()
+			out, snapLen, lastOut, exited, _ := s.unreadCleaned()
 			if exited {
-				if exitedSince.IsZero() {
-					exitedSince = time.Now()
-					continue
-				}
-				if time.Since(exitedSince) < 500*time.Millisecond {
-					continue
-				}
-				s.markRead(snapLen)
-				s.finish()
-				res := fmt.Sprintf("OUTPUT:\n%s", strings.TrimRight(out, "\n"))
-				if exitErr != nil {
-					res += fmt.Sprintf("\nEXIT_ERROR: %v", exitErr)
-				}
-				return res
+				continue
 			}
 			refTime := lastOut
 			if startWait.After(refTime) {
@@ -504,10 +567,11 @@ func RunTerminalCommandWithTimeout(ctx context.Context, workspaceDir, teamDir, c
 	if len(report) > 0 && report[0] != nil {
 		before = terminalGitBefore(ctx, workspaceDir)
 	}
-	sess, err := startTerminalSession(workspaceDir, teamDir, command, before)
+	sess, err := startTerminalSession(ctx, workspaceDir, teamDir, command, before, false)
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err)
 	}
+	defer sess.actionMu.Unlock()
 	defer sess.reportGitChanges(ctx, report)
 	return sess.runUntilPausedOrExit(ctx, logFn, timeout)
 }
@@ -532,16 +596,31 @@ func ResumeTerminalCommand(
 	termMgr.mu.Lock()
 	sess, ok := termMgr.sessions[sid]
 	termMgr.mu.Unlock()
-	if !ok || sess == nil {
+	if !ok || sess == nil || sess.background || sess.owner != TerminalOwnerFrom(ctx) {
+		return fmt.Sprintf("Error: Terminal session '%s' not found or already exited.", sid)
+	}
+
+	if !sess.actionMu.TryLock() {
+		return i18n.T("terminal_resume_busy", "Error: Another operation is already using this terminal.")
+	}
+	defer sess.actionMu.Unlock()
+	if !terminalAuthorized(ctx) {
+		return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
+	}
+	sess.mu.Lock()
+	closed := sess.closed
+	sess.mu.Unlock()
+	if closed {
 		return fmt.Sprintf("Error: Terminal session '%s' not found or already exited.", sid)
 	}
 
 	defer sess.reportGitChanges(ctx, report)
 
 	if terminate {
+		sess.stopProcess()
 		out, snapLen, _, _, _ := sess.unreadCleaned()
 		sess.markRead(snapLen)
-		sess.terminate()
+		sess.unregister()
 		if strings.TrimSpace(out) != "" {
 			return fmt.Sprintf("Terminal session '%s' terminated.\nRemaining Output:\n%s", sid, strings.TrimRight(out, "\n"))
 		}
@@ -551,6 +630,8 @@ func ResumeTerminalCommand(
 	checkAlreadyExited := func() (string, bool) {
 		out, snapLen, _, exited, exitErr := sess.unreadCleaned()
 		if exited {
+			<-sess.procDone
+			out, snapLen, _, _, exitErr = sess.unreadCleaned()
 			sess.markRead(snapLen)
 			sess.finish()
 			res := fmt.Sprintf("OUTPUT:\n%s", strings.TrimRight(out, "\n"))
@@ -589,6 +670,9 @@ func ResumeTerminalCommand(
 		if ctx.Err() != nil {
 			sess.terminate()
 			return "Error: Command aborted by user."
+		}
+		if !terminalAuthorized(ctx) {
+			return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
 		}
 		if action == "abort" {
 			sess.terminate()

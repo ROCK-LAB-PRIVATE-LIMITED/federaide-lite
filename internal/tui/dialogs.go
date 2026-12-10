@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/rock-lab/fedlite/internal/config"
 )
 
@@ -132,13 +133,23 @@ func LoadSessionEntries(paths *config.Paths) []SessionEntry {
 	return entries
 }
 
+// Lip Gloss Width includes padding but excludes borders and margins.
+func fullWidthDialog(style lipgloss.Style, width int) (lipgloss.Style, int) {
+	width = max(1, width)
+	if width <= style.GetHorizontalFrameSize() {
+		style = style.Padding(0)
+	}
+	if width <= style.GetHorizontalFrameSize() {
+		style = style.Border(lipgloss.Border{})
+	}
+	frame := style.GetHorizontalFrameSize()
+	border := style.GetBorderLeftSize() + style.GetBorderRightSize() + style.GetMarginLeft() + style.GetMarginRight()
+	return style.Width(max(1, width-border)).MaxWidth(width), max(1, width-frame)
+}
+
 func (m *Model) renderOverlayModal(title, subtitle string, rows []string, cursor int, footer string, maxW, maxH int) string {
 	sty := m.sty
-	w := minInt(maxInt(8, maxW-2), 78)
-	if maxW >= 54 {
-		w = minInt(maxW-8, 78)
-	}
-	innerW := maxInt(1, w-6)
+	box, innerW := fullWidthDialog(sty.DialogBox, maxW)
 	hdr := TruncateANSI(
 		RenderGradient(title, sty.Palette.Primary, sty.Palette.Secondary)+" "+
 			RenderGradient("╱╱╱", sty.Palette.Secondary, sty.Palette.Accent),
@@ -176,13 +187,13 @@ func (m *Model) renderOverlayModal(title, subtitle string, rows []string, cursor
 	}
 	parts = append(parts, sty.Divider.Render(strings.Repeat("─", innerW)))
 	parts = append(parts, footerRendered)
-	return sty.DialogBox.Width(w).Render(strings.Join(parts, "\n"))
+	return box.Render(strings.Join(parts, "\n"))
 }
 
 // --- Inline Interactive Cards (Confirm, Clarify, Dispatch, Unlock, Setup, Settings) ---
 
 func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
-	w := minInt(maxInt(24, width-4), 106)
+	box, innerW := fullWidthDialog(sty.DialogBox, width)
 	hdr := sty.ToastWarn.Render(uiText("approval_required")) + " " +
 		sty.ToolName.Render(req.agent+" → "+PrettyToolName(req.toolName))
 
@@ -192,11 +203,11 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		fp, _ := req.args["filepath"].(string)
 		s, _ := req.args["search"].(string)
 		r, _ := req.args["replace"].(string)
-		preview = sty.DialogHint.Render(uiText("file")+fp) + "\n" + RenderDiff(sty, s, r, w-6, false)
+		preview = sty.DialogHint.Render(uiText("file")+fp) + "\n" + RenderDiff(sty, s, r, innerW, false)
 	case "save_file":
 		fp, _ := req.args["filepath"].(string)
 		c, _ := req.args["content"].(string)
-		preview = sty.DialogHint.Render(uiText("file")+fp) + "\n" + RenderCodePreview(sty, fp, c, w-6, 8, false)
+		preview = sty.DialogHint.Render(uiText("file")+fp) + "\n" + RenderCodePreview(sty, fp, c, innerW, 8, false)
 	case "read":
 		p, _ := req.args["path"].(string)
 		if p == "" {
@@ -213,30 +224,32 @@ func renderConfirmCard(sty Styles, req confirmReqMsg, width int) string {
 		if mdP != "" {
 			preview = sty.DialogHint.Render(uiText("output") + outP + uiText("dialog_source") + mdP)
 		} else {
-			preview = sty.DialogHint.Render(uiText("output")+outP) + "\n" + RenderCodePreview(sty, "doc.md", mdTxt, w-6, 8, false)
+			preview = sty.DialogHint.Render(uiText("output")+outP) + "\n" + RenderCodePreview(sty, "doc.md", mdTxt, innerW, 8, false)
 		}
 	case "run_terminal_command":
 		cmd, _ := req.args["command"].(string)
-		preview = RenderCodePreview(sty, "cmd.sh", cmd, w-6, 6, false)
+		preview = RenderCodePreview(sty, "cmd.sh", cmd, innerW, 6, false)
 	default:
 		b, _ := json.MarshalIndent(req.args, "", "  ")
-		preview = RenderCodePreview(sty, "args.json", string(b), w-6, 8, false)
+		preview = RenderCodePreview(sty, "args.json", string(b), innerW, 8, false)
 	}
 
 	hint := sty.DialogHint.Render(uiText("type_y_to_allow_n"))
-	return sty.DialogBox.
+	return box.
 		BorderForeground(lipgloss.Color(sty.Palette.Warning)).
-		Width(w).
 		Render(hdr + "\n\n" + preview + "\n\n" + hint)
 }
 
 func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed string, width int) string {
 	sty := m.sty
-	w := minInt(maxInt(24, width-4), 96)
+	box, innerW := fullWidthDialog(sty.DialogBox, width)
 	hdr := sty.ToastInfo.Render(uiText("clarification")) + " " + sty.DialogTitle.Render(req.agent+uiText("asks"))
 
 	var body []string
 	body = append(body, hdr)
+	if question := strings.TrimSpace(ansi.Strip(req.question)); question != "" {
+		body = append(body, "", ansi.Hardwrap(question, innerW, false))
+	}
 	if len(req.options) > 0 {
 		body = append(body, "")
 		for i, opt := range req.options {
@@ -248,7 +261,7 @@ func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed stri
 			}
 			prefix := fmt.Sprintf("  %s %d) ", mark, i+1)
 			opt = oneLine(opt)
-			available := max(1, w-4-lipgloss.Width(prefix))
+			available := max(1, innerW-lipgloss.Width(prefix))
 			if typed == "" && i == selectedIdx {
 				opt = m.rollLine("clarify.selected", opt, available, false)
 			} else {
@@ -260,28 +273,26 @@ func (m *Model) renderClarifyCard(req clarifyReqMsg, selectedIdx int, typed stri
 	} else {
 		body = append(body, "", sty.DialogHint.Render(uiText("type_your_response_and_press")))
 	}
-	return sty.DialogBox.
+	return box.
 		BorderForeground(lipgloss.Color(sty.Palette.Info)).
-		Width(w).
 		Render(strings.Join(body, "\n"))
 }
 
 func renderDispatchCard(sty Styles, req dispatchReqMsg, width int) string {
-	w := minInt(maxInt(24, width-4), 96)
+	box, innerW := fullWidthDialog(sty.DialogBox, width)
 	hdr := sty.ToastInfo.Render(uiText("incoming_team_dispatch")) + " " + sty.DialogTitle.Render(uiText("from_team")+req.sender)
 	att := uiText("no_attachments")
 	if len(req.attachments) > 0 {
 		att = fmt.Sprintf(uiText("attachments_d_s"), len(req.attachments), strings.Join(req.attachments, ", "))
 	}
 	hint := sty.DialogHint.Render(uiText("press_enter_or_y_to"))
-	return sty.DialogBox.
+	return box.
 		BorderForeground(lipgloss.Color(sty.Palette.Accent)).
-		Width(w).
-		Render(hdr + "\n\n" + RenderMarkdown(sty, req.instruction, w-6) + "\n\n" + sty.DialogHint.Render(att) + "\n" + hint)
+		Render(hdr + "\n\n" + RenderMarkdown(sty, req.instruction, innerW) + "\n\n" + sty.DialogHint.Render(att) + "\n" + hint)
 }
 
 func renderTerminalInputCard(sty Styles, req termInputReqMsg, width int) string {
-	w := minInt(maxInt(24, width-4), 100)
+	box, innerW := fullWidthDialog(sty.DialogBox, width)
 	badge := sty.ToastInfo.Render(uiText("terminal_input"))
 	borderCol := sty.Palette.Info
 	hint := uiText("enter_send_to_terminal_empty")
@@ -291,20 +302,17 @@ func renderTerminalInputCard(sty Styles, req termInputReqMsg, width int) string 
 		hint = uiText("hidden_entry_sent_directly_to")
 	}
 	hdr := badge + "  " + sty.ToolName.Render(req.agent+" → "+req.command) + " " + sty.DialogHint.Render("["+req.sessionID+"]")
-	preview := RenderCodePreview(sty, "pty.txt", req.prompt, w-6, 8, false)
-	return sty.DialogBox.
+	preview := RenderCodePreview(sty, "pty.txt", req.prompt, innerW, 8, false)
+	return box.
 		BorderForeground(lipgloss.Color(borderCol)).
-		Width(w).
 		Render(hdr + "\n\n" + preview + "\n\n" + sty.DialogHint.Render(hint))
 }
 
 func renderUnlockCard(sty Styles, width int) string {
-	w := minInt(maxInt(24, width-4), 84)
-	innerW := maxInt(16, w-6)
+	box, innerW := fullWidthDialog(sty.DialogBox, width)
 	hdr := TruncateANSI(sty.ToastWarn.Render(uiText("keystore_locked"))+" "+sty.DialogTitle.Render(uiText("master_password_required")), innerW, "…")
 	msg := uiText("enter_your_master_password_to_unlock_saved")
-	return sty.DialogBox.
+	return box.
 		BorderForeground(lipgloss.Color(sty.Palette.Warning)).
-		Width(w).
 		Render(hdr + "\n\n" + sty.DialogHint.Width(innerW).Render(msg))
 }

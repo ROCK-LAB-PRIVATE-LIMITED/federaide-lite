@@ -91,11 +91,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 	}
 	selEntity := ents[m.ilEntityIdx]
 
-	modalW := minInt(maxInt(28, w-2), 96)
-	if w >= 60 {
-		modalW = minInt(w-6, 96)
-	}
-	innerW := maxInt(20, modalW-6)
+	box, innerW := fullWidthDialog(m.sty.DialogBox, w)
 	barW := 18
 	if innerW < 56 {
 		barW = 10
@@ -321,7 +317,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 	}
 
 	content := hdr + "\n" + topRule + "\n" + strings.Join(visible, "\n") + "\n" + botRule + "\n" + footer
-	modal := m.sty.DialogBox.Width(modalW).Render(content)
+	modal := box.Render(content)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 }
 

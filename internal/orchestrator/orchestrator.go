@@ -73,6 +73,8 @@ type Orchestrator struct {
 	batchCancel    context.CancelFunc
 	runningAgents  map[string]bool
 	turnInputs     map[string]*turnInput
+	jobFollowUps   []jobFollowUp
+	jobEventEpoch  uint64
 	turnQueue      []config.AgentConfig
 	pausedQueue    []config.AgentConfig
 	isCompressing  bool
@@ -150,7 +152,7 @@ func (o *Orchestrator) Close() error {
 	}
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
-	o.abort(true)
+	o.abort(true, true)
 	o.MCP.CloseAll()
 	_ = o.DB.PurgeCheckpoints()
 	tools.CloseAllTerminalSessions()
@@ -263,15 +265,34 @@ func (o *Orchestrator) IsBusy() bool {
 func (o *Orchestrator) Abort() {
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
-	o.abort(false)
+	o.abort(false, true)
 }
 
-func (o *Orchestrator) abort(switchingChat bool) {
+// AbortIfActive also handles terminals left running between turns. Keep this
+// separate from IsBusy so background jobs do not block ordinary chat input.
+func (o *Orchestrator) AbortIfActive() bool {
+	o.chatLock.Lock()
+	defer o.chatLock.Unlock()
+	o.turnLock.Lock()
+	active := len(o.runningAgents) > 0 || o.isCompressing || len(o.jobFollowUps) > 0
+	o.turnLock.Unlock()
+	if !active && !tools.HasActiveTerminalSessions() {
+		return false
+	}
+	o.abort(false, true)
+	return true
+}
+
+func (o *Orchestrator) abort(switchingChat, stopBackgroundJobs bool) {
 	o.turnLock.Lock()
 	if switchingChat {
 		o.Sessions.Invalidate()
 		o.pausedQueue = nil
 		o.currentBatchID++
+	}
+	if stopBackgroundJobs {
+		o.jobEventEpoch++
+		o.jobFollowUps = nil
 	}
 	if o.batchCancel != nil {
 		o.batchCancel()
@@ -289,13 +310,17 @@ func (o *Orchestrator) abort(switchingChat bool) {
 	o.isCompressing = false
 	o.turnLock.Unlock()
 
-	tools.CloseAllTerminalSessions()
+	if stopBackgroundJobs {
+		tools.CloseAllTerminalSessions()
+	} else {
+		tools.CloseForegroundTerminalSessions()
+	}
 }
 
 func (o *Orchestrator) ClearAllContexts(noMemory bool) {
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
-	o.abort(true)
+	o.abort(true, true)
 	o.Sessions.ClearAllContexts(noMemory)
 	o.SetMode(react.ModeSafe)
 	o.log("System", "All session contexts cleared.")
@@ -378,7 +403,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		return errors.New("wait for the active turn to finish before forwarding files")
 	}
 	if isInterrupt {
-		o.abort(false)
+		o.abort(false, false)
 	}
 
 	o.turnLock.Lock()
@@ -626,6 +651,7 @@ func logTurnFailure(hooks react.Hooks, agent string, reason any) {
 }
 
 func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionManager, hooks react.Hooks, agent config.AgentConfig, prompt string, batchID int64, followUp string) {
+	defer func() { go o.dispatchJobFollowUps() }()
 	defer debuglog.RecoverWorker("agentTask:"+agent.Name, func() {
 		if ctx.Err() == nil {
 			logTurnFailure(hooks, agent.Name, i18n.T("error_turn_worker_stopped", "The turn stopped unexpectedly."))
@@ -637,6 +663,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 		return
 	}
 	mode := o.mode
+	jobEpoch := o.jobEventEpoch
 	input := o.inputForLocked(agent.Name)
 	input.started = true
 	additions := input.beforeTurn
@@ -776,7 +803,8 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 		logTo(hooks, agent.Name, m)
 	})
 
-	res, err := o.Runner.ForSession(sm).RunWithToolInput(ctx, agent, mode, "", incoming, o.toolInput(ctx, batchID, agent.Name, hooks))
+	runtime := react.TerminalRuntime{Mode: o.Mode, Notify: func(event tools.BackgroundJobEvent) { o.enqueueJobFollowUp(sm, agent.Name, jobEpoch, event) }}
+	res, err := o.Runner.ForSession(sm).WithTerminalRuntime(runtime).RunWithToolInput(ctx, agent, mode, "", incoming, o.toolInput(ctx, batchID, agent.Name, hooks))
 	if err != nil {
 		o.turnLock.Lock()
 		isStaleNow := batchID != o.currentBatchID
@@ -861,6 +889,7 @@ func (o *Orchestrator) CompressActiveAgent(ctx context.Context) error {
 	hooks := react.ScopeHooks(o.Hooks, sm)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer o.dispatchJobFollowUps()
 	o.batchCancel = cancel
 	o.currentBatchID++
 	batchID := o.currentBatchID
@@ -1235,7 +1264,7 @@ func (o *Orchestrator) LoadChatFile(fp string) error {
 
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
-	o.abort(true)
+	o.abort(true, true)
 	loaded := map[string][]session.HistoryMessage{}
 	var matching []string
 	for _, dir := range []string{o.Paths.SessionsDir(), o.Paths.NoMemSessionsDir()} {
@@ -1348,7 +1377,7 @@ func (o *Orchestrator) CheckMeshInbox() {
 func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
-	o.abort(true)
+	o.abort(true, true)
 	absDir := config.ExpandPath(teamDir)
 	if err := o.DB.Reconnect(config.TeamDBPath(absDir), func() error {
 		if o.Memory == nil {
@@ -1411,7 +1440,7 @@ func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 func (o *Orchestrator) RollbackTeam(stepsOrTarget string) (string, error) {
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
-	o.abort(true)
+	o.abort(true, true)
 	target, err := teamgit.Rollback(o.Paths, o.Keystore, o.DB, stepsOrTarget, o.alertFn())
 	if err != nil {
 		return "", err

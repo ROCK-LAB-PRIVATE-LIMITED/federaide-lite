@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	lowMemorySubagents atomic.Bool
-	iphoneWorkerSlots  = make(chan struct{}, 4)
-	iphoneToolSlot     = make(chan struct{}, 1)
-	subagentProgressID atomic.Uint64
+	lowMemorySubagents     atomic.Bool
+	iphoneWorkerSlots      = make(chan struct{}, 4)
+	iphoneToolSlot         = make(chan struct{}, 1)
+	subagentProgressID     atomic.Uint64
+	workerTerminalSequence atomic.Uint64
 )
 
 func SetLowMemorySubagents(enabled bool) { lowMemorySubagents.Store(enabled) }
@@ -50,6 +51,7 @@ type subagentTask struct {
 }
 
 type subagentWorker struct {
+	owner     tools.TerminalOwner
 	messages  []llm.Message
 	busy      bool
 	retired   bool
@@ -137,7 +139,9 @@ func (g *subagentGroup) dispatch(ctx context.Context, args map[string]any, works
 		if strings.TrimSpace(task.Context) != "" {
 			prompt += "\n\nAdditional context:\n" + task.Context
 		}
-		w := &subagentWorker{busy: true, messages: []llm.Message{
+		owner := tools.TerminalOwnerFrom(ctx)
+		owner.Worker = fmt.Sprintf("terminal-worker-%d", workerTerminalSequence.Add(1))
+		w := &subagentWorker{owner: owner, busy: true, messages: []llm.Message{
 			{Role: llm.RoleSystem, Content: subagentInstructions + " Workspace: " + workspace},
 			{Role: llm.RoleUser, Content: prompt},
 		}}
@@ -214,7 +218,7 @@ func (parent *ToolRegistry) subagentTools() *ToolRegistry {
 	for _, def := range parent.llmDefs {
 		name := def.Function.Name
 		switch name {
-		case "read", "save_file", "edit_file", "renderpdf", "search_web", "fetch_url", "run_terminal_command", "resume_terminal_command":
+		case "read", "save_file", "edit_file", "renderpdf", "search_web", "fetch_url", "run_terminal_command", "resume_terminal_command", backgroundJobTool:
 		default:
 			if !strings.HasPrefix(name, config.MCPToolPrefix) {
 				continue
@@ -228,6 +232,8 @@ func (parent *ToolRegistry) subagentTools() *ToolRegistry {
 
 // The child borrows authorized entries, never their owner's history, checkpoint or intercom queue.
 func runSubagent(ctx context.Context, worker *subagentWorker, id, workspace string, agent config.AgentConfig, client *llm.Client, pacer *llm.Pacer, parent *ToolRegistry, hooks Hooks, log func(string)) subagentReport {
+	ctx = tools.WithTerminalOwner(ctx, worker.owner)
+	defer tools.CloseWorkerTerminals(worker.owner)
 	fail := func(reason string) subagentReport { return subagentReport{WorkerID: id, Error: reason} }
 	limit := agent.SubagentContextLimit()
 	ratio := agent.TokenEquivalentCharNumber

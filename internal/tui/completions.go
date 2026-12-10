@@ -752,7 +752,7 @@ func renderSlashCompletionsPopup(sty Styles, items []CompletionCandidate, select
 	boxed := !compact && height >= 4 && width >= 8
 	if boxed {
 		frameWidth, frameHeight := sty.PopupBox.GetFrameSize()
-		width, height = min(92, width-frameWidth), height-frameHeight
+		width, height = width-frameWidth, height-frameHeight
 	}
 	count := min(maxEntries, height/2, len(items))
 	if count < 1 || width < 3 {
@@ -845,7 +845,11 @@ func renderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 		start = selected - maxShow + 1
 	}
 	end := minInt(len(items), start+maxShow)
-	w := minInt(maxInt(8, maxWidth-6), 96)
+	box := sty.PopupBox
+	if maxWidth <= box.GetHorizontalFrameSize()+2 {
+		box = box.Border(lipgloss.Border{}).Padding(0)
+	}
+	w := max(1, maxWidth-box.GetHorizontalFrameSize())
 
 	colW := 22
 	for i := start; i < end; i++ {
@@ -863,8 +867,8 @@ func renderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 		desc := it.Desc
 		if i == selected && !it.HintOnly {
 			pad := strings.Repeat(" ", max(0, colW-lipgloss.Width(it.Label)))
-			line := rollSelected(it.Label+pad+"  "+desc, w-4)
-			rows = append(rows, sty.PopupSelected.Width(w-2).Render(line))
+			line := rollSelected(it.Label+pad+"  "+desc, max(0, w-2))
+			rows = append(rows, sty.PopupSelected.Width(w).Render(line))
 		} else {
 			lColor := sty.Palette.FgBase
 			if it.HintOnly {
@@ -872,8 +876,8 @@ func renderCompletionsPopup(sty Styles, items []CompletionCandidate, selected in
 			}
 			lStyled := lipgloss.NewStyle().Foreground(lipgloss.Color(lColor)).Bold(true).Render(lbl + pad)
 			dStyled := sty.PopupDesc.Render("  " + desc)
-			rows = append(rows, sty.PopupNormal.Width(w-2).Render(TruncateANSI(lStyled+dStyled, w-4, "…")))
+			rows = append(rows, sty.PopupNormal.Width(w).Render(TruncateANSI(lStyled+dStyled, max(0, w-2), "…")))
 		}
 	}
-	return sty.PopupBox.Render(strings.Join(rows, "\n"))
+	return box.MaxWidth(maxWidth).Render(strings.Join(rows, "\n"))
 }

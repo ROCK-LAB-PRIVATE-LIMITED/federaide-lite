@@ -92,11 +92,11 @@ func (h *sessionHooks) ConfirmToolExecution(ctx context.Context, agent, tool str
 	return h.Hooks.ConfirmToolExecution(ctx, agent, tool, args)
 }
 
-func (h *sessionHooks) RequestClarification(ctx context.Context, agent string, options []string) string {
+func (h *sessionHooks) RequestClarification(ctx context.Context, agent, question string, options []string) string {
 	if !h.sm.IsCurrent() {
 		return ""
 	}
-	return h.Hooks.RequestClarification(ctx, agent, options)
+	return h.Hooks.RequestClarification(ctx, agent, question, options)
 }
 
 func (h *sessionHooks) RequestTerminalInput(ctx context.Context, agent, command, id, prompt string, secret bool) (string, string) {

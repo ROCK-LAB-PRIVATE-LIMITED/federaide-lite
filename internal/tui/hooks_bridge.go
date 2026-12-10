@@ -104,9 +104,10 @@ type confirmReqMsg struct {
 }
 
 type clarifyReqMsg struct {
-	agent   string
-	options []string
-	replyCh chan string
+	question string
+	agent    string
+	options  []string
+	replyCh  chan string
 }
 
 type termInputReply struct {
@@ -340,12 +341,13 @@ func (h *Hooks) ConfirmTeamDispatch(ctx context.Context, senderTeam, instruction
 	}
 }
 
-func (h *Hooks) RequestClarification(ctx context.Context, agentName string, options []string) string {
+func (h *Hooks) RequestClarification(ctx context.Context, agentName, question string, options []string) string {
 	ch := make(chan string, 1)
 	h.send(clarifyReqMsg{
-		agent:   agentName,
-		options: options,
-		replyCh: ch,
+		question: question,
+		agent:    agentName,
+		options:  options,
+		replyCh:  ch,
 	})
 	select {
 	case <-ctx.Done():
