@@ -74,6 +74,8 @@ type GlobalSettings struct {
 	FedVoiceCertificate string             `json:"fedvoice_certificate,omitempty"`
 	FedVoiceSTTModel    string             `json:"fedvoice_stt_model,omitempty"`
 	FedVoiceSTTEnabled  bool               `json:"fedvoice_stt_enabled,omitempty"`
+	VoiceSTTProvider    string             `json:"voice_stt_provider,omitempty"`
+	ElevenLabsSTTModel  string             `json:"elevenlabs_stt_model,omitempty"`
 	FedVoiceHotword     bool               `json:"fedvoice_hotword,omitempty"`
 	FedVoiceMicDevice   string             `json:"fedvoice_mic_device,omitempty"`
 	FedVoiceSend        bool               `json:"fedvoice_send_on_release,omitempty"`
@@ -126,6 +128,9 @@ type TeamSettings struct {
 type AgentConfig struct {
 	FedVoice                  string   `json:"fedvoice,omitempty"`
 	FedVoiceTTS               *bool    `json:"fedvoice_tts,omitempty"`
+	VoiceProvider             string   `json:"voice_provider,omitempty"`
+	ElevenLabsVoice           string   `json:"elevenlabs_voice,omitempty"`
+	ElevenLabsSpeechModel     string   `json:"elevenlabs_speech_model,omitempty"`
 	Name                      string   `json:"name"`
 	OnboardingPersona         string   `json:"onboarding_persona,omitempty"`
 	Model                     string   `json:"model"`

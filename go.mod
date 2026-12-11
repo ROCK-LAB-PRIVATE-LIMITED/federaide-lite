@@ -28,6 +28,7 @@ require (
 	github.com/go-typeset/bidi v0.3.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/muesli/termenv v0.16.0
+	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/neurosnap/sentences v1.1.2
 	github.com/nlpodyssey/cybertron v0.2.1
 	github.com/rs/zerolog v1.31.0

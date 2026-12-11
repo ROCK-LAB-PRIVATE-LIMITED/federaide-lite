@@ -64,6 +64,17 @@ type Diff struct {
 	Truncated bool
 }
 
+// TrackedFiles reads the index, including staged additions. The status
+// snapshot lists only working tree changes and cannot identify clean files.
+func (r Repository) TrackedFiles(ctx context.Context) ([]string, bool, error) {
+	out, limited, err := r.run(ctx, "ls-files", "-z", "--cached", "--deduplicate")
+	if err != nil {
+		return nil, false, gitError(out, err)
+	}
+	paths := strings.Split(out, "\x00")
+	return paths[:len(paths)-1], limited, nil
+}
+
 func Open(ctx context.Context, dir string, lowMemory bool) (Repository, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return Repository{}, errors.New(i18n.T("ide_git_missing", "Git is unavailable. This view requires the git executable on PATH."))

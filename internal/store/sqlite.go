@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/rock-lab/fedlite/internal/llm"
-	_ "modernc.org/sqlite"
+	"github.com/rock-lab/fedlite/internal/sqlitedriver"
 )
 
 type CheckpointState struct {
@@ -58,7 +58,7 @@ func Open(dbPath string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, err
 	}
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := sql.Open(sqlitedriver.Name, dbPath)
 	if err != nil {
 		return nil, err
 	}

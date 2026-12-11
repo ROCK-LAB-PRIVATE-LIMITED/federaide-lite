@@ -182,9 +182,38 @@ func (c *Client) Speak(ctx context.Context, speech Speech) error {
 // SpeakWithProgress calls onAudio when the WAV's first sample bytes are ready.
 func (c *Client) SpeakWithProgress(ctx context.Context, speech Speech, onAudio func()) error {
 	speech.Stream = true
-	data, err := json.Marshal(speech)
+	resp, err := c.speechResponse(ctx, speech)
 	if err != nil {
 		return err
+	}
+	defer resp.Body.Close()
+	if onAudio == nil {
+		return Play(ctx, resp.Body)
+	}
+	return Play(ctx, &wavProgressReader{audio: bufio.NewReaderSize(resp.Body, 8192), onAudio: onAudio})
+}
+
+// Synthesize returns a complete WAV for clients with a native media player.
+func (c *Client) Synthesize(ctx context.Context, speech Speech) ([]byte, error) {
+	speech.Stream = false
+	resp, err := c.speechResponse(ctx, speech)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	const limit = 32 << 20
+	audio, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && (len(audio) < 12 || len(audio) > limit || string(audio[8:12]) != "WAVE" ||
+		(string(audio[:4]) != "RIFF" && string(audio[:4]) != "RF64")) {
+		return nil, errors.New(i18n.T("voice_unexpected_audio", "FedVoice returned a non-WAV response."))
+	}
+	return audio, err
+}
+
+func (c *Client) speechResponse(ctx context.Context, speech Speech) (*http.Response, error) {
+	data, err := json.Marshal(speech)
+	if err != nil {
+		return nil, err
 	}
 	path := "/v1/audio/speech"
 	if speech.Instructions != "" {
@@ -192,16 +221,13 @@ func (c *Client) SpeakWithProgress(ctx context.Context, speech Speech, onAudio f
 	}
 	resp, err := c.request(ctx, http.MethodPost, path, "application/json", bytes.NewReader(data))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if mime := resp.Header.Get("Content-Type"); !strings.HasPrefix(mime, "audio/wav") && !strings.HasPrefix(mime, "audio/x-wav") {
-		return errors.New(i18n.T("voice_unexpected_audio", "FedVoice returned a non-WAV response."))
+		resp.Body.Close()
+		return nil, errors.New(i18n.T("voice_unexpected_audio", "FedVoice returned a non-WAV response."))
 	}
-	if onAudio == nil {
-		return Play(ctx, resp.Body)
-	}
-	return Play(ctx, &wavProgressReader{audio: bufio.NewReaderSize(resp.Body, 8192), onAudio: onAudio})
+	return resp, nil
 }
 
 type wavProgressReader struct {
@@ -242,12 +268,20 @@ func wavSamplesReady(audio *bufio.Reader) bool {
 }
 
 func Play(ctx context.Context, audio io.Reader) error {
+	return play(ctx, audio, "wav")
+}
+
+func PlayMP3(ctx context.Context, audio io.Reader) error {
+	return play(ctx, audio, "mp3")
+}
+
+func play(ctx context.Context, audio io.Reader, format string) error {
 	var command *exec.Cmd
 	if path, err := exec.LookPath("ffplay"); err == nil {
 		command = exec.CommandContext(ctx, path, "-hide_banner", "-loglevel", "error", "-nodisp",
-			"-autoexit", "-f", "wav", "-probesize", "32", "-analyzeduration", "0", "-i", "pipe:0")
+			"-autoexit", "-f", format, "-probesize", "32", "-analyzeduration", "0", "-i", "pipe:0")
 	} else if path, err := exec.LookPath("mpv"); err == nil {
-		command = exec.CommandContext(ctx, path, "--no-config", "--no-video", "--no-terminal", "--demuxer-lavf-format=wav", "-")
+		command = exec.CommandContext(ctx, path, "--no-config", "--no-video", "--no-terminal", "--demuxer-lavf-format="+format, "-")
 	} else {
 		return errors.New(i18n.T("voice_player_needed", "Install ffplay or mpv to play FedVoice audio."))
 	}

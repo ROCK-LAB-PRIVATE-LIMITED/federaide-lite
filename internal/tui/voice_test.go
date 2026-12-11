@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/fedvoice"
 )
 
 type voiceTestCSI string
@@ -26,8 +27,8 @@ func TestSpokenTextSpacesEmDashes(t *testing.T) {
 		{"**One-two** [three—four](https://example.org/a-b)", "One-two three — four"},
 		{"-5 and pre-release", "-5 and pre-release"},
 	} {
-		if got := spokenText(test.input); got != test.want {
-			t.Errorf("spokenText(%q) = %q, want %q", test.input, got, test.want)
+		if got := fedvoice.SpokenText(test.input); got != test.want {
+			t.Errorf("fedvoice.SpokenText(%q) = %q, want %q", test.input, got, test.want)
 		}
 	}
 }
@@ -73,10 +74,10 @@ func TestAgentVoiceOverrideAndTriggerCleanup(t *testing.T) {
 }
 
 func TestVoiceGuidanceUsesOnlyInstructions(t *testing.T) {
-	if got := parseVoiceVocalisation(`{"speech":"Altered reply","instructions":"Steady and reassuring."}`); got != "Steady and reassuring." {
+	if got := fedvoice.ParseVocalisation(`{"speech":"Altered reply","instructions":"Steady and reassuring."}`); got != "Steady and reassuring." {
 		t.Fatalf("unexpected direction: %q", got)
 	}
-	if got := parseVoiceVocalisation(`{"speech":"Altered reply"}`); got != "" {
+	if got := fedvoice.ParseVocalisation(`{"speech":"Altered reply"}`); got != "" {
 		t.Fatalf("model-supplied speech became a direction: %q", got)
 	}
 }

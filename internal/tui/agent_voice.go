@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/elevenlabs"
 	"github.com/rock-lab/fedlite/internal/fedvoice"
 )
 
@@ -41,6 +42,8 @@ func agentVoiceNode() cmdNode {
 	return cmdNode{Name: "voice", Desc: uiText("agent_voice_settings"), NeedsArg: true, Children: append(
 		settingBoolOptions(uiText("agent_voice_yes"), uiText("agent_voice_no")),
 		cmdNode{Name: "use", Desc: uiText("agent_voice_use"), NeedsArg: true},
+		cmdNode{Name: "provider", Desc: uiText("agent_voice_provider"), NeedsArg: true, Children: voiceProviderOptions()},
+		cmdNode{Name: "model", Desc: uiText("elevenlabs_speech_model"), NeedsArg: true},
 		cmdNode{Name: "list", Desc: uiText("voice_voices_description"), AutoGo: true},
 		cmdNode{Name: "preview", Desc: uiText("voice_preview_description"), AutoGo: true},
 		cmdNode{Name: "reference", Desc: uiText("agent_voice_reference"), NeedsArg: true},
@@ -48,6 +51,11 @@ func agentVoiceNode() cmdNode {
 		cmdNode{Name: "accept", Desc: uiText("agent_voice_accept"), AutoGo: true},
 		cmdNode{Name: "discard", Desc: uiText("agent_voice_discard"), AutoGo: true},
 	)}
+}
+
+func voiceProviderOptions() []cmdNode {
+	return []cmdNode{{Name: "fedvoice", Desc: uiText("voice_provider_fedvoice")},
+		{Name: elevenlabs.Provider, Desc: uiText("voice_provider_elevenlabs")}}
 }
 
 func (m *Model) editAgentVoice(args []string) (tea.Cmd, bool) {
@@ -90,6 +98,16 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 	}
 	operation := strings.ToLower(args[0])
 	switch operation {
+	case "provider":
+		if value == "fedvoice" || value == elevenlabs.Provider {
+			agent.VoiceProvider = value
+			return m.saveAgentVoice(agent)
+		}
+	case "model":
+		if agent.VoiceProvider == elevenlabs.Provider && len(value) <= 200 {
+			agent.ElevenLabsSpeechModel = value
+			return m.saveAgentVoice(agent)
+		}
 	case "yes", "no":
 		enabled := operation == "yes"
 		agent.FedVoiceTTS = &enabled
@@ -103,6 +121,16 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 		}
 		return m.saveAgentVoice(agent)
 	case "use":
+		if agent.VoiceProvider == elevenlabs.Provider {
+			if value != "default" && !elevenlabs.ValidVoiceID(value) {
+				break
+			}
+			if value == "default" {
+				value = ""
+			}
+			agent.ElevenLabsVoice = value
+			return m.saveAgentVoice(agent)
+		}
 		if voiceID.MatchString(value) {
 			agent.FedVoice = value
 			return m.saveAgentVoice(agent)
@@ -110,6 +138,17 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 	case "list":
 		return m.listVoiceOptions(settings, true)
 	case "preview":
+		if agent.VoiceProvider == elevenlabs.Provider {
+			if value == "default" {
+				agent.ElevenLabsVoice = ""
+			} else if value != "" {
+				if !elevenlabs.ValidVoiceID(value) {
+					break
+				}
+				agent.ElevenLabsVoice = value
+			}
+			return m.enqueueVoice("preview", agent.Name, uiText("voice_sample"), &agent, nil)
+		}
 		if len(localDraft.audio) != 0 {
 			m.stopVoice()
 			m.stopMic()

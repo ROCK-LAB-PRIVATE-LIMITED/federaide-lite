@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/elevenlabs"
 	"github.com/rock-lab/fedlite/internal/fedvoice"
 	"github.com/rock-lab/fedlite/internal/session"
 )
@@ -88,6 +89,12 @@ func micTrigger(gs config.GlobalSettings, key string) string {
 }
 
 func microphoneModel(gs config.GlobalSettings) string {
+	if gs.VoiceSTTProvider == elevenlabs.Provider {
+		if gs.ElevenLabsSTTModel == "" || gs.ElevenLabsSTTModel == "scribe_v1" {
+			return elevenlabs.DefaultSTTModel
+		}
+		return gs.ElevenLabsSTTModel
+	}
 	if gs.FedVoiceSTTModel == "" {
 		return "tiny"
 	}
@@ -153,6 +160,7 @@ func (m *Model) holdMic(key tea.KeyType, enhanced, repeat bool) tea.Cmd {
 	m.mic.release = release
 	*held = micKeyHold{key: key, last: time.Now(), enhanced: enhanced, generation: held.generation + 1}
 	scope, gen, keys := m.mic.scope, m.mic.generation, m.orch.Keystore
+	team := m.orch.Paths.TeamDir()
 	level := m.mic.level
 	previous, done := m.reserveMic()
 	return tea.Batch(voiceReleaseAfter(held.generation, releaseGrace), func() tea.Msg {
@@ -176,7 +184,7 @@ func (m *Model) holdMic(key tea.KeyType, enhanced, repeat bool) tea.Cmd {
 		event := micEvent{generation: gen, action: action, err: err}
 		if err == nil && ctx.Err() == nil && len(recording) > 3200 {
 			tx, stop := context.WithTimeout(ctx, 3*time.Minute)
-			event.text, event.err = transcribeMic(tx, gs, keys, recording)
+			event.text, event.err = transcribeMic(tx, gs, keys, team, recording)
 			stop()
 		}
 		event.action = "direct-" + event.action
@@ -230,13 +238,31 @@ func (m *Model) finishHold() {
 	m.syncLayout()
 }
 
-func transcribeMic(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, pcm []byte) (string, error) {
+func transcribeMic(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, team string, pcm []byte) (string, error) {
+	if gs.VoiceSTTProvider == elevenlabs.Provider {
+		return transcribeElevenLabs(ctx, gs, keys, team, fedvoice.WAV(pcm))
+	}
 	client, err := openVoiceClient(gs, keys)
 	if err != nil {
 		return "", err
 	}
 	defer client.Close()
 	return client.TranscribeWAV(ctx, microphoneModel(gs), fedvoice.WAV(pcm))
+}
+
+func transcribeElevenLabs(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, team string, wav []byte) (string, error) {
+	key, err := keys.Get(elevenlabs.KeyName(team))
+	if errors.Is(err, config.ErrSecretNotFound) {
+		return "", errors.New(uiText("elevenlabs_key_needed"))
+	}
+	if err != nil {
+		return "", err
+	}
+	client, err := elevenlabs.NewClient(key)
+	if err != nil {
+		return "", err
+	}
+	return client.Transcribe(ctx, wav, microphoneModel(gs))
 }
 
 func (m *Model) handleMicTest(args []string) tea.Cmd {
@@ -267,7 +293,7 @@ func (m *Model) maybeWakeword() tea.Cmd {
 		return nil
 	}
 	gs := config.LoadGlobalSettings()
-	if !m.micTest && !(gs.FedVoiceSTTEnabled && gs.FedVoiceHotword) {
+	if gs.VoiceSTTProvider == elevenlabs.Provider || !m.micTest && !(gs.FedVoiceSTTEnabled && gs.FedVoiceHotword) {
 		return nil
 	}
 	ctx := m.beginMic("connecting")
