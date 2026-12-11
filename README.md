@@ -95,7 +95,7 @@ The iPhone/iSH build always uses the encrypted file.
 ### FedVoice
 
 FedVoice is optional. Run `/voice` on a desktop build to see setup and playback
-commands. For a LAN HTTP gateway, use `/voice server http://192.168.29.236:8080`.
+commands. For a LAN HTTP gateway, use `/voice server http://fedvoice:8080`.
 For HTTPS, use the `https://` address and run `/voice cert /path/to/lan-cert.pem`
 if the gateway uses its own certificate. Copy your account token to the clipboard
 and run `/voice key` to save it in the keystore for that address.

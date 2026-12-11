@@ -2,10 +2,13 @@ package fedvoice
 
 import (
 	"bytes"
+	"context"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,7 +86,7 @@ func TestLANVoiceServerTransportAndRejectsRedirects(t *testing.T) {
 			t.Fatalf("unexpected LAN address: %q, %v", result, err)
 		}
 	}
-	for _, address := range []string{"http://8.8.8.8:8080", "http://lan.example:8080", "http://0.0.0.0:8080"} {
+	for _, address := range []string{"http://8.8.8.8:8080", "http://bad_name:8080", "http://0.0.0.0:8080"} {
 		if _, err := ServerAddress(address); err == nil {
 			t.Fatalf("accepted unsafe address %q", address)
 		}
@@ -106,5 +109,26 @@ func TestLANVoiceServerTransportAndRejectsRedirects(t *testing.T) {
 	defer client.Close()
 	if _, err := client.Capabilities(t.Context()); err == nil {
 		t.Fatal("expected the redirect to be rejected")
+	}
+}
+
+func TestHTTPVoiceDNSOnlyReturnsPrivateDialTargets(t *testing.T) {
+	private := netip.MustParseAddr("192.168.30.10")
+	public := netip.MustParseAddr("203.0.113.9")
+	lookup := func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		switch host {
+		case "fedvoice":
+			return nil, errors.New("no unqualified DNS record")
+		case "fedvoice.local":
+			return []netip.Addr{public, private}, nil
+		default:
+			return []netip.Addr{public}, nil
+		}
+	}
+	if addrs, err := lanAddresses(t.Context(), "fedvoice", lookup); err != nil || len(addrs) != 1 || addrs[0] != private {
+		t.Fatalf("LAN alias resolved to %v (%v)", addrs, err)
+	}
+	if _, err := lanAddresses(t.Context(), "public.example", lookup); err == nil {
+		t.Fatal("public destination accepted")
 	}
 }

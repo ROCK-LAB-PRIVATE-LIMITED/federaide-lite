@@ -16,21 +16,25 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/rock-lab/fedlite/internal/i18n"
 )
 
-const DefaultServer = "http://192.168.29.236:8080"
+const DefaultServer = "http://fedvoice:8080"
 const audioLimit = 16 << 20
 const guidedSpeechPath = "/v1/audio/speech/guided"
 
 var ErrGuidanceUnavailable = errors.New("FedVoice guidance is unavailable")
+
+var lanHostname = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?$`)
 
 type Client struct {
 	endpoint string
@@ -75,12 +79,56 @@ func ServerAddress(raw string) (string, error) {
 		u.Fragment != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") {
 		return "", errors.New(i18n.T("voice_address_invalid", "Invalid FedVoice server address."))
 	}
-	ip := net.ParseIP(u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || ip.IsLoopback() || ip.IsPrivate())) {
-		return "", errors.New(i18n.T("voice_https_required", "Use HTTPS or an explicit HTTP address on the private LAN."))
+	if u.Scheme != "https" && (u.Scheme != "http" || !validLANHost(u.Hostname())) {
+		return "", privateHTTPError()
 	}
 	u.Host = strings.ToLower(u.Host)
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func privateHTTPError() error {
+	return errors.New(i18n.T("voice_https_required", "Use HTTPS or an explicit HTTP address on the private LAN."))
+}
+
+func validLANHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return privateIP(ip)
+	}
+	return len(host) <= 253 && lanHostname.MatchString(host)
+}
+
+func privateIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLoopback()
+}
+
+func lanAddresses(ctx context.Context, host string, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
+	if strings.EqualFold(host, "localhost") {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.IPv6Loopback()}, nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if privateIP(ip) {
+			return []netip.Addr{ip}, nil
+		}
+		return nil, privateHTTPError()
+	}
+	addrs, err := lookup(ctx, "ip", host)
+	if err != nil && strings.EqualFold(strings.TrimSuffix(host, "."), "fedvoice") && ctx.Err() == nil {
+		addrs, err = lookup(ctx, "ip", "fedvoice.local")
+	}
+	if err != nil {
+		return nil, err
+	}
+	private := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		if privateIP(ip) {
+			private = append(private, ip)
+		}
+	}
+	if len(private) == 0 {
+		return nil, privateHTTPError()
+	}
+	return private, nil
 }
 
 func TokenKey(address string) string {
@@ -93,12 +141,24 @@ func NewClient(address, caPath, token string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	var cert []byte
 	if caPath != "" && strings.HasPrefix(address, "https://") {
-		cert, err := os.ReadFile(caPath)
+		cert, err = os.ReadFile(caPath)
 		if err != nil {
 			return nil, err
 		}
+	}
+	return NewClientWithCA(address, cert, token)
+}
+
+// NewClientWithCA accepts a PEM trust root read by clients from a confined file.
+func NewClientWithCA(address string, cert []byte, token string) (*Client, error) {
+	address, err := ServerAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if len(cert) != 0 {
 		// A configured FedVoice certificate is the trust root for this client.
 		roots := x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(cert) {
@@ -108,18 +168,28 @@ func NewClient(address, caPath, token string) (*Client, error) {
 	}
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	dialContext := dialer.DialContext
-	// Resolve HTTP localhost locally even if the system's hosts file overrides it.
-	if strings.HasPrefix(address, "http://localhost") {
+	if strings.HasPrefix(address, "http://") {
 		dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			_, port, err := net.SplitHostPort(addr)
+			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
 			}
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
-			if err == nil {
-				return conn, nil
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			addresses, err := lanAddresses(ctx, host, lookupVoiceLAN)
+			if err != nil {
+				return nil, err
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort("::1", port))
+			for _, ip := range addresses {
+				// Dial the checked literal, so a second DNS lookup cannot send a
+				// LAN credential to a public address.
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				err = dialErr
+			}
+			return nil, err
 		}
 	}
 	transport := &http.Transport{
@@ -330,7 +400,14 @@ func (c *Client) Transcribe(ctx context.Context, model, language, path string) (
 }
 
 func (c *Client) TranscribeWAV(ctx context.Context, model string, wav []byte) (string, error) {
-	return c.transcribe(ctx, model, "auto", "microphone.wav", wav)
+	return c.TranscribeWAVLanguage(ctx, model, "auto", wav)
+}
+
+func (c *Client) TranscribeWAVLanguage(ctx context.Context, model, language string, wav []byte) (string, error) {
+	if language == "" {
+		language = "auto"
+	}
+	return c.transcribe(ctx, model, language, "microphone.wav", wav)
 }
 
 func (c *Client) transcribe(ctx context.Context, model, language, name string, data []byte) (string, error) {
