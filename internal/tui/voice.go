@@ -69,7 +69,7 @@ type voiceOutputMsg struct {
 var speechCode = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
 var speechLink = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 var speechURL = regexp.MustCompile(`https?://[^\s]+|data:[^\s]+\x60?`)
-var speechDashes = regexp.MustCompile(`-+|—+`)
+var speechEmDashes = regexp.MustCompile(`—+`)
 var voiceID = regexp.MustCompile(`^(?:shared/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$`)
 
 func spokenText(raw string) string {
@@ -77,7 +77,7 @@ func spokenText(raw string) string {
 	raw = speechLink.ReplaceAllString(raw, "$1")
 	raw = speechURL.ReplaceAllString(raw, " ")
 	raw = strings.NewReplacer("**", "", "__", "", "`", "", "##", "").Replace(raw)
-	raw = speechDashes.ReplaceAllString(raw, " ${0} ")
+	raw = speechEmDashes.ReplaceAllString(raw, " ${0} ")
 	return strings.Join(strings.Fields(raw), " ")
 }
 

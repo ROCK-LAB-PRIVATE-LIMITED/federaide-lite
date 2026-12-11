@@ -17,13 +17,14 @@ type voiceTestCSI string
 
 func (s voiceTestCSI) String() string { return fmt.Sprintf("?CSI%v?", []byte(s)) }
 
-func TestSpokenTextSpacesDashes(t *testing.T) {
+func TestSpokenTextSpacesEmDashes(t *testing.T) {
 	for _, test := range []struct{ input, want string }{
-		{"One-two—three", "One - two — three"},
-		{"One —two- three", "One — two - three"},
+		{"One-two—three", "One-two — three"},
+		{"One —two- three", "One — two- three"},
 		{"One - two — three", "One - two — three"},
-		{"এক—দুই-তিন", "এক — দুই - তিন"},
-		{"**One-two** [three—four](https://example.org/a-b)", "One - two three — four"},
+		{"এক—দুই-তিন", "এক — দুই-তিন"},
+		{"**One-two** [three—four](https://example.org/a-b)", "One-two three — four"},
+		{"-5 and pre-release", "-5 and pre-release"},
 	} {
 		if got := spokenText(test.input); got != test.want {
 			t.Errorf("spokenText(%q) = %q, want %q", test.input, got, test.want)
