@@ -2,11 +2,13 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/rock-lab/fedlite/internal/config"
 )
 
@@ -93,13 +95,49 @@ func TestMicMeterTracksActualSoundPower(t *testing.T) {
 	}
 }
 
-func TestSTTSpinnerPreservesResponseHeadingWidth(t *testing.T) {
+func TestMicMeterRescalesWhenExtremesLeaveWindow(t *testing.T) {
+	for _, test := range []struct {
+		extreme, low, high, sample float64
+		before, after              string
+	}{
+		{1, 0.01, 0.1, 0.1, "▄", "█"},
+		{0.01, 0.1, 1, 0.1, "▄", "·"},
+	} {
+		var meter micMeter
+		updateMicLevel(&meter, test.extreme)
+		for i := 0; i < micLevelWindow-2; i++ {
+			if i%2 == 0 {
+				updateMicLevel(&meter, test.low)
+			} else {
+				updateMicLevel(&meter, test.high)
+			}
+		}
+		updateMicLevel(&meter, test.sample)
+		if got := meter.glyphs(time.Now()); !strings.HasSuffix(got, test.before) {
+			t.Fatalf("meter with previous extreme: %q, want it to end with %q", got, test.before)
+		}
+		updateMicLevel(&meter, test.sample)
+		if got := meter.glyphs(time.Now()); !strings.HasSuffix(got, test.after) {
+			t.Fatalf("meter after previous extreme expired: %q, want it to end with %q", got, test.after)
+		}
+	}
+}
+
+func TestTTSSpinnerPreservesResponseHeadingWidth(t *testing.T) {
 	for _, width := range []int{14, 48} {
 		for _, right := range []bool{false, true} {
 			plain, _ := responseHeading(Styles{}, "Agent", "#5ceabc", "", right, width)
-			spin, _ := responseHeading(Styles{}, "Agent", "#5ceabc", brailleFrames[0], right, width)
+			frame := brailleFrames[0]
+			spin, _ := responseHeading(Styles{}, "Agent", "#5ceabc", frame, right, width)
 			if lipgloss.Width(plain) != lipgloss.Width(spin) {
 				t.Errorf("spinner changed heading width: %d → %d", lipgloss.Width(plain), lipgloss.Width(spin))
+			}
+			want := "Agent  " + frame + " ─"
+			if right {
+				want = "─ " + frame + "  Agent"
+			}
+			if got := ansi.Strip(spin); !strings.Contains(got, want) {
+				t.Errorf("heading %q should contain %q", got, want)
 			}
 		}
 	}

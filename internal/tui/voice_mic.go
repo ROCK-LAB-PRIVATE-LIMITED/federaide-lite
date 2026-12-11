@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 	"unicode"
 
@@ -458,31 +458,52 @@ func voiceEnergy(frame []byte) float64 {
 	return math.Sqrt(squares / float64(len(frame)/2))
 }
 
+const (
+	micLevelWindow = 20 // Two seconds of 100 ms RMS samples.
+	micLevelStale  = 450 * time.Millisecond
+)
+
 type micMeter struct {
-	levels atomic.Uint32
-	last   atomic.Int64
+	mu          sync.Mutex
+	levels      [micLevelWindow]float64
+	next, count int
+	last        time.Time
 }
 
 func updateMicLevel(meter *micMeter, rms float64) {
-	// Quantize recent RMS samples on a decibel scale. A quiet room sits near
-	// the floor, while speech moves through multiple visible heights.
-	db := 20 * math.Log10(max(rms, 0.000001))
-	level := uint32(math.Round(max(0, min(8, (db+58)*8/48))))
-	meter.levels.Store((meter.levels.Load() << 4) | level)
-	meter.last.Store(time.Now().UnixMilli())
+	// Keep the quiet-room floor so near-silent input does not animate.
+	db := max(-58, 20*math.Log10(max(rms, 0.000001)))
+	meter.mu.Lock()
+	defer meter.mu.Unlock()
+	now := time.Now()
+	if now.Sub(meter.last) > micLevelStale {
+		meter.next, meter.count = 0, 0
+	}
+	meter.levels[meter.next] = db
+	meter.next = (meter.next + 1) % len(meter.levels)
+	meter.count = min(meter.count+1, len(meter.levels))
+	meter.last = now
 }
 
 func (meter *micMeter) glyphs(now time.Time) string {
-	if now.UnixMilli()-meter.last.Load() > 450 {
+	meter.mu.Lock()
+	defer meter.mu.Unlock()
+	if meter.count == 0 || now.Sub(meter.last) > micLevelStale {
 		return "·····"
 	}
-	const bars = "·▁▂▃▄▅▆▇█"
-	heights := []rune(bars)
-	var samples [5]rune
-	encoded := meter.levels.Load()
-	for i := len(samples) - 1; i >= 0; i-- {
-		samples[i] = heights[encoded&15]
-		encoded >>= 4
+	low, high := meter.levels[0], meter.levels[0]
+	for _, db := range meter.levels[1:meter.count] {
+		low, high = min(low, db), max(high, db)
+	}
+	if low == high {
+		return "·····"
+	}
+	heights := []rune("·▁▂▃▄▅▆▇█")
+	samples := [5]rune{'·', '·', '·', '·', '·'}
+	for i := 1; i <= min(len(samples), meter.count); i++ {
+		db := meter.levels[(meter.next+len(meter.levels)-i)%len(meter.levels)]
+		level := int(math.Round((db - low) / (high - low) * float64(len(heights)-1)))
+		samples[len(samples)-i] = heights[level]
 	}
 	return string(samples[:])
 }

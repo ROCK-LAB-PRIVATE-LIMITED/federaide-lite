@@ -158,6 +158,13 @@ func responseHeading(sty Styles, name, color, badge string, onRight bool, width 
 	pill := lipgloss.NewStyle().Background(lipgloss.Color(color)).Foreground(lipgloss.Color(ink)).
 		Padding(0, 1).Bold(true).Render(oneLine(safeChatText(name)))
 	style := lipgloss.NewStyle().Foreground(lipgloss.Color(color))
+	if badge != "" {
+		if onRight {
+			badge += " "
+		} else {
+			badge = " " + badge
+		}
+	}
 	ruleLen := maxInt(0, maxInt(4, width-lipgloss.Width(pill)-5)-lipgloss.Width(badge))
 	rule := style.Render(strings.Repeat("─", ruleLen))
 	if onRight {
