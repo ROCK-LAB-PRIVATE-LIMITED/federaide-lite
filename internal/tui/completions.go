@@ -64,7 +64,8 @@ type cmdNode struct {
 
 var builtinToolNames = []string{
 	"dispatch_subagent", "read", "search_web", "fetch_url", "save_file", "edit_file", "renderpdf",
-	"run_terminal_command", "resume_terminal_command", "send_team_dispatch", "searchcommonsweskills",
+	"run_terminal_command", "resume_terminal_command", "background_terminal_job", "resume_background_terminal",
+	"send_team_dispatch", "searchcommonsweskills",
 	"visual_computer_operation", "send_file_to_telegram",
 }
 

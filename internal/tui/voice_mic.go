@@ -31,6 +31,7 @@ type micCapture struct {
 	generation      uint64
 	phase           string
 	paused          bool
+	dictating       bool
 	transcribing    bool
 	level           *micMeter
 }
@@ -225,6 +226,7 @@ func (m *Model) finishHold() {
 	m.mic.release()
 	m.mic.phase = "transcribing"
 	m.mic.transcribing = true
+	m.sttSpinner = 0
 	m.syncLayout()
 }
 
@@ -289,6 +291,56 @@ func (m *Model) maybeWakeword() tea.Cmd {
 	}
 }
 
+type wakewordDictation struct {
+	pcm            []byte
+	action, target string
+	sequence       uint64
+}
+
+func transcribeWakewordDictation(ctx context.Context, gs config.GlobalSettings, jobs <-chan wakewordDictation,
+	transcribe func(context.Context, []byte) (string, error), report func(string, string, error),
+) {
+	var lastPrefixed uint64
+	for {
+		var job wakewordDictation
+		select {
+		case <-ctx.Done():
+			return
+		case job = <-jobs:
+			if ctx.Err() != nil {
+				return
+			}
+		}
+		text := ""
+		if len(job.pcm) > 0 {
+			report("stt-start", "", nil)
+			tx, stop := context.WithTimeout(ctx, 30*time.Second)
+			var err error
+			text, err = transcribe(tx, job.pcm)
+			stop()
+			if ctx.Err() != nil {
+				return
+			}
+			report("stt-end", "", nil)
+			if err != nil {
+				report("", "", err)
+				text = ""
+			}
+			prefixTarget := job.target != "" && job.sequence != lastPrefixed
+			if prefixTarget {
+				text = trimLeadingVoicePhrase(text, micTrigger(gs, "agent")+" "+strings.TrimPrefix(job.target, "@"))
+			}
+			text = trimVoiceTrigger(gs, text)
+			if prefixTarget && text != "" {
+				text, lastPrefixed = job.target+" "+text, job.sequence
+			}
+		}
+		if text != "" || job.action != "append" {
+			report(job.action, text, nil)
+		}
+	}
+}
+
 func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, targets map[string]string, testing bool, level *micMeter,
 	report func(string, string, error)) error {
 	client, err := openVoiceClient(gs, keys)
@@ -334,7 +386,9 @@ func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config
 	}()
 	var recording, pre []byte
 	var recordingActive, started bool
-	var prefix string
+	var target string
+	var targetDeadline time.Time
+	var sequence uint64
 	var quiet int
 	var signalBytes int
 	var peak float64
@@ -342,29 +396,32 @@ func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config
 	preBytes := int(micVAD(gs, "preroll") * pcmSecond)
 	silence := int(micVAD(gs, "silence") * pcmSecond)
 	minimum := int(micVAD(gs, "minimum") * pcmSecond)
+	invocation := voiceWords(micTrigger(gs, "agent"))
+	dictation := make(chan wakewordDictation, 4)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		transcribeWakewordDictation(listen, gs, dictation, func(ctx context.Context, pcm []byte) (string, error) {
+			return client.TranscribeWAV(ctx, microphoneModel(gs), fedvoice.WAV(pcm))
+		}, report)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 	flush := func(action string) {
-		text := ""
+		targetDeadline = time.Time{}
+		job := wakewordDictation{action: action, target: target, sequence: sequence}
 		if len(recording) >= max(3200, minimum) {
-			report("stt-start", "", nil)
-			tx, stop := context.WithTimeout(listen, 30*time.Second)
-			var err error
-			text, err = client.TranscribeWAV(tx, microphoneModel(gs), fedvoice.WAV(recording))
-			stop()
-			report("stt-end", "", nil)
-			if err != nil {
-				report("", "", err)
-			}
-			text = trimVoiceTrigger(gs, text)
-			if prefix != "" {
-				text = trimLeadingVoicePhrase(text, micTrigger(gs, "agent")+" "+strings.TrimPrefix(prefix, "@"))
-			}
+			job.pcm = recording
 		}
-		recording, quiet = recording[:0], 0
-		if text != "" && prefix != "" {
-			text, prefix = prefix+" "+text, ""
+		recording, quiet = nil, 0
+		if job.pcm == nil && action == "append" {
+			return
 		}
-		if text != "" || action != "append" {
-			report(action, text, nil)
+		select {
+		case dictation <- job:
+		case <-listen.Done():
 		}
 	}
 
@@ -381,29 +438,39 @@ func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config
 			if testing && strings.TrimSpace(event.Text) != "" {
 				report("partial", event.Text, nil)
 			}
-			action, target := event.Action, targets[event.Target]
+			action, invoked := event.Action, targets[event.Target]
+			if action == "start" && recordingActive && invoked != "" && time.Now().Before(targetDeadline) {
+				target, targetDeadline = invoked, time.Time{}
+				report("trigger-start", target, nil)
+			}
 			if action != "" && (action != "start" || !recordingActive) {
-				if err := wire.Reset(listen); err != nil {
-					return err
+				// A general wakeword can be the first partial of a named
+				// invocation. Give the recognizer time to hear the name.
+				if action == "start" && invoked == "" && invocation != "" && voiceWords(event.Text) == invocation {
+					targetDeadline = time.Now().Add(2 * time.Second)
+				} else {
+					if err := wire.Reset(listen); err != nil {
+						return err
+					}
+					for len(results) > 0 {
+						<-results
+					}
 				}
-				for len(results) > 0 {
-					<-results
-				}
-				report("trigger-"+action, target, nil)
+				report("trigger-"+action, invoked, nil)
 				switch action {
 				case "start":
-					recordingActive, prefix = true, target
+					recordingActive, target = true, invoked
+					sequence++
 					recording = append(recording[:0], pre...)
 				case "delete":
-					recordingActive, prefix, quiet = false, "", 0
-					recording = recording[:0]
-					report("delete", "", nil)
+					recordingActive, recording, pre = false, nil, nil
+					flush("delete")
 				case "stop":
+					recordingActive, pre = false, nil
 					flush("append")
-					recordingActive, prefix = false, ""
 				case "send":
+					recordingActive, pre = false, nil
 					flush("submit")
-					recordingActive, prefix = false, ""
 				}
 			}
 		default:
@@ -565,8 +632,17 @@ func (m *Model) finishMicEvent(event micEvent) tea.Cmd {
 	}
 	if action == "stt-start" || action == "stt-end" {
 		m.mic.transcribing = action == "stt-start"
+		if m.mic.transcribing {
+			m.sttSpinner = 0
+		}
 		m.syncLayout()
 		return nil
+	}
+	switch action {
+	case "trigger-start":
+		m.mic.dictating = true
+	case "trigger-stop", "trigger-send", "trigger-delete":
+		m.mic.dictating = false
 	}
 	if m.micTest {
 		var label string
@@ -642,15 +718,33 @@ func (m *Model) voiceStatus() string {
 	if (m.voice.cancel != nil && !m.voice.waiting) || m.voicePreview {
 		icons = " 🔊"
 	}
+	return icons + m.microphoneStatus()
+}
+
+func (m *Model) microphoneStatus() string {
+	var icon string
+	color := m.sty.Palette.Info
 	switch m.mic.phase {
-	case "hold":
-		icons += " 🎤"
+	case "hold", "transcribing":
+		icon = "🎤"
+		color = m.sty.Palette.Success
 	case "hotword":
-		icons += " 🎙️"
+		icon = "🎙︎"
+		if m.mic.dictating {
+			color = m.sty.Palette.Success
+		}
 	}
-	if m.mic.level != nil && (m.mic.phase == "hold" || m.mic.phase == "hotword") {
-		style := lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Success))
-		icons += " " + style.Render(m.mic.level.glyphs(time.Now()))
+	var status string
+	if icon != "" {
+		style := lipgloss.NewStyle().Foreground(lipgloss.Color(color))
+		status = " " + style.Render(icon)
+		if m.mic.level != nil && (m.mic.phase == "hold" || m.mic.phase == "hotword") {
+			status += " " + style.Render(m.mic.level.glyphs(time.Now()))
+		}
 	}
-	return icons
+	if m.mic.transcribing {
+		style := lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Info))
+		status += " " + style.Render(brailleFrames[m.sttSpinner])
+	}
+	return status
 }

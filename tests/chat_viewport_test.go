@@ -108,8 +108,8 @@ func TestComposerUsesAgentAccentAndTerminalBackground(t *testing.T) {
 			text := lipgloss.NewStyle().Foreground(lipgloss.Color(palette.FgBase))
 			firstRow, secondRow := ansi.Strip(lines[i+2]), ansi.Strip(lines[i+3])
 			if !strings.Contains(line, agentFG) ||
-				!strings.Contains(lines[i+2], agentFG+"m >> ") ||
-				!strings.Contains(firstRow, " >> Draft") || !strings.Contains(secondRow, "::: Continuation") ||
+				!strings.Contains(lines[i+2], agentFG+"m>>> ") ||
+				!strings.Contains(firstRow, ">>> Draft") || !strings.Contains(secondRow, "::: Continuation") ||
 				!strings.Contains(lines[i+3], text.Render("Continuation")) {
 				t.Fatalf("composer style or prompts did not match:\n%q", lines[i:i+6])
 			}
@@ -161,7 +161,7 @@ func TestComposerHighlightCanBeUsedWithOrWithoutBorder(t *testing.T) {
 		lines := strings.Split(model.View(), "\n")
 		for i, line := range lines {
 			plain := ansi.Strip(line)
-			if !strings.Contains(plain, " >> Message,") {
+			if !strings.Contains(plain, ">>> Message,") {
 				continue
 			}
 			if got := strings.HasPrefix(plain, "│"); got != border {
@@ -244,7 +244,7 @@ func TestMessageHighlightSettings(t *testing.T) {
 				user = line
 			case strings.Contains(plain, agentText):
 				agent = line
-			case strings.Contains(plain, " >> Message,"):
+			case strings.Contains(plain, ">>> Message,"):
 				input = line
 			}
 		}
@@ -450,7 +450,11 @@ func TestSlashCompletionsKeepCommandVisibleWhileDescriptionScrolls(t *testing.T)
 				submit("/settings animation iphone_step_ms 100")
 				submit("/settings animation repeat_delay_ms 0")
 				submit("/settings animation step_ms 0") // Zero is valid for a pause only.
-				want := config.AnimationSettings{StartDelayMS: 900, StepMS: 100, IPhoneStepMS: 100}
+				if got := config.LoadGlobalSettings().Animation.ComposerPauseMS; got != 5000 {
+					t.Fatalf("composer pause defaults to %d ms, want 5000", got)
+				}
+				submit("/settings animation composer_pause_ms 3500")
+				want := config.AnimationSettings{StartDelayMS: 900, StepMS: 100, IPhoneStepMS: 100, ComposerPauseMS: 3500}
 				if got := config.LoadGlobalSettings().Animation; got != want {
 					t.Fatalf("saved timing is %+v, want %+v", got, want)
 				}

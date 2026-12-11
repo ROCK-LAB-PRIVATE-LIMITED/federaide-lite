@@ -1148,6 +1148,7 @@ Ctrl+P पीछे  Enter सहेजें"
 "animation_column_duration","Time per column","প্রতি কলামের সময়","प्रति कॉलम समय"
 "animation_iphone_duration","Time per column on iPhone/iSH","iPhone/iSH-এ প্রতি কলামের সময়","iPhone/iSH पर प्रति कॉलम समय"
 "animation_pause","Pause between passes","স্ক্রলের মাঝের বিরতি","स्क्रॉल के बीच का विराम"
+"animation_composer_pause","Pause between input prompt sweeps","ইনপুট প্রম্পটের অ্যানিমেশনের মাঝের বিরতি","इनपुट प्रॉम्प्ट ऐनिमेशन के बीच का विराम"
 "highlight_theme","Theme","থিম","थीम"
 "highlight_rgb_picker","RGB picker · ","RGB বাছাই · ","RGB चयन · "
 "cli_prompt_resume_conflict","-p (--prompt) is incompatible with -r (--resume); -p always opens a fresh chat","-p (--prompt) ও -r (--resume) একসঙ্গে ব্যবহার করা যায় না। -p সবসময় নতুন চ্যাট খোলে।","-p (--prompt) और -r (--resume) साथ इस्तेमाल नहीं हो सकते। -p हमेशा नई बातचीत खोलता है।"
@@ -1349,12 +1350,9 @@ Subcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] 
 "background_job_status","Background job %s: %s","",""
 "terminal_permission_changed","Error: Terminal permission changed or the action was cancelled.","",""
 "background_job_no_ui","Error: No interactive UI is available.","",""
-"background_job_no_input","No input was sent to the background job.","",""
-"background_job_secret","Error: Use ask_user for a secret prompt.","",""
-"background_job_write_failed","Error writing to background job: %v","",""
 "background_job_input_sent","Input sent to background job %s.","",""
 "terminal_resume_busy","Error: Another operation is already using this terminal.","",""
-"background_job_invalid","Error: Specify one background job action and only its required arguments.","",""
+"background_job_invalid","Error: Specify one background job action and its allowed arguments.","ত্রুটি: একটি পটভূমি কাজ ও তার অনুমোদিত আর্গুমেন্ট দিন।","त्रुटि: पृष्ठभूमि कार्य की एक क्रिया और उसके अनुमत आर्गुमेंट दें।"
 "background_job_start_failed","Error starting background job: %v","",""
 "background_job_started","Background job %s started.","",""
 "terminal_resume_one_action","Error: Specify exactly one resume action: ask_user, input, wait_only, send_eof, or terminate.","",""
@@ -1436,7 +1434,16 @@ Subcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] 
 "voice_send_toggle","Send dictation when the hold-to-talk key is released","কথা বলার কী ছাড়লে লেখা পাঠান","दबाकर बोलने की कुंजी छोड़ने पर डिक्टेशन भेजें"
 "voice_send_off","Leave dictation in the composer on release","কী ছাড়লে কথার লেখা বার্তা ঘরে রাখুন","कुंजी छोड़ने पर डिक्टेशन संदेश बॉक्स में रखें"
 "voice_device_option","Choose the microphone device or enter default","মাইক্রোফোন ডিভাইস বাছুন অথবা default লিখুন","माइक्रोफ़ोन उपकरण चुनें या default दर्ज करें"
-"voice_triggers_option","Set comma-separated start, stop, send, delete, or agent phrases","কমা দিয়ে আলাদা করা start, stop, send, delete বা agent বাক্যাংশ সেট করুন","अल्पविराम से अलग start, stop, send, delete या agent वाक्यांश सेट करें"
+"voice_triggers_option","Open the wakeword settings","জাগানোর শব্দের সেটিংস খুলুন","जागृति शब्दों की सेटिंग खोलें"
+"voice_triggers_title","Wakeword settings","জাগানোর শব্দের সেটিংস","जागृति शब्दों की सेटिंग"
+"voice_triggers_help","Separate phrases with commas. Leave a field blank to disable that action.","বাক্যাংশগুলি কমা দিয়ে আলাদা করুন। কোনো কাজ বন্ধ করতে তার ঘর ফাঁকা রাখুন।","वाक्यांशों को अल्पविराम से अलग करें। किसी क्रिया को बंद करने के लिए उसका फ़ील्ड खाली छोड़ें।"
+"voice_triggers_start","Start dictation","কথার লেখা শুরু করুন","डिक्टेशन शुरू करें"
+"voice_triggers_stop","Stop dictation and fill the input box","কথার লেখা থামিয়ে ইনপুট ঘরে লিখুন","डिक्टेशन रोकें और इनपुट बॉक्स भरें"
+"voice_triggers_send","Send the dictated message","মুখে বলা বার্তা পাঠান","बोला गया संदेश भेजें"
+"voice_triggers_delete","Delete the last dictated text","সর্বশেষ মুখে বলা লেখা মুছুন","पिछला बोला गया पाठ हटाएँ"
+"voice_triggers_agent","Call an agent, team, or room with this phrase before its name","এজেন্ট, দল বা ঘরের নামের আগে এই বাক্যাংশ বলে ডাকুন","एजेंट, टीम या रूम को बुलाने के लिए उसके नाम से पहले यह वाक्यांश बोलें"
+"voice_triggers_length","Enter no more than 400 characters.","৪০০টির বেশি অক্ষর লিখবেন না।","अधिकतम 400 वर्ण दर्ज करें।"
+"voice_triggers_agent_single","Enter one invocation phrase without a comma.","কমা ছাড়া ডাকার একটি বাক্যাংশ লিখুন।","अल्पविराम के बिना बुलाने का एक वाक्यांश दर्ज करें।"
 "voice_vad_option","Set energy, silence, preroll, or minimum speech duration","energy, silence, preroll বা minimum কথার সময় সেট করুন","energy, silence, preroll या minimum बोलने की अवधि सेट करें"
 "voice_stt_disabled","Enable microphone speech recognition with /voice stt yes.","/voice stt yes দিয়ে মাইক্রোফোনে কথার স্বীকৃতি চালু করুন।","/voice stt yes से माइक्रोफ़ोन वाक् पहचान चालू करें।"
 "voice_mic_error","Microphone capture failed","মাইক্রোফোনে রেকর্ডিং ব্যর্থ হয়েছে","माइक्रोफ़ोन रिकॉर्डिंग विफल रही"
@@ -1463,3 +1470,47 @@ Subcommands: list | create <name> [dir] | switch <name> | delete <name> [purge] 
 "voice_guidance_on","Use the agent’s current affect to guide automatic VoxCPM2 speech","স্বয়ংক্রিয় VoxCPM2 কথনে এজেন্টের বর্তমান আবেগ ব্যবহার করুন","स्वचालित VoxCPM2 वाणी के लिए एजेंट की मौजूदा भाव-दशा का उपयोग करें"
 "voice_guidance_off","Speak automatic replies directly in the assigned voice","নির্ধারিত কণ্ঠে সরাসরি উত্তর পড়ে শোনান","निर्धारित आवाज़ में जवाब सीधे पढ़ें"
 "voice_active_tts_model","Active TTS model %s · Guidance available %s","সক্রিয় TTS মডেল %s · নির্দেশনা উপলব্ধ %s","सक्रिय TTS मॉडल %s · मार्गदर्शन उपलब्ध %s"
+"terminal_paused_secret","
+SECURITY: This looks like a password/secret prompt. Use %s(%s=%q, ask_user=true, is_secret=true) for masked entry.","
+নিরাপত্তা: এটি পাসওয়ার্ড বা গোপন তথ্যের প্রম্পট বলে মনে হচ্ছে। গোপনে লিখতে %s(%s=%q, ask_user=true, is_secret=true) ব্যবহার করুন।","
+सुरक्षा: यह पासवर्ड या गोपनीय जानकारी का प्रॉम्प्ट लगता है। छिपाकर दर्ज करने के लिए %s(%s=%q, ask_user=true, is_secret=true) का उपयोग करें।"
+"terminal_paused_result","[TERMINAL PAUSED — WAITING FOR INPUT OR CONTINUATION]
+Session ID: %s
+Command: %s
+Detected State: %s
+Intermediate Output:
+%s%s
+
+Call %s with %s=%q and one action: input, wait_only, ask_user, send_eof, or terminate.","[টার্মিনাল বিরতিতে — ইনপুট বা পরবর্তী নির্দেশের অপেক্ষায়]
+সেশন আইডি: %s
+কমান্ড: %s
+শনাক্ত অবস্থা: %s
+মধ্যবর্তী আউটপুট:
+%s%s
+
+%s চালান %s=%q এবং একটি কাজ দিয়ে: input, wait_only, ask_user, send_eof অথবা terminate।","[टर्मिनल रुका है — इनपुट या अगले निर्देश की प्रतीक्षा]
+सत्र आईडी: %s
+कमांड: %s
+पहचानी गई स्थिति: %s
+मध्यवर्ती आउटपुट:
+%s%s
+
+%s को %s=%q और एक क्रिया के साथ चलाएँ: input, wait_only, ask_user, send_eof या terminate।"
+"terminal_stopped","Terminal session %s stopped.","টার্মিনাল সেশন %s থামানো হয়েছে।","टर्मिनल सत्र %s रोक दिया गया।"
+"terminal_remaining_output","
+Remaining output:
+%s","
+বাকি আউটপুট:
+%s","
+शेष आउटपुट:
+%s"
+"terminal_waiting_for_input","(Command is waiting for user input)","(কমান্ড ব্যবহারকারীর ইনপুটের অপেক্ষায় আছে)","(कमांड उपयोगकर्ता के इनपुट की प्रतीक्षा कर रही है)"
+"terminal_operation_cancelled","Terminal operation cancelled.","টার্মিনালের কাজ বাতিল হয়েছে।","टर्मिनल की क्रिया रद्द हुई।"
+"terminal_input_deferred","Prompt handed back to the agent. No input was sent.","প্রম্পট এজেন্টকে ফেরত দেওয়া হয়েছে। কোনো ইনপুট পাঠানো হয়নি।","प्रॉम्प्ट एजेंट को लौटा दिया गया। कोई इनपुट नहीं भेजा गया।"
+"terminal_secret_requires_user","Error: This prompt requires masked entry. Use ask_user=true with is_secret=true.","ত্রুটি: এই প্রম্পটে গোপনে লিখতে হবে। ask_user=true এবং is_secret=true ব্যবহার করুন।","त्रुटि: इस प्रॉम्प्ट में छिपाकर दर्ज करना ज़रूरी है। ask_user=true और is_secret=true का उपयोग करें।"
+"terminal_input_write_failed","Error writing to terminal %s: %v","টার্মিনাল %s-এ লিখতে ত্রুটি: %v","टर्मिनल %s में लिखने में त्रुटि: %v"
+"terminal_resume_unknown_field","Error: Unknown terminal resume parameter %q.","ত্রুটি: টার্মিনাল পুনরায় চালুর অজানা প্যারামিটার %q।","त्रुटि: टर्मिनल जारी रखने का अज्ञात पैरामीटर %q।"
+"terminal_resume_invalid_id","Error: Provide the exact terminal ID, such as term_1, in %q.","ত্রুটি: %q-এ টার্মিনালের সঠিক আইডি দিন, যেমন term_1।","त्रुटि: %q में टर्मिनल की सटीक आईडी दें, जैसे term_1।"
+"terminal_resume_invalid_arg","Error: Invalid terminal resume argument: %v","ত্রুটি: টার্মিনাল পুনরায় চালুর আর্গুমেন্ট অবৈধ: %v","त्रुटि: टर्मिनल जारी रखने का आर्गुमेंट अमान्य है: %v"
+"terminal_resume_string_arg","Error: Terminal resume parameter %q must be a string.","ত্রুটি: টার্মিনাল পুনরায় চালুর প্যারামিটার %q অবশ্যই টেক্সট হতে হবে।","त्रुटि: टर्मिनल जारी रखने का पैरामीटर %q टेक्स्ट होना चाहिए।"
+"terminal_resume_prompt_args","Error: Set ask_user=true to supply prompt or is_secret.","ত্রুটি: prompt বা is_secret দিতে ask_user=true সেট করুন।","त्रुटि: prompt या is_secret देने के लिए ask_user=true सेट करें।"

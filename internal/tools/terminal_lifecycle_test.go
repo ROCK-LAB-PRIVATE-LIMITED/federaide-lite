@@ -118,3 +118,210 @@ func TestTerminalExitedWhilePausedRetainsOutput(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBackgroundResumeWaitInputAndEOFPreserveLogs(t *testing.T) {
+	t.Cleanup(CloseAllTerminalSessions)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	id, err := StartBackgroundJob(ctx, dir, dir, `printf 'Enter first value: '; IFS= read -r line; printf 'payload:%s\nEnter another value: ' "$line"; IFS= read -r final || printf 'got EOF\n'`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := func(opts TerminalResumeOptions, log func(string)) string {
+		opts.Timeout = 300 * time.Millisecond
+		return ResumeBackgroundTerminal(ctx, id, opts, log, nil)
+	}
+	out := resume(TerminalResumeOptions{WaitOnly: true}, nil)
+	if !strings.Contains(out, "Enter first value:") || !strings.Contains(out, "resume_background_terminal") || !strings.Contains(out, "job_id=") {
+		t.Fatalf("background wait did not return the resume instructions: %s", out)
+	}
+	out = resume(TerminalResumeOptions{Input: "part", AppendNewline: false}, nil)
+	if strings.Contains(out, "payload:part") || !strings.Contains(out, "PAUSED") {
+		t.Fatalf("input without a newline executed prematurely: %s", out)
+	}
+	var logs []string
+	out = resume(TerminalResumeOptions{Input: " two", AppendNewline: true}, func(line string) { logs = append(logs, line) })
+	if !strings.Contains(out, "payload:part two") || !strings.Contains(strings.Join(logs, "\n"), "payload:part two") {
+		t.Fatalf("background resume did not return and stream the assembled input: %q / %v", out, logs)
+	}
+	out = resume(TerminalResumeOptions{SendEOF: true}, nil)
+	if !strings.Contains(out, "got EOF") || strings.Contains(out, "EXIT_ERROR") {
+		t.Fatalf("background EOF did not reach the terminal: %s", out)
+	}
+	out = ControlBackgroundJob(ctx, id, "logs", "", nil)
+	if !strings.Contains(out, "payload:part two") || !strings.Contains(out, "got EOF") {
+		t.Fatalf("resuming consumed the retained log tail: %s", out)
+	}
+}
+
+func TestBackgroundWorkerPasswordHandoff(t *testing.T) {
+	t.Cleanup(CloseAllTerminalSessions)
+	dir := t.TempDir()
+	worker := TerminalOwner{Team: dir, Conversation: "chat", Agent: "parent", Worker: "worker"}
+	parent := worker
+	parent.Worker = ""
+	workerCtx := WithTerminalOwner(t.Context(), worker)
+	parentCtx := WithTerminalOwner(t.Context(), parent)
+	events := make(chan BackgroundJobEvent, 4)
+	id, err := StartBackgroundJob(workerCtx, dir, dir, `printf 'Password: '; IFS= read -r value; printf 'echoed:%s\n' "$value"`, func(e BackgroundJobEvent) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	CloseWorkerTerminals(worker)
+	select {
+	case event := <-events:
+		if !event.NeedsInput || event.ID != id {
+			t.Fatalf("expected a prompt event: %+v", event)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker's background job did not request input")
+	}
+	for _, other := range []TerminalOwner{
+		{Team: dir, Conversation: "chat", Agent: "parent", Worker: "sibling"},
+		{Team: dir, Conversation: "chat", Agent: "other"},
+		{Team: dir, Conversation: "different", Agent: "parent"},
+	} {
+		ctx := WithTerminalOwner(t.Context(), other)
+		if got := ResumeBackgroundTerminal(ctx, id, TerminalResumeOptions{Terminate: true}, nil, nil); !strings.Contains(got, "not found") {
+			t.Fatalf("resume allowed a different owner: %+v: %s", other, got)
+		}
+	}
+	if got := ResumeForegroundTerminal(parentCtx, id, TerminalResumeOptions{Terminate: true}, nil, nil); !strings.Contains(got, "not found") {
+		t.Fatalf("foreground tool accepted a background ID: %s", got)
+	}
+	if got := ControlBackgroundJob(workerCtx, id, "status", "", nil); !strings.Contains(got, "running") {
+		t.Fatalf("worker lost access to its job: %s", got)
+	}
+	if got := ControlBackgroundJob(parentCtx, id, "input", "blocked-legacy-value", nil); !strings.Contains(got, "requires masked entry") {
+		t.Fatalf("legacy background input accepted a password: %s", got)
+	}
+	if got := ResumeBackgroundTerminal(parentCtx, id, TerminalResumeOptions{Input: "blocked-resume-value", AppendNewline: true}, nil, nil); !strings.Contains(got, "requires masked entry") {
+		t.Fatalf("background resume accepted direct password input: %s", got)
+	}
+	const secret = "fake-review-password"
+	opts := TerminalResumeOptions{AskUser: true, AppendNewline: true, Prompt: "Enter the requested value"}
+	var stream []string
+	got := ResumeBackgroundTerminal(parentCtx, id, opts, func(line string) { stream = append(stream, line) }, func(_, _, prompt string, masked bool) (string, string) {
+		if !masked || prompt != opts.Prompt {
+			t.Fatalf("expected the custom masked prompt, got %q with masked=%t", prompt, masked)
+		}
+		return "send", secret
+	})
+	tail := ControlBackgroundJob(parentCtx, id, "logs", "", nil)
+	for _, output := range []string{got, tail, strings.Join(stream, "\n")} {
+		if strings.Contains(output, secret) || strings.Contains(output, "blocked-") || !strings.Contains(output, "echoed:[REDACTED]") {
+			t.Fatalf("secret was not redacted: %q", output)
+		}
+	}
+}
+
+func TestBackgroundExplicitMaskAndPromptControls(t *testing.T) {
+	t.Cleanup(CloseAllTerminalSessions)
+	dir := t.TempDir()
+	ctx := t.Context()
+	id, err := StartBackgroundJob(ctx, dir, dir, `printf 'Enter a value: '; IFS= read -r value; printf 'echoed:%s\n' "$value"`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := TerminalResumeOptions{IsSecret: true, Prompt: "Hidden value", AppendNewline: true}
+	ask := func(action, input string) string {
+		return ControlBackgroundJobWithOptions(ctx, id, "ask_user", opts, func(_, _, prompt string, masked bool) (string, string) {
+			if prompt != opts.Prompt || !masked {
+				t.Fatalf("expected explicit secret entry: %q, %t", prompt, masked)
+			}
+			return action, input
+		})
+	}
+	if got := ask("delegate", ""); !strings.Contains(got, "handed back") {
+		t.Fatalf("Tab did not return the prompt to the agent: %s", got)
+	}
+	opts.AppendNewline = false
+	if got := ask("send", "fake-"); !strings.Contains(got, "Input sent") {
+		t.Fatalf("explicit secret entry did not send the input: %s", got)
+	}
+	if got := ControlBackgroundJob(ctx, id, "input", "unmasked", nil); !strings.Contains(got, "requires masked entry") {
+		t.Fatalf("partial masked input released the prompt to plain input: %s", got)
+	}
+	opts.AppendNewline = true
+	if got := ask("send", "token"); !strings.Contains(got, "Input sent") {
+		t.Fatalf("masked entry did not complete the line: %s", got)
+	}
+	got := ResumeBackgroundTerminal(ctx, id, TerminalResumeOptions{WaitOnly: true, Timeout: time.Second}, nil, nil)
+	if !strings.Contains(got, "echoed:[REDACTED][REDACTED]") || strings.Contains(got, "fake-") || strings.Contains(got, "token") {
+		t.Fatalf("explicit secret leaked in the resumed result: %s", got)
+	}
+
+	id, err = StartBackgroundJob(ctx, dir, dir, "read value", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = ask("abort", "")
+	if !strings.Contains(got, "stopped") || strings.Contains(got, "EXIT_ERROR") {
+		t.Fatalf("Esc did not stop the background job: %s", got)
+	}
+	if got := ControlBackgroundJob(ctx, id, "status", "", nil); !strings.Contains(got, "stopped") {
+		t.Fatalf("Esc left the background job running: %s", got)
+	}
+}
+
+func TestCancellingBackgroundResumeLeavesJobRunning(t *testing.T) {
+	t.Cleanup(CloseAllTerminalSessions)
+	dir := t.TempDir()
+	id, err := StartBackgroundJob(t.Context(), dir, dir, "read value", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	opts := TerminalResumeOptions{WaitOnly: true, Timeout: time.Second}
+	if got := ResumeBackgroundTerminal(ctx, id, opts, nil, nil); !strings.Contains(got, "cancelled") {
+		t.Fatalf("wait did not return when cancelled: %s", got)
+	}
+	if got := ControlBackgroundJob(t.Context(), id, "status", "", nil); !strings.Contains(got, "running") {
+		t.Fatalf("cancelling a wait killed the background job: %s", got)
+	}
+}
+
+func TestBackgroundNaturalFailureStillNotifies(t *testing.T) {
+	t.Cleanup(CloseAllTerminalSessions)
+	dir := t.TempDir()
+	events := make(chan BackgroundJobEvent, 2)
+	id, err := StartBackgroundJob(t.Context(), dir, dir, "exit 7", func(event BackgroundJobEvent) { events <- event })
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-events:
+		if event.ID != id || !event.Failed || event.NeedsInput {
+			t.Fatalf("natural failure did not produce a failed exit event: %+v", event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("natural failure did not notify")
+	}
+	out := ResumeBackgroundTerminal(t.Context(), id, TerminalResumeOptions{WaitOnly: true}, nil, nil)
+	if !strings.Contains(out, "EXIT_ERROR: exit status 7") {
+		t.Fatalf("resuming the exited job did not return the exit error: %s", out)
+	}
+}
+
+func TestBackgroundResumeCursorSurvivesLogRollover(t *testing.T) {
+	t.Cleanup(CloseAllTerminalSessions)
+	dir := t.TempDir()
+	id, err := StartBackgroundJob(t.Context(), dir, dir, `printf 'old-output\nEnter value: '; read value; printf '%040000d\nfinal-output\n' 0`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ResumeBackgroundTerminal(t.Context(), id, TerminalResumeOptions{WaitOnly: true, Timeout: time.Second}, nil, nil)
+	if !strings.Contains(got, "old-output") {
+		t.Fatalf("initial wait missed output: %s", got)
+	}
+	got = ResumeBackgroundTerminal(t.Context(), id, TerminalResumeOptions{Input: "answer", AppendNewline: true, Timeout: time.Second}, nil, nil)
+	if strings.Contains(got, "old-output") || !strings.Contains(got, "final-output") {
+		t.Fatalf("resume cursor lost new output after rollover: %.100s (length %d)", got, len(got))
+	}
+	tail := ControlBackgroundJob(t.Context(), id, "logs", "", nil)
+	if strings.Contains(tail, "old-output") || !strings.Contains(tail, "final-output") || len(tail) > backgroundLogLimit+100 {
+		t.Fatalf("unexpected retained log tail: %.100s (length %d)", tail, len(tail))
+	}
+}

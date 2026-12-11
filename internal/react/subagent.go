@@ -219,7 +219,7 @@ func (parent *ToolRegistry) subagentTools() *ToolRegistry {
 	for _, def := range parent.llmDefs {
 		name := def.Function.Name
 		switch name {
-		case "read", "save_file", "edit_file", "renderpdf", "search_web", "fetch_url", "run_terminal_command", "resume_terminal_command", backgroundJobTool:
+		case "read", "save_file", "edit_file", "renderpdf", "search_web", "fetch_url", "run_terminal_command", foregroundResumeTool, backgroundJobTool, backgroundResumeTool:
 		default:
 			if !strings.HasPrefix(name, config.MCPToolPrefix) {
 				continue

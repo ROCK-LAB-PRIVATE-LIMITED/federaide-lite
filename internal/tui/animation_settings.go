@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -22,6 +23,7 @@ func animationParameters(a *config.AnimationSettings) []animationParameter {
 		{"step_ms", uiText("animation_column_duration"), &a.StepMS, 1},
 		{"iphone_step_ms", uiText("animation_iphone_duration"), &a.IPhoneStepMS, 1},
 		{"repeat_delay_ms", uiText("animation_pause"), &a.RepeatDelayMS, 0},
+		{"composer_pause_ms", uiText("animation_composer_pause"), &a.ComposerPauseMS, 1},
 	}
 }
 
@@ -63,6 +65,7 @@ func (m *Model) applyAnimationSettings(a config.AnimationSettings) {
 	if m.animation != a {
 		m.animation = a
 		clear(m.rollingLines)
+		m.composerIdleSince = time.Time{}
 	}
 }
 

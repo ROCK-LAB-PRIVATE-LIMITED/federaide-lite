@@ -100,16 +100,33 @@ func downloadFrameInterval() time.Duration {
 }
 
 func (m *Model) ensureRollTick(probe bool) tea.Cmd {
+	now := time.Now()
+	if m.sizeReady && m.idleComposer() {
+		if m.composerIdleSince.IsZero() {
+			m.composerIdleSince = now
+		}
+	} else {
+		m.composerIdleSince = time.Time{}
+	}
 	// The regular spinner tick already redraws all visible lines during a turn.
-	if m.rollTickPending || m.animRunning || !m.sizeReady || (!probe && !m.rollVisible) {
+	if m.rollTickPending || m.animRunning || !m.sizeReady {
+		return nil
+	}
+	_, waveDelay := m.composerWave(now)
+	if !probe && !m.rollVisible && waveDelay == 0 {
 		return nil
 	}
 	interval := m.rollRedrawInterval()
 	if m.embeddingDownload.Model != "" || m.appUpdate != nil {
 		interval = downloadFrameInterval()
+	} else if waveDelay > 0 && !probe && !m.rollVisible && len(m.providerRetries) == 0 {
+		interval = min(waveDelay, composerWaveInterval)
 	}
 	if len(m.providerRetries) != 0 {
 		interval = min(interval, time.Second)
+	}
+	if waveDelay > 0 {
+		interval = min(interval, waveDelay)
 	}
 	m.rollTickPending = true
 	return tea.Tick(interval, func(time.Time) tea.Msg { return rollTickMsg{} })

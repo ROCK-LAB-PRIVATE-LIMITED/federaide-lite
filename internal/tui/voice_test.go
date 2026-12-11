@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/config"
 )
 
@@ -140,5 +141,29 @@ func TestTTSSpinnerPreservesResponseHeadingWidth(t *testing.T) {
 				t.Errorf("heading %q should contain %q", got, want)
 			}
 		}
+	}
+}
+
+func TestMicrophoneStatusShowsDictationColorAndIndependentSTTSpinner(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	m := Model{sty: LoadTheme("kitt"), mic: micCapture{phase: "hotword", level: new(micMeter)}}
+	standby := m.microphoneStatus()
+	m.mic.dictating = true
+	dictating := m.microphoneStatus()
+	if standby == dictating || ansi.Strip(standby) != ansi.Strip(dictating) {
+		t.Fatalf("starting dictation should change only the mic color, got %q / %q", standby, dictating)
+	}
+
+	m.mic.dictating, m.mic.transcribing = false, true
+	m.sttSpinner, m.voiceWaitSpinner = 2, 5
+	frame := brailleFrames[m.sttSpinner]
+	if got := ansi.Strip(m.microphoneStatus()); got != ansi.Strip(standby)+" "+frame {
+		t.Fatalf("expected an STT spinner next to the hotword meter, got %q", got)
+	}
+	m.mic.phase = "transcribing"
+	if got := ansi.Strip(m.microphoneStatus()); got != " 🎤 "+frame {
+		t.Fatalf("expected the STT spinner to replace the hold-to-talk meter, got %q", got)
 	}
 }

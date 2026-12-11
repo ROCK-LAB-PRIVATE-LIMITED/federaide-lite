@@ -327,7 +327,7 @@ func voiceCommandNode() cmdNode {
 		toggle("send", uiText("voice_send_toggle"), uiText("voice_send_off")),
 		toggle("guidance", uiText("voice_guidance_on"), uiText("voice_guidance_off")),
 		{Name: "mic", Desc: uiText("voice_device_option"), NeedsArg: true},
-		{Name: "triggers", Desc: uiText("voice_triggers_option"), NeedsArg: true},
+		{Name: "triggers", Desc: uiText("voice_triggers_option"), AutoGo: true},
 		{Name: "vad", Desc: uiText("voice_vad_option"), NeedsArg: true},
 		{Name: "transcribe", Desc: uiText("voice_transcribe_description"), NeedsArg: true},
 		{Name: "stop", Desc: uiText("voice_stop_all"), AutoGo: true},
@@ -346,16 +346,7 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 		m.syncLayout()
 		return nil
 	}
-	save := func() tea.Cmd {
-		if err := config.SaveGlobalSettings(gs); err != nil {
-			return m.showToast(toastError, fmt.Sprintf(uiText("voice_operation_failed"), err))
-		}
-		m.micTest = false
-		m.mic.paused = false
-		m.stopMic()
-		m.syncLayout()
-		return tea.Batch(m.showToast(toastSuccess, uiText("voice_settings_saved")), m.maybeWakeword())
-	}
+	save := func() tea.Cmd { return m.saveVoiceSettings(gs) }
 	arg := strings.Trim(strings.Join(args[1:], " "), "\"'")
 	operation := strings.ToLower(args[0])
 	switch operation {
@@ -431,6 +422,9 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 		gs.FedVoiceMicDevice = arg
 		return save()
 	case "triggers":
+		if arg == "" {
+			return m.openVoiceTriggers(gs)
+		}
 		if category, words, found := strings.Cut(arg, " "); found && defaultVoiceTriggers[category] != "" && len(words) <= 400 {
 			if gs.FedVoiceTriggers == nil {
 				gs.FedVoiceTriggers = make(map[string]string)
@@ -464,6 +458,17 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 		}
 	}
 	return m.showToast(toastWarn, uiText("voice_setup_usage"))
+}
+
+func (m *Model) saveVoiceSettings(gs config.GlobalSettings) tea.Cmd {
+	if err := config.SaveGlobalSettings(gs); err != nil {
+		return m.showToast(toastError, fmt.Sprintf(uiText("voice_operation_failed"), err))
+	}
+	m.micTest = false
+	m.mic.paused = false
+	m.stopMic()
+	m.syncLayout()
+	return tea.Batch(m.showToast(toastSuccess, uiText("voice_settings_saved")), m.maybeWakeword())
 }
 
 func saveVoiceKey(gs config.GlobalSettings, keys *config.Keystore, key string) error {

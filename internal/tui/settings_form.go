@@ -36,6 +36,7 @@ type settingsFormState struct {
 	form            *huh.Form
 	animationOnly   bool
 	animationValues []string
+	voiceTriggers   []string
 
 	userName             string
 	userColor            string
@@ -397,6 +398,9 @@ func (m *Model) finishSettingsForm() tea.Cmd {
 	}
 
 	gs := config.LoadGlobalSettings()
+	if sf.voiceTriggers != nil {
+		return m.saveVoiceTriggers(gs, sf.voiceTriggers)
+	}
 	if err := sf.applyAnimationValues(&gs.Animation); err != nil {
 		return m.showToast(toastError, err.Error())
 	}
@@ -541,6 +545,8 @@ func (m *Model) renderSettingsFormOverlay(w, h int) string {
 	title := uiText("global_harness_settings")
 	if m.settingsForm.animationOnly {
 		title = uiText("animation_parameters")
+	} else if m.settingsForm.voiceTriggers != nil {
+		title = uiText("voice_triggers_title")
 	}
 	hdr := RenderGradient(title, m.sty.Palette.Primary, m.sty.Palette.Secondary) + " " +
 		RenderGradient("╱╱╱", m.sty.Palette.Secondary, m.sty.Palette.Accent)

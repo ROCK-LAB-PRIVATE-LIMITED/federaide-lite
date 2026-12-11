@@ -159,10 +159,18 @@ func (p *InteractivePTY) Close() error {
 
 func (p *InteractivePTY) Stop() {
 	p.stopOnce.Do(func() {
-		pid := p.cmd.Process.Pid
-		if unix, ok := p.Pty.(gopty.UnixPty); ok {
-			_ = unix.Control(func(fd uintptr) { stopPTYForeground(fd, pid) })
-		}
-		killPIDTree(pid)
+		stopPTYProcess(p.Pty, p.cmd)
 	})
+}
+
+func stopPTYProcess(pty gopty.Pty, cmd *gopty.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	pid := cmd.Process.Pid
+	if unix, ok := pty.(gopty.UnixPty); ok {
+		_ = unix.Control(func(fd uintptr) { stopPTYForeground(fd, pid) })
+	}
+	killPIDTree(pid)
+	_ = cmd.Process.Kill()
 }

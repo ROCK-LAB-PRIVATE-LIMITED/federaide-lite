@@ -18,7 +18,7 @@ type BackgroundJobEvent struct {
 }
 
 func StartBackgroundJob(ctx context.Context, workspace, team, command string, notify func(BackgroundJobEvent)) (string, error) {
-	s, err := startTerminalSession(ctx, workspace, team, command, nil, true)
+	s, err := startTerminalSession(ctx, workspace, team, command, terminalGitBefore(ctx, workspace), true)
 	if err != nil {
 		return "", err
 	}
@@ -29,7 +29,7 @@ func StartBackgroundJob(ctx context.Context, workspace, team, command string, no
 func (s *terminalSession) backgroundOutput() (string, uint64, time.Time, bool, bool) {
 	s.mu.Lock()
 	raw := bytes.Clone(s.rawBuf.Bytes())
-	version, last, exited, stopped := s.outputVersion, s.lastOutputAt, s.exited, s.closed
+	version, last, exited, stopped := s.outputVersion, s.lastOutputAt, s.exited, s.stopped
 	s.mu.Unlock()
 	return s.scrubSecrets(cleanTerminalBytes(raw)), version, last, exited, stopped
 }
@@ -43,108 +43,112 @@ func backgroundPrompt(text string) bool {
 }
 
 func (s *terminalSession) watchBackgroundJob(notify func(BackgroundJobEvent)) {
+	if notify == nil {
+		return
+	}
 	ticker := time.NewTicker(600 * time.Millisecond)
 	defer ticker.Stop()
-	var notifiedVersion uint64
 	for {
 		select {
 		case <-s.procDone:
 			s.mu.Lock()
-			failed := s.exitErr != nil
+			failed, cleanup := s.exitErr != nil, s.closed
 			s.mu.Unlock()
-			if notify != nil {
+			if !cleanup {
 				notify(BackgroundJobEvent{ID: s.id, Failed: failed})
 			}
 			return
 		case <-ticker.C:
-			s.mu.Lock()
-			newOutput := s.outputVersion != notifiedVersion && !s.closed && !s.exited && time.Since(s.lastOutputAt) >= 500*time.Millisecond
-			s.mu.Unlock()
-			if !newOutput {
-				continue
-			}
-			out, version, last, exited, stopped := s.backgroundOutput()
-			if !exited && !stopped && time.Since(last) >= 500*time.Millisecond {
-				notifiedVersion = version
-				if notify != nil && backgroundPrompt(out) {
-					notify(BackgroundJobEvent{ID: s.id, NeedsInput: true})
-				}
+			if s.checkBackgroundPrompt() {
+				notify(BackgroundJobEvent{ID: s.id, NeedsInput: true})
 			}
 		}
 	}
 }
 
-func ControlBackgroundJob(ctx context.Context, id, action, input string, onPrompt TerminalPromptCallback) string {
-	termMgr.mu.Lock()
-	s := termMgr.sessions[id]
-	termMgr.mu.Unlock()
-	if s == nil || !s.background || !s.backgroundOwnerMatches(TerminalOwnerFrom(ctx)) {
-		return i18n.T("background_job_not_found", "Error: Background job not found.")
-	}
+func (s *terminalSession) checkBackgroundPrompt() bool {
 	if !s.actionMu.TryLock() {
-		return i18n.T("background_job_busy", "Error: Another operation is already using this background job.")
+		return false
 	}
 	defer s.actionMu.Unlock()
-	out, _, _, exited, stopped := s.backgroundOutput()
-	status := i18n.T("background_job_running", "running")
-	if stopped {
-		status = i18n.T("background_job_stopped", "stopped")
-	} else if exited {
-		<-s.procDone
+	s.mu.Lock()
+	newOutput := s.outputVersion != s.promptVersion && !s.closed && !s.exited && time.Since(s.lastOutputAt) >= 500*time.Millisecond
+	s.mu.Unlock()
+	if !newOutput {
+		return false
+	}
+	out, version, last, exited, stopped := s.backgroundOutput()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if exited || stopped || s.closed || version != s.outputVersion || time.Since(last) < 500*time.Millisecond {
+		return false
+	}
+	s.promptVersion = version
+	if isPasswordPromptText(out) && s.requiresSecretLocked() {
+		s.lastWasPassword = true
+	}
+	return backgroundPrompt(out) && s.inputOffset < s.bufferOffset+int64(s.rawBuf.Len())
+}
+
+func ownedBackgroundTerminal(ctx context.Context, id string) *terminalSession {
+	termMgr.mu.Lock()
+	s := termMgr.sessions[strings.TrimSpace(id)]
+	termMgr.mu.Unlock()
+	if s == nil || !s.background || !s.backgroundOwnerMatches(TerminalOwnerFrom(ctx)) {
+		return nil
+	}
+	return s
+}
+
+func ResumeBackgroundTerminal(ctx context.Context, id string, opts TerminalResumeOptions, logFn func(string), onPrompt TerminalPromptCallback, report ...func(string)) string {
+	s := ownedBackgroundTerminal(ctx, id)
+	if s == nil {
+		return i18n.T("background_job_not_found", "Error: Background job not found.")
+	}
+	return s.resume(ctx, opts, true, logFn, onPrompt, report...)
+}
+
+func ControlBackgroundJob(ctx context.Context, id, action, input string, onPrompt TerminalPromptCallback) string {
+	return ControlBackgroundJobWithOptions(ctx, id, action, TerminalResumeOptions{Input: input, AppendNewline: true}, onPrompt)
+}
+
+func ControlBackgroundJobWithOptions(ctx context.Context, id, action string, opts TerminalResumeOptions, onPrompt TerminalPromptCallback, report ...func(string)) string {
+	s := ownedBackgroundTerminal(ctx, id)
+	if s == nil {
+		return i18n.T("background_job_not_found", "Error: Background job not found.")
+	}
+	if !terminalAuthorized(ctx) {
+		return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
+	}
+	if action == "status" || action == "logs" {
 		s.mu.Lock()
-		exitErr := s.exitErr
+		exited, stopped, exitErr := s.exited, s.stopped, s.exitErr
 		s.mu.Unlock()
-		status = i18n.T("background_job_exited", "exited successfully")
-		if exitErr != nil {
-			status = i18n.Tf("background_job_failed", "exited: %v", exitErr)
+		status := i18n.T("background_job_running", "running")
+		if stopped {
+			status = i18n.T("background_job_stopped", "stopped")
+		} else if exited {
+			status = i18n.T("background_job_exited", "exited successfully")
+			if exitErr != nil {
+				status = i18n.Tf("background_job_failed", "exited: %v", exitErr)
+			}
 		}
-		out, _, _, _, _ = s.backgroundOutput()
-	}
-	if action == "logs" {
-		return i18n.Tf("background_job_log_tail", "Background job %s (%s), recent output:\n%s", id, status, out)
-	}
-	if action == "status" {
-		return i18n.Tf("background_job_status", "Background job %s: %s", id, status)
-	}
-	if exited || stopped {
-		return i18n.Tf("background_job_status", "Background job %s: %s", id, status)
-	}
-	if !terminalAuthorized(ctx) {
-		return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
-	}
-	if action == "stop" {
-		s.stopProcess()
-		return i18n.Tf("background_job_status", "Background job %s: %s", id, i18n.T("background_job_stopped", "stopped"))
-	}
-	prompt := tailLines(out, 8)
-	secret := isPasswordPromptText(prompt)
-	if action == "ask_user" {
-		if onPrompt == nil {
-			return i18n.T("background_job_no_ui", "Error: No interactive UI is available.")
+		if exited || stopped {
+			select {
+			case <-s.procDone:
+				s.reportGitChanges(ctx, report)
+			case <-ctx.Done():
+				return i18n.T("terminal_operation_cancelled", "Terminal operation cancelled.")
+			}
 		}
-		var answer string
-		var choice string
-		choice, answer = onPrompt(id, s.command, prompt, secret)
-		if choice != "send" {
-			return i18n.T("background_job_no_input", "No input was sent to the background job.")
+		if action == "logs" {
+			out, _, _, _, _ := s.backgroundOutput()
+			return i18n.Tf("background_job_log_tail", "Background job %s (%s), recent output:\n%s", s.id, status, out)
 		}
-		input = answer
-	} else if secret {
-		return i18n.T("background_job_secret", "Error: Use ask_user for a secret prompt.")
+		return i18n.Tf("background_job_status", "Background job %s: %s", s.id, status)
 	}
-	if !terminalAuthorized(ctx) {
-		return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
-	}
-	if secret {
-		s.addSecret(input)
-	}
-	if !strings.HasSuffix(input, "\n") && !strings.HasSuffix(input, "\r") {
-		input += terminalInputNewline()
-	}
-	if err := s.writeInput([]byte(input)); err != nil {
-		return i18n.Tf("background_job_write_failed", "Error writing to background job: %v", err)
-	}
-	return i18n.Tf("background_job_input_sent", "Input sent to background job %s.", id)
+	opts.AskUser, opts.Terminate = action == "ask_user", action == "stop"
+	return s.resume(ctx, opts, false, nil, onPrompt, report...)
 }
 
 // A finished worker cannot receive follow-up turns. Its dispatching agent

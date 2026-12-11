@@ -892,57 +892,36 @@ func BuildToolRegistry(
 		registerCandidate(bCopy.def.Function.Name, bCopy.def, bCopy.highPriv, bCopy.exec)
 	}
 
-	// Resume is read-only only when explicitly waiting.
-	resumeDef := llm.ToolDefinition{
-		Type: "function",
-		Function: llm.FunctionDefinition{
-			Name:        "resume_terminal_command",
-			Description: "Resumes a paused interactive terminal session with agent input, wait_only=true (with optional timeout_seconds, default 600s, max 3600s), send_eof=true, terminate=true, or ask_user=true to defer a password/user prompt directly to the user without exposing it to you.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"session_id":      map[string]any{"type": "string", "description": "Session ID returned by a paused run_terminal_command (e.g. 'term_1')."},
-					"input":           map[string]any{"type": "string", "description": "Text input to send to the running terminal session."},
-					"append_newline":  map[string]any{"type": "boolean", "description": "Append newline after input (default true)."},
-					"send_eof":        map[string]any{"type": "boolean", "description": "Send Ctrl+D (EOF) instead of text input."},
-					"wait_only":       map[string]any{"type": "boolean", "description": "Keep waiting on a long-running command without sending input."},
-					"timeout_seconds": map[string]any{"type": "integer", "description": "Seconds to wait for output/completion before pausing again (default 600, range 1..3600)."},
-					"ask_user":        map[string]any{"type": "boolean", "description": "Defer the terminal prompt directly to the user (ideal for sudo passwords, passphrases, OTPs, or personal choices)."},
-					"prompt":          map[string]any{"type": "string", "description": "Optional prompt text to show the user when ask_user=true (defaults to recent PTY output)."},
-					"is_secret":       map[string]any{"type": "boolean", "description": "Mask user input and redact echoes when ask_user=true (auto-enabled on detected password prompts)."},
-					"terminate":       map[string]any{"type": "boolean", "description": "Terminate the running terminal session."},
-				},
-				"required": []string{"session_id"},
-			},
-		},
+	terminalPrompt := func(ctx context.Context) tools.TerminalPromptCallback {
+		if hooks == nil {
+			return nil
+		}
+		return func(id, command, prompt string, secret bool) (string, string) {
+			return hooks.RequestTerminalInput(ctx, agent.Name, command, id, prompt, secret)
+		}
 	}
-	registerTerminal(resumeDef, validateResumeTerminalArgs, func(args map[string]any) bool {
+	resumeMutates := func(args map[string]any) bool {
 		wait, _ := strictArgBool(args, "wait_only", false)
 		return !wait
-	}, func(ctx context.Context, args map[string]any) string {
-		sid, _ := args["session_id"].(string)
-		sid = strings.TrimSpace(sid)
-		inp, _ := args["input"].(string)
-		appendNL, _ := strictArgBool(args, "append_newline", true)
-		sendEOF, _ := strictArgBool(args, "send_eof", false)
-		waitOnly, _ := strictArgBool(args, "wait_only", false)
-		askUser, _ := strictArgBool(args, "ask_user", false)
-		userPrompt, _ := args["prompt"].(string)
-		isSecret, _ := strictArgBool(args, "is_secret", false)
-		terminate, _ := strictArgBool(args, "terminate", false)
-		timeout, _ := parseArgTimeout(args, "timeout_seconds", tools.DefaultTerminalTimeoutSeconds)
-		var onPrompt tools.TerminalPromptCallback
-		if hooks != nil {
-			onPrompt = func(sessionID, command, promptTail string, sec bool) (string, string) {
-				return hooks.RequestTerminalInput(ctx, agent.Name, command, sessionID, promptTail, sec)
-			}
-		}
-		return tools.ResumeTerminalCommand(ctx, sid, inp, appendNL, sendEOF, waitOnly, askUser, userPrompt, isSecret, terminate, timeout, logForAgent, onPrompt, terminalChanges("resume_terminal_command"))
+	}
+	resumeForeground := terminalResumeDefinition(foregroundResumeTool, "session_id",
+		"Resume a foreground terminal. Specify exactly one of input, wait_only, send_eof, ask_user, or terminate.")
+	registerTerminal(resumeForeground, validateResumeTerminalArgs, resumeMutates, func(ctx context.Context, args map[string]any) string {
+		return tools.ResumeForegroundTerminal(ctx, args["session_id"].(string), terminalResumeOptions(args),
+			logForAgent, terminalPrompt(ctx), terminalChanges(foregroundResumeTool))
 	})
 	if terminalRuntime.Notify != nil {
+		resumeBackground := terminalResumeDefinition(backgroundResumeTool, "job_id",
+			"Resume a background terminal by job ID. Specify exactly one of input, wait_only, send_eof, ask_user, or terminate. Pause or timeout returns control while the job continues. The latest logs remain available via background_terminal_job.")
+		registerTerminal(resumeBackground, func(args map[string]any) string {
+			return validateTerminalResumeArgs(args, "job_id")
+		}, resumeMutates, func(ctx context.Context, args map[string]any) string {
+			return tools.ResumeBackgroundTerminal(ctx, args["job_id"].(string), terminalResumeOptions(args),
+				logForAgent, terminalPrompt(ctx), terminalChanges(backgroundResumeTool))
+		})
 		registerTerminal(backgroundJobDefinition(), func(args map[string]any) string {
 			if !validateBackgroundJobArgs(args) {
-				return i18n.T("background_job_invalid", "Error: Specify one background job action and only its required arguments.")
+				return i18n.T("background_job_invalid", "Error: Specify one background job action and its allowed arguments.")
 			}
 			return ""
 		}, func(args map[string]any) bool { return args["action"] != "logs" && args["action"] != "status" }, func(ctx context.Context, args map[string]any) string {
@@ -954,14 +933,8 @@ func BuildToolRegistry(
 				}
 				return i18n.Tf("background_job_started", "Background job %s started.", id)
 			}
-			var prompt tools.TerminalPromptCallback
-			if hooks != nil {
-				prompt = func(id, command, tail string, secret bool) (string, string) {
-					return hooks.RequestTerminalInput(ctx, agent.Name, command, id, tail, secret)
-				}
-			}
-			input, _ := args["input"].(string)
-			return tools.ControlBackgroundJob(ctx, args["job_id"].(string), action, input, prompt)
+			return tools.ControlBackgroundJobWithOptions(ctx, args["job_id"].(string), action,
+				terminalResumeOptions(args), terminalPrompt(ctx), terminalChanges(backgroundJobTool))
 		})
 	}
 
@@ -2030,34 +2003,38 @@ func validateRunTerminalArgs(args map[string]any) string {
 }
 
 func validateResumeTerminalArgs(args map[string]any) string {
+	return validateTerminalResumeArgs(args, "session_id")
+}
+
+func validateTerminalResumeArgs(args map[string]any, idField string) string {
 	allowed := map[string]bool{
-		"session_id": true, "input": true, "append_newline": true,
+		idField: true, "input": true, "append_newline": true,
 		"send_eof": true, "wait_only": true, "ask_user": true,
 		"prompt": true, "is_secret": true, "terminate": true,
 		"timeout_seconds": true,
 	}
 	for k := range args {
 		if !allowed[k] {
-			return fmt.Sprintf("Error: Unknown parameter '%s' in resume_terminal_command. Valid parameters are: session_id, input, append_newline, send_eof, wait_only, ask_user, prompt, is_secret, terminate, timeout_seconds. Re-call with valid JSON fields.", k)
+			return i18n.Tf("terminal_resume_unknown_field", "Error: Unknown terminal resume parameter %q.", k)
 		}
 	}
-	rawSID, ok := args["session_id"].(string)
+	rawSID, ok := args[idField].(string)
 	sid := strings.TrimSpace(rawSID)
 	if !ok || !validTermSessionIDRe.MatchString(sid) {
-		return fmt.Sprintf("Error: Invalid 'session_id' (%v). Pass ONLY the exact session ID (e.g. 'term_1') in 'session_id', and pass ask_user/is_secret/prompt/timeout_seconds as separate JSON keys.", args["session_id"])
+		return i18n.Tf("terminal_resume_invalid_id", "Error: Provide the exact terminal ID, such as term_1, in %q.", idField)
 	}
 	for _, bKey := range []string{"append_newline", "send_eof", "wait_only", "ask_user", "is_secret", "terminate"} {
 		if _, err := strictArgBool(args, bKey, false); err != nil {
-			return fmt.Sprintf("Error: Malformed argument in resume_terminal_command: %v. Please re-call with clean separate JSON fields.", err)
+			return i18n.Tf("terminal_resume_invalid_arg", "Error: Invalid terminal resume argument: %v", err)
 		}
 	}
 	if _, err := parseArgTimeout(args, "timeout_seconds", 0); err != nil {
-		return fmt.Sprintf("Error: Malformed argument in resume_terminal_command: %v. Please re-call with clean separate JSON fields.", err)
+		return i18n.Tf("terminal_resume_invalid_arg", "Error: Invalid terminal resume argument: %v", err)
 	}
 	for _, sKey := range []string{"input", "prompt"} {
 		if v, exists := args[sKey]; exists && v != nil {
 			if _, isStr := v.(string); !isStr {
-				return fmt.Sprintf("Error: Parameter '%s' must be a string. Please re-call with valid JSON.", sKey)
+				return i18n.Tf("terminal_resume_string_arg", "Error: Terminal resume parameter %q must be a string.", sKey)
 			}
 		}
 	}
@@ -2065,9 +2042,14 @@ func validateResumeTerminalArgs(args map[string]any) string {
 	waitOnly, _ := strictArgBool(args, "wait_only", false)
 	sendEOF, _ := strictArgBool(args, "send_eof", false)
 	terminate, _ := strictArgBool(args, "terminate", false)
-	inp, _ := args["input"].(string)
+	_, input := args["input"].(string)
+	isSecret, _ := strictArgBool(args, "is_secret", false)
+	prompt, _ := args["prompt"].(string)
+	if !askUser && (isSecret || prompt != "") {
+		return i18n.T("terminal_resume_prompt_args", "Error: Set ask_user=true to supply prompt or is_secret.")
+	}
 	actions := 0
-	for _, active := range []bool{askUser, waitOnly, sendEOF, terminate, inp != ""} {
+	for _, active := range []bool{askUser, waitOnly, sendEOF, terminate, input} {
 		if active {
 			actions++
 		}

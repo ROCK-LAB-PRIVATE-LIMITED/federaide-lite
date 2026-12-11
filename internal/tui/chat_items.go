@@ -153,6 +153,14 @@ func alignDivision(rendered, bar string, onRight bool, cw, totalWidth int) strin
 	return strings.Join(lines, "\n")
 }
 
+func isTerminalStreamTool(name string) bool {
+	switch name {
+	case "run_terminal_command", "resume_terminal_command", "resume_background_terminal":
+		return true
+	}
+	return false
+}
+
 func responseHeading(sty Styles, name, color, badge string, onRight bool, width int) (string, string) {
 	ink := ContrastInk(color, sty.Palette.OnPrimary, sty.Palette.FgBase)
 	pill := lipgloss.NewStyle().Background(lipgloss.Color(color)).Foreground(lipgloss.Color(ink)).
@@ -684,7 +692,7 @@ func (t *ToolCallItem) Render(sty Styles, width int, expanded bool) string {
 	}
 
 	summary, exitError := t.Summary, ""
-	if finalized && (t.ToolName == "run_terminal_command" || t.ToolName == "resume_terminal_command") {
+	if finalized && isTerminalStreamTool(t.ToolName) {
 		// The terminal tool appends the exit status after the command output.
 		trimmed := strings.TrimRight(summary, "\r\n")
 		last := strings.LastIndexByte(trimmed, '\n') + 1

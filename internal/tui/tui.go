@@ -164,6 +164,7 @@ type Model struct {
 	mic                micCapture
 	micHold            micKeyHold
 	voiceWaitSpinner   int
+	sttSpinner         int
 	micCaptureDone     <-chan struct{}
 	micTest            bool
 	lastVoiceText      string
@@ -273,13 +274,14 @@ type Model struct {
 	toastQueue   []toastNotice
 	startupToast tea.Cmd
 
-	animation       config.AnimationSettings
-	rollFrame       uint64
-	rollNow         time.Time
-	rollVisible     bool
-	rollTickPending bool
-	rollOnlyRedraw  bool
-	rollingLines    map[string]rollingLine
+	animation         config.AnimationSettings
+	composerIdleSince time.Time
+	rollFrame         uint64
+	rollNow           time.Time
+	rollVisible       bool
+	rollTickPending   bool
+	rollOnlyRedraw    bool
+	rollingLines      map[string]rollingLine
 
 	embeddingDownload memory.EmbeddingDownload
 	downloadStarted   time.Time
@@ -1341,9 +1343,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if busy {
 			m.statusFrame = (m.statusFrame + 1) % len(brailleFrames)
 		}
-		if m.mic.transcribing || m.voice.waiting {
+		if m.mic.transcribing {
+			m.sttSpinner = (m.sttSpinner + 1) % len(brailleFrames)
+		}
+		if m.voice.waiting {
 			m.voiceWaitSpinner = (m.voiceWaitSpinner + 1) % len(brailleFrames)
-			if m.voice.waiting && m.voice.response != nil {
+			if m.voice.response != nil {
 				m.setVoiceWaiting(true)
 			}
 		}
@@ -1392,9 +1397,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncLayout()
 			return m, nil
 		}
-		if tc := m.activeToolForAgent(msg.agent, ""); tc != nil &&
-			(tc.ToolName == "run_terminal_command" || tc.ToolName == "resume_terminal_command") &&
-			tc.Status == ToolStatusRunning {
+		if tc := m.activeToolForAgent(msg.agent, ""); tc != nil && isTerminalStreamTool(tc.ToolName) && tc.Status == ToolStatusRunning {
 			if strings.HasPrefix(msg.text, "[TERM_WAIT] ") {
 				if secs, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(msg.text, "[TERM_WAIT] "))); err == nil && secs > 0 {
 					tc.WaitLabel = uiText("timeout_in")
@@ -1537,7 +1540,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		status := ToolStatusSuccess
 		if strings.HasPrefix(msg.summary, "Error:") || strings.HasPrefix(msg.summary, "MCP Error:") ||
 			strings.HasPrefix(msg.summary, "MCP Tool Execution Failed:") ||
-			((msg.toolName == "run_terminal_command" || msg.toolName == "resume_terminal_command") &&
+			(isTerminalStreamTool(msg.toolName) &&
 				strings.Contains(msg.summary, "\nEXIT_ERROR: ")) {
 			status = ToolStatusError
 		}
@@ -1563,7 +1566,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.promoteNextQueuedTool(msg.agent)
 		m.syncLayout()
 		switch msg.toolName {
-		case "run_terminal_command", "resume_terminal_command":
+		case "run_terminal_command", "resume_terminal_command", "resume_background_terminal", "background_terminal_job":
 			return m, m.checkIDEChanges(tc)
 		case "edit_file", "save_file", "dispatch_subagent":
 			return m, m.checkIDEChanges(nil)
@@ -2999,6 +3002,47 @@ func (m *Model) renderHeader() string {
 	return rule + "\n" + headerBody + "\n" + m.brand.render(m.sty, w)
 }
 
+const composerWaveInterval = 200 * time.Millisecond
+const composerWaveFrames = 6
+
+func (m *Model) idleComposer() bool {
+	return m.mode == modeChat && m.overlay == overlayNone &&
+		m.input.Value() == "" && !m.orch.IsBusy()
+}
+
+func (m *Model) composerWave(now time.Time) (int, time.Duration) {
+	if m.composerIdleSince.IsZero() {
+		return -1, 0
+	}
+	pauseMillis := m.animation.ComposerPauseMS
+	if pauseMillis < 1 {
+		pauseMillis = config.DefaultComposerPauseMillis
+	}
+	pause := time.Duration(pauseMillis) * time.Millisecond
+	sweeps := composerWaveFrames * composerWaveInterval
+	cycle := sweeps + pause
+	elapsed := max(0, now.Sub(m.composerIdleSince)) % cycle
+	if elapsed >= sweeps {
+		return -1, cycle - elapsed
+	}
+	return int(elapsed/composerWaveInterval) % 3, composerWaveInterval - elapsed%composerWaveInterval
+}
+
+func (m *Model) renderComposerPrompt(agentColor string) string {
+	prompt := m.sty.ComposerPrompt
+	if m.mode != modeChat {
+		return prompt.Foreground(lipgloss.Color(m.sty.Palette.Warning)).Render("  ? ")
+	}
+	agent := prompt.Foreground(lipgloss.Color(agentColor))
+	active, _ := m.composerWave(m.rollNow)
+	if active < 0 || !m.idleComposer() {
+		return agent.Render(">>> ")
+	}
+	const chevrons = ">>>"
+	accent := prompt.Foreground(lipgloss.Color(m.sty.Palette.Primary))
+	return agent.Render(chevrons[:active]) + accent.Render(">") + agent.Render(chevrons[active+1:]) + " "
+}
+
 func (m *Model) renderBottomArea() string {
 	w := m.width
 	if w <= 0 {
@@ -3009,12 +3053,8 @@ func (m *Model) renderBottomArea() string {
 	var status []string
 	if m.mode == modeChat {
 		status = m.renderAgentStatus(max(1, m.width))
-		if m.mic.transcribing {
-			agent := m.orch.ActiveAgent()
-			parts = append(parts, m.voiceWaitHeading(agent.Name, agent.Color, w))
-		}
 		if m.voice.waiting && m.voice.response == nil {
-			parts = append(parts, m.voiceWaitHeading(m.voice.agent, m.voice.color, w))
+			parts = append(parts, m.ttsWaitHeading(m.voice.agent, m.voice.color, w))
 		}
 	}
 
@@ -3075,10 +3115,7 @@ func (m *Model) renderBottomArea() string {
 	}
 
 	gutterStyle := m.sty.ComposerPrompt.Bold(false).Foreground(lipgloss.Color(m.sty.Palette.FgMostSubtle))
-	promptFirst := m.sty.ComposerPrompt.Foreground(lipgloss.Color(agColor)).Render(" >> ")
-	if m.mode != modeChat {
-		promptFirst = m.sty.ComposerPrompt.Foreground(lipgloss.Color(m.sty.Palette.Warning)).Render("  ? ")
-	}
+	promptFirst := m.renderComposerPrompt(agColor)
 	promptCont := gutterStyle.Render("::: ")
 	var promptCol []string
 	promptCol = append(promptCol, promptFirst)
@@ -3140,7 +3177,7 @@ func (m *Model) renderBottomArea() string {
 	return m.bottomWithActivity(parts, w, status)
 }
 
-func (m *Model) voiceWaitHeading(agent, color string, width int) string {
+func (m *Model) ttsWaitHeading(agent, color string, width int) string {
 	color = safeColor(color)
 	if color == "39" {
 		color = m.sty.Palette.Success

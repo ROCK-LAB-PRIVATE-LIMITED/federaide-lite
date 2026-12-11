@@ -21,6 +21,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -65,6 +66,7 @@ type terminalSession struct {
 	owner           TerminalOwner
 	background      bool
 	outputVersion   uint64
+	promptVersion   uint64
 	actionMu        sync.Mutex
 	gitBefore       *terminalGitState
 	gitReportOnce   sync.Once
@@ -74,12 +76,15 @@ type terminalSession struct {
 	cmd             *gopty.Cmd
 	mu              sync.Mutex
 	rawBuf          bytes.Buffer
-	readOffset      int
+	bufferOffset    int64
+	readOffset      int64
+	inputOffset     int64
 	lastOutputAt    time.Time
 	secrets         []string
 	exited          bool
 	exitErr         error
 	closed          bool
+	stopped         bool
 	lastWasPassword bool
 	closeOnce       sync.Once
 	notifyCh        chan struct{}
@@ -288,7 +293,7 @@ func (s *terminalSession) readLoop() {
 			s.rawBuf.Write(buf[:n])
 			s.outputVersion++
 			if s.background && s.rawBuf.Len() > backgroundLogLimit {
-				s.rawBuf.Next(s.rawBuf.Len() - backgroundLogLimit)
+				s.trimBackgroundOutput()
 			}
 			s.lastOutputAt = time.Now()
 			s.mu.Unlock()
@@ -328,13 +333,20 @@ func (s *terminalSession) waitLoop() {
 	s.signalOutput()
 }
 
-func (s *terminalSession) addSecret(secret string) {
-	if secret == "" {
-		return
+// Keep absolute cursors valid as old background output falls out of the buffer.
+// Drop any complete echoed secret that straddles the new boundary.
+func (s *terminalSession) trimBackgroundOutput() {
+	drop := s.rawBuf.Len() - backgroundLogLimit
+	raw := s.rawBuf.Bytes()
+	for _, secret := range s.secrets {
+		from := max(0, drop-len(secret)+1)
+		to := min(len(raw), drop+len(secret)-1)
+		if at := bytes.LastIndex(raw[from:to], []byte(secret)); at >= 0 && from+at < drop {
+			drop = max(drop, from+at+len(secret))
+		}
 	}
-	s.mu.Lock()
-	s.secrets = append(s.secrets, secret)
-	s.mu.Unlock()
+	s.rawBuf.Next(drop)
+	s.bufferOffset += int64(drop)
 }
 
 func (s *terminalSession) scrubSecrets(text string) string {
@@ -350,15 +362,12 @@ func (s *terminalSession) scrubSecrets(text string) string {
 	return out
 }
 
-func (s *terminalSession) unreadCleaned() (cleaned string, snapshotLen int, lastOut time.Time, exited bool, exitErr error) {
+func (s *terminalSession) unreadCleaned() (cleaned string, snapshotLen int64, lastOut time.Time, exited bool, exitErr error) {
 	s.mu.Lock()
 	rawAll := s.rawBuf.Bytes()
-	start := s.readOffset
-	if start > len(rawAll) {
-		start = len(rawAll)
-	}
-	slice := append([]byte(nil), rawAll[start:]...)
-	snapshotLen = len(rawAll)
+	start := max(0, s.readOffset-s.bufferOffset)
+	slice := bytes.Clone(rawAll[start:])
+	snapshotLen = s.bufferOffset + int64(len(rawAll))
 	lastOut = s.lastOutputAt
 	exited = s.exited
 	exitErr = s.exitErr
@@ -368,7 +377,7 @@ func (s *terminalSession) unreadCleaned() (cleaned string, snapshotLen int, last
 	return cleaned, snapshotLen, lastOut, exited, exitErr
 }
 
-func (s *terminalSession) markRead(offset int) {
+func (s *terminalSession) markRead(offset int64) {
 	s.mu.Lock()
 	if offset > s.readOffset {
 		s.readOffset = offset
@@ -376,12 +385,35 @@ func (s *terminalSession) markRead(offset int) {
 	s.mu.Unlock()
 }
 
-func (s *terminalSession) writeInput(data []byte) error {
+var errTerminalSecretPrompt = errors.New("terminal input requires masked entry")
+
+func (s *terminalSession) requiresSecretLocked() bool {
+	if s.lastWasPassword {
+		return true
+	}
+	start := max(0, s.inputOffset-s.bufferOffset)
+	raw := s.rawBuf.Bytes()[start:]
+	if n := len(raw); n > 4096 {
+		raw = raw[n-4096:]
+	}
+	return isPasswordPromptText(cleanTerminalBytes(raw))
+}
+
+func (s *terminalSession) writeInput(data []byte, secret string, unmasked bool) error {
 	s.mu.Lock()
 	if s.closed || s.exited {
 		s.mu.Unlock()
 		return io.ErrClosedPipe
 	}
+	if unmasked && s.requiresSecretLocked() {
+		s.mu.Unlock()
+		return errTerminalSecretPrompt
+	}
+	if secret != "" {
+		s.secrets = append(s.secrets, secret)
+	}
+	s.lastWasPassword = secret != "" && len(data) > 0 && data[len(data)-1] != '\n' && data[len(data)-1] != '\r'
+	s.inputOffset = s.bufferOffset + int64(s.rawBuf.Len())
 	s.lastOutputAt = time.Now()
 	s.mu.Unlock()
 	_, err := s.pty.Write(data)
@@ -401,10 +433,12 @@ func (s *terminalSession) stopProcess() {
 		return
 	}
 	s.closed = true
-	if !s.exited && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-	}
+	s.stopped = !s.exited
+	stop := s.stopped
 	s.mu.Unlock()
+	if stop {
+		stopPTYProcess(s.pty, s.cmd)
+	}
 	go s.closePtyOnce()
 	<-s.procDone
 }
@@ -451,11 +485,8 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 		}
 		s.mu.Lock()
 		rawAll := s.rawBuf.Bytes()
-		if lastLoggedOffset > len(rawAll) {
-			lastLoggedOffset = len(rawAll)
-		}
-		delta := append([]byte(nil), rawAll[lastLoggedOffset:]...)
-		newEnd := len(rawAll)
+		lastLoggedOffset = max(lastLoggedOffset, s.bufferOffset)
+		delta := bytes.Clone(rawAll[lastLoggedOffset-s.bufferOffset:])
 		s.mu.Unlock()
 
 		if len(delta) == 0 {
@@ -466,11 +497,7 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 			return
 		}
 		chunk := s.scrubSecrets(cleanTerminalBytes(delta[:lastNL+1]))
-		s.mu.Lock()
-		if lastLoggedOffset+lastNL+1 <= newEnd {
-			lastLoggedOffset += lastNL + 1
-		}
-		s.mu.Unlock()
+		lastLoggedOffset += int64(lastNL + 1)
 		for _, ln := range strings.Split(strings.TrimRight(chunk, "\n"), "\n") {
 			clean := b64JunkRe.ReplaceAllString(strings.TrimRight(ln, "\r\n"), "<base64_chunk_omitted>")
 			if clean != "" {
@@ -482,8 +509,10 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 	for {
 		select {
 		case <-ctx.Done():
-			s.terminate()
-			return "Error: Command aborted by user."
+			if !s.background {
+				s.terminate()
+			}
+			return i18n.T("terminal_operation_cancelled", "Terminal operation cancelled.")
 
 		case <-s.procDone:
 			flushLogs()
@@ -494,12 +523,7 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 					logFn(tail)
 				}
 			}
-			s.finish()
-			res := fmt.Sprintf("OUTPUT:\n%s", strings.TrimRight(out, "\n"))
-			if exitErr != nil {
-				res += fmt.Sprintf("\nEXIT_ERROR: %v", exitErr)
-			}
-			return res
+			return s.completedOutput(out, exitErr)
 
 		case <-s.notifyCh:
 			flushLogs()
@@ -523,18 +547,25 @@ func (s *terminalSession) runUntilPausedOrExit(ctx context.Context, logFn func(s
 			}
 
 			s.mu.Lock()
-			s.lastWasPassword = isSecret
+			s.lastWasPassword = s.lastWasPassword || isSecret
+			isSecret = s.requiresSecretLocked()
+			if s.background && snapLen == s.bufferOffset+int64(s.rawBuf.Len()) {
+				s.promptVersion = s.outputVersion
+			}
 			s.mu.Unlock()
 			s.markRead(snapLen)
+			tool := "resume_terminal_command"
+			idKey := "session_id"
+			if s.background {
+				tool, idKey = "resume_background_terminal", "job_id"
+			}
 			secNote := ""
 			if isSecret {
-				secNote = "\nSECURITY: This looks like a password/secret prompt. Defer directly to the user with resume_terminal_command(session_id=%q, ask_user=true, is_secret=true) so the secret never passes through your context."
-				secNote = fmt.Sprintf(secNote, s.id)
+				secNote = i18n.Tf("terminal_paused_secret", "\nSECURITY: This looks like a password/secret prompt. Use %s(%s=%q, ask_user=true, is_secret=true) for masked entry.", tool, idKey, s.id)
 			}
-			return fmt.Sprintf(
-				"[TERMINAL PAUSED — WAITING FOR INPUT OR CONTINUATION]\nSession ID: %s\nCommand: %s\nDetected State: %s\nIntermediate Output:\n%s%s\n\nAvailable Actions:\n- Respond yourself: resume_terminal_command(session_id=%q, input=...)\n- Keep waiting (long-running command): resume_terminal_command(session_id=%q, wait_only=true)\n- Defer to the user (e.g. passwords/secrets/personal choice): resume_terminal_command(session_id=%q, ask_user=true, prompt=..., is_secret=...)\n- Send Ctrl+D: resume_terminal_command(session_id=%q, send_eof=true)\n- Stop process: resume_terminal_command(session_id=%q, terminate=true)",
-				s.id, s.command, kind, strings.TrimRight(out, "\n"), secNote, s.id, s.id, s.id, s.id, s.id,
-			)
+			return i18n.Tf("terminal_paused_result",
+				"[TERMINAL PAUSED — WAITING FOR INPUT OR CONTINUATION]\nSession ID: %s\nCommand: %s\nDetected State: %s\nIntermediate Output:\n%s%s\n\nCall %s with %s=%q and one action: input, wait_only, ask_user, send_eof, or terminate.",
+				s.id, s.command, kind, strings.TrimRight(out, "\n"), secNote, tool, idKey, s.id)
 		}
 	}
 }
@@ -563,162 +594,171 @@ func RunTerminalCommandWithTimeout(ctx context.Context, workspaceDir, teamDir, c
 	return sess.runUntilPausedOrExit(ctx, logFn, timeout)
 }
 
+type TerminalResumeOptions struct {
+	Input, Prompt                                                  string
+	AppendNewline, SendEOF, WaitOnly, AskUser, IsSecret, Terminate bool
+	Timeout                                                        time.Duration
+}
+
 func ResumeTerminalCommand(
 	ctx context.Context,
 	sessionID string,
 	input string,
-	appendNewline bool,
-	sendEOF bool,
-	waitOnly bool,
-	askUser bool,
+	appendNewline, sendEOF, waitOnly, askUser bool,
 	userPrompt string,
-	isSecret bool,
-	terminate bool,
+	isSecret, terminate bool,
 	timeout time.Duration,
 	logFn func(string),
 	onPrompt TerminalPromptCallback,
 	report ...func(string),
 ) string {
-	sid := strings.TrimSpace(sessionID)
+	return ResumeForegroundTerminal(ctx, sessionID, TerminalResumeOptions{
+		Input: input, AppendNewline: appendNewline || askUser, SendEOF: sendEOF,
+		WaitOnly: waitOnly, AskUser: askUser, Prompt: userPrompt, IsSecret: isSecret,
+		Terminate: terminate, Timeout: timeout,
+	}, logFn, onPrompt, report...)
+}
+
+func ResumeForegroundTerminal(ctx context.Context, id string, opts TerminalResumeOptions, logFn func(string), onPrompt TerminalPromptCallback, report ...func(string)) string {
+	sid := strings.TrimSpace(id)
 	termMgr.mu.Lock()
-	sess, ok := termMgr.sessions[sid]
+	s := termMgr.sessions[sid]
 	termMgr.mu.Unlock()
-	if !ok || sess == nil || sess.background || sess.owner != TerminalOwnerFrom(ctx) {
+	if s == nil || s.background || s.owner != TerminalOwnerFrom(ctx) {
 		return fmt.Sprintf("Error: Terminal session '%s' not found or already exited.", sid)
 	}
+	return s.resume(ctx, opts, true, logFn, onPrompt, report...)
+}
 
-	if !sess.actionMu.TryLock() {
+func (s *terminalSession) completedOutput(out string, exitErr error) string {
+	s.mu.Lock()
+	stopped := s.stopped
+	s.mu.Unlock()
+	if !s.background {
+		s.finish()
+	}
+	if stopped {
+		result := i18n.Tf("terminal_stopped", "Terminal session %s stopped.", s.id)
+		if strings.TrimSpace(out) != "" {
+			result += i18n.Tf("terminal_remaining_output", "\nRemaining output:\n%s", strings.TrimRight(out, "\n"))
+		}
+		return result
+	}
+	result := "OUTPUT:\n" + strings.TrimRight(out, "\n")
+	if exitErr != nil {
+		result += fmt.Sprintf("\nEXIT_ERROR: %v", exitErr)
+	}
+	return result
+}
+
+func (s *terminalSession) finishResume() string {
+	<-s.procDone
+	out, offset, _, _, err := s.unreadCleaned()
+	s.markRead(offset)
+	return s.completedOutput(out, err)
+}
+
+// Both terminal types use the same interactive actions. The background
+// shortcuts return immediately after sending input.
+func (s *terminalSession) resume(ctx context.Context, opts TerminalResumeOptions, wait bool, logFn func(string), onPrompt TerminalPromptCallback, report ...func(string)) string {
+	if !opts.AskUser && (opts.IsSecret || opts.Prompt != "") {
+		return i18n.T("terminal_resume_prompt_args", "Error: Set ask_user=true to supply prompt or is_secret.")
+	}
+	if !s.actionMu.TryLock() {
+		if s.background {
+			return i18n.T("background_job_busy", "Error: Another operation is already using this background job.")
+		}
 		return i18n.T("terminal_resume_busy", "Error: Another operation is already using this terminal.")
 	}
-	defer sess.actionMu.Unlock()
+	defer s.actionMu.Unlock()
 	if !terminalAuthorized(ctx) {
 		return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
 	}
-	sess.mu.Lock()
-	closed := sess.closed
-	sess.mu.Unlock()
-	if closed {
-		return fmt.Sprintf("Error: Terminal session '%s' not found or already exited.", sid)
+
+	s.mu.Lock()
+	closed, exited := s.closed, s.exited
+	s.mu.Unlock()
+	if closed && !s.background {
+		return fmt.Sprintf("Error: Terminal session '%s' not found or already exited.", s.id)
+	}
+	defer s.reportGitChanges(ctx, report)
+
+	if closed || exited {
+		return s.finishResume()
+	}
+	if opts.Terminate {
+		s.stopProcess()
+		return s.finishResume()
 	}
 
-	defer sess.reportGitChanges(ctx, report)
-
-	if terminate {
-		sess.stopProcess()
-		out, snapLen, _, _, _ := sess.unreadCleaned()
-		sess.markRead(snapLen)
-		sess.unregister()
-		if strings.TrimSpace(out) != "" {
-			return fmt.Sprintf("Terminal session '%s' terminated.\nRemaining Output:\n%s", sid, strings.TrimRight(out, "\n"))
-		}
-		return fmt.Sprintf("Terminal session '%s' terminated.", sid)
-	}
-
-	checkAlreadyExited := func() (string, bool) {
-		out, snapLen, _, exited, exitErr := sess.unreadCleaned()
-		if exited {
-			<-sess.procDone
-			out, snapLen, _, _, exitErr = sess.unreadCleaned()
-			sess.markRead(snapLen)
-			sess.finish()
-			res := fmt.Sprintf("OUTPUT:\n%s", strings.TrimRight(out, "\n"))
-			if exitErr != nil {
-				res += fmt.Sprintf("\nEXIT_ERROR: %v", exitErr)
-			}
-			return res, true
-		}
-		return "", false
-	}
-	if res, done := checkAlreadyExited(); done {
-		return res
-	}
-
-	if askUser {
+	var err error
+	switch {
+	case opts.AskUser:
 		if onPrompt == nil {
-			return fmt.Sprintf("Error: Interactive user UI is unavailable to handle ask_user=true for session '%s'.", sid)
+			return i18n.T("background_job_no_ui", "Error: No interactive UI is available.")
 		}
-		out, snapLen, _, _, _ := sess.unreadCleaned()
-		sess.markRead(snapLen)
-		promptTail := strings.TrimSpace(userPrompt)
-		if promptTail == "" {
-			promptTail = tailLines(out, 8)
+		s.mu.Lock()
+		secret := opts.IsSecret || s.requiresSecretLocked() || isPasswordPromptText(opts.Prompt)
+		raw := bytes.Clone(s.rawBuf.Bytes()[max(0, s.rawBuf.Len()-4096):])
+		s.mu.Unlock()
+		prompt := strings.TrimSpace(opts.Prompt)
+		if prompt == "" {
+			prompt = tailLines(s.scrubSecrets(cleanTerminalBytes(raw)), 8)
 		}
-		if promptTail == "" {
-			sess.mu.Lock()
-			raw := bytes.Clone(sess.rawBuf.Bytes())
-			sess.mu.Unlock()
-			promptTail = tailLines(sess.scrubSecrets(cleanTerminalBytes(raw)), 8)
+		if prompt == "" {
+			prompt = i18n.T("terminal_waiting_for_input", "(Command is waiting for user input)")
 		}
-		if promptTail == "" {
-			promptTail = "(Command is waiting for user input)"
-		}
-		effSecret := isSecret || isPasswordPromptText(promptTail) || isPasswordPromptText(out)
-		action, userInput := onPrompt(sess.id, sess.command, promptTail, effSecret)
+		action, answer := onPrompt(s.id, s.command, prompt, secret)
 		if ctx.Err() != nil {
-			sess.terminate()
-			return "Error: Command aborted by user."
+			if !s.background {
+				s.terminate()
+			}
+			return i18n.T("terminal_operation_cancelled", "Terminal operation cancelled.")
 		}
 		if !terminalAuthorized(ctx) {
 			return i18n.T("terminal_permission_changed", "Error: Terminal permission changed or the action was cancelled.")
 		}
-		if action == "abort" {
-			sess.terminate()
-			return "Error: Command canceled by user."
+		switch action {
+		case "abort":
+			s.stopProcess()
+			return s.finishResume()
+		case "send":
+			redact := ""
+			if secret {
+				redact = answer
+			}
+			err = s.writeInput(terminalInputPayload(answer, opts.AppendNewline), redact, !secret)
+		default:
+			return i18n.T("terminal_input_deferred", "Prompt handed back to the agent. No input was sent.")
 		}
-		if action == "delegate" {
-			return fmt.Sprintf("[USER DEFERRED PROMPT BACK TO AGENT]\nSession ID: %s\nCommand: %s\nThe user pressed Tab to hand this prompt back to you. Respond with resume_terminal_command(session_id=%q, input=...) or terminate=true.", sess.id, sess.command, sess.id)
-		}
-		sess.mu.Lock()
-		sess.lastWasPassword = false
-		sess.mu.Unlock()
-		if effSecret && userInput != "" {
-			sess.addSecret(userInput)
-		}
-		payload := userInput
-		if !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r") {
-			payload += terminalInputNewline()
-		}
-		if err := sess.writeInput([]byte(payload)); err != nil {
-			sess.terminate()
-			return fmt.Sprintf("Error writing to terminal session %s: %v", sid, err)
-		}
-		return sess.runUntilPausedOrExit(ctx, logFn, timeout)
+	case opts.SendEOF:
+		err = s.writeInput([]byte{4}, "", false)
+	case !opts.WaitOnly:
+		err = s.writeInput(terminalInputPayload(opts.Input, opts.AppendNewline), "", true)
 	}
+	if errors.Is(err, errTerminalSecretPrompt) {
+		return i18n.T("terminal_secret_requires_user", "Error: This prompt requires masked entry. Use ask_user=true with is_secret=true.")
+	}
+	if err != nil {
+		s.mu.Lock()
+		done := s.exited || s.closed
+		s.mu.Unlock()
+		if done {
+			return s.finishResume()
+		}
+		return i18n.Tf("terminal_input_write_failed", "Error writing to terminal %s: %v", s.id, err)
+	}
+	if !wait {
+		return i18n.Tf("background_job_input_sent", "Input sent to background job %s.", s.id)
+	}
+	return s.runUntilPausedOrExit(ctx, logFn, opts.Timeout)
+}
 
-	if timeout <= 0 {
-		timeout = DefaultTerminalTimeoutSeconds * time.Second
+func terminalInputPayload(input string, appendNewline bool) []byte {
+	if appendNewline && input != "\x03" && !strings.HasSuffix(input, "\n") && !strings.HasSuffix(input, "\r") {
+		input += terminalInputNewline()
 	}
-	switch {
-	case sendEOF:
-		if logFn != nil {
-			logFn(fmt.Sprintf("Sending EOF (Ctrl+D) to %s", sid))
-		}
-		if err := sess.writeInput([]byte{4}); err != nil {
-			sess.terminate()
-			return fmt.Sprintf("Error sending EOF to %s: %v", sid, err)
-		}
-	case !waitOnly:
-		if input == "" {
-			return "Error: Specify 'input', 'wait_only=true', 'send_eof=true', 'ask_user=true', or 'terminate=true'."
-		}
-		payload := input
-		if appendNewline && payload != "\x03" && !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r") {
-			payload += terminalInputNewline()
-		}
-		if logFn != nil {
-			logFn(fmt.Sprintf("Resuming %s with agent input", sid))
-		}
-		if err := sess.writeInput([]byte(payload)); err != nil {
-			sess.terminate()
-			return fmt.Sprintf("Error writing input to %s: %v", sid, err)
-		}
-	default:
-		if logFn != nil {
-			logFn(fmt.Sprintf("Waiting on %s (%ds)...", sid, int(timeout.Seconds())))
-		}
-	}
-
-	return sess.runUntilPausedOrExit(ctx, logFn, timeout)
+	return []byte(input)
 }
 
 func terminalInputNewline() string {

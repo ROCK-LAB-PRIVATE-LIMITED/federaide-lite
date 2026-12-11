@@ -27,6 +27,7 @@ var externalBuiltinTools = []manageableTool{
 	{id: "run_terminal_command", label: "run_terminal_command"},
 	{id: "resume_terminal_command", label: "resume_terminal_command"},
 	{id: "background_terminal_job", label: "background_terminal_job"},
+	{id: "resume_background_terminal", label: "resume_background_terminal"},
 }
 
 func (m *Model) manageableTools() []manageableTool {
