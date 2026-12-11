@@ -64,7 +64,7 @@ func renderImageToPNGs(ctx context.Context, path string, request pdfPageRange) (
 	if err != nil {
 		return renderedPDF{}, err
 	}
-	cacheDir := filepath.Join(config.SysDir(), "image_pages", fmt.Sprintf("v1_%s_%t", hash, lowMem))
+	cacheDir := filepath.Join(config.SysDir(), "image_pages", fmt.Sprintf("v2_%s_%t", hash, lowMem))
 	if result, ok, _ := loadCachedPDFPages(ctx, cacheDir, request); ok {
 		return result, nil
 	}
@@ -154,6 +154,7 @@ func renderImageFrames(ctx context.Context, path, cacheDir string, request pdfPa
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return renderedPDF{}, err
 	}
+	orientation := uint16(1)
 	emit := func(frame int, img image.Image) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -163,6 +164,9 @@ func renderImageFrames(ctx context.Context, path, cacheDir string, request pdfPa
 			return nil
 		}
 		img = downscaleImageInt(img, maxDim, outputPixels)
+		if orientation != 1 {
+			img = orientedJPEG{Image: img, orientation: orientation}
+		}
 		return writeImageAttachmentPNG(outPath, img, lowMem)
 	}
 	if total > 1 || animation.frames != nil {
@@ -174,6 +178,12 @@ func renderImageFrames(ctx context.Context, path, cacheDir string, request pdfPa
 		if string(magic[4:8]) == "ftyp" || ext == ".heic" || ext == ".heif" {
 			img, err = decodeHEICAttachment(src, maxPixels, lowMem)
 		} else {
+			if bytes.HasPrefix(magic[:], []byte{0xff, 0xd8, 0xff}) {
+				orientation = jpegOrientation(src)
+				if _, err := src.Seek(0, io.SeekStart); err != nil {
+					return renderedPDF{}, err
+				}
+			}
 			var cfg image.Config
 			cfg, _, err = image.DecodeConfig(src)
 			if err == nil {

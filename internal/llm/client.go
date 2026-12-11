@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/i18n"
 )
 
 var (
@@ -83,6 +84,12 @@ const ForwardedFileTextStart = "\n\n<!-- FEDLITE_PASTE label=\"Forwarded file co
 
 // PreprocessMessages mirrors agent_core.py preprocess_messages & screenshot deduplication.
 func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisionCapable bool, workspaceDir string) []Message {
+	return c.PreprocessMessagesWithAttachmentWarnings(ctx, msgs, isVisionCapable, workspaceDir, nil)
+}
+
+// PreprocessMessagesWithAttachmentWarnings reports delivery problems with the
+// index of the original message so the caller can limit notices to new input.
+func (c *Client) PreprocessMessagesWithAttachmentWarnings(ctx context.Context, msgs []Message, isVisionCapable bool, workspaceDir string, warn func(int, string)) []Message {
 	images := newImageParts(ctx)
 	groups := make([][]Message, len(msgs))
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -93,8 +100,21 @@ func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisio
 				attachmentText, literalFileText = copied.Content[:i], copied.Content[i:]
 			}
 		}
+		report := func(issue string) {
+			if warn != nil && ctx.Err() == nil {
+				warn(i, issue)
+			}
+		}
 		if !isVisionCapable {
-			copied.Content = stripBase64Data(attachmentText) + literalFileText
+			if copied.Role == RoleUser || copied.Role == RoleTool {
+				attachmentText = userMediaTagRe.ReplaceAllString(attachmentText, visionUnavailable)
+				copied.Content = stripBase64Data(attachmentText) + literalFileText
+				if copied.Content != msgs[i].Content {
+					report(i18n.T("log_attachment_vision_disabled", "Visual attachments could not be sent because vision is disabled for this agent."))
+				}
+			} else {
+				copied.Content = stripBase64Data(copied.Content)
+			}
 		}
 		groups[i] = []Message{copied}
 		if !isVisionCapable {
@@ -107,12 +127,12 @@ func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisio
 			case "edit_file", "save_file", "list_files", "search_web", "fetch_url", "perform_research", "manage_agenda":
 				continue
 			}
-			if parts := buildVisionParts(images, copied.Content, workspaceDir, false); len(parts) > 0 {
+			if parts := buildVisionParts(images, copied.Content, workspaceDir, false, report); len(parts) > 0 {
 				groups[i][0].Content = imageBase64Re.ReplaceAllString(copied.Content, "[ImageBase64: <see attached image output>]")
 				groups[i] = append(groups[i], Message{Role: RoleUser, Parts: parts})
 			}
 		case RoleUser:
-			if parts := buildVisionParts(images, attachmentText, workspaceDir, true); len(parts) > 0 {
+			if parts := buildVisionParts(images, attachmentText, workspaceDir, true, report); len(parts) > 0 {
 				if literalFileText != "" {
 					parts = append(parts, ContentPart{Type: "text", Text: literalFileText})
 				}
@@ -156,13 +176,15 @@ func (c *Client) PreprocessMessages(ctx context.Context, msgs []Message, isVisio
 
 var base64StripRe = regexp.MustCompile(`data:(?:image(?:/[a-zA-Z0-9+.-]+)?|application/pdf);base64,[A-Za-z0-9+/=\r\n]+`)
 
+const visionUnavailable = "[Visual attachment unavailable to this model because vision is disabled]"
+
 func stripBase64Data(s string) string {
-	return base64StripRe.ReplaceAllString(s, "[Attachment stripped: Agent not vision capable]")
+	return base64StripRe.ReplaceAllString(s, visionUnavailable)
 }
 
 var userMediaTagRe = regexp.MustCompile(`\[Attached Image:\s*(.*?)\]|\[ImageBase64:\s*(data:image/[a-zA-Z0-9+.-]+;base64,[^\]]+)\]`)
 
-func buildVisionParts(images *imageParts, text, workspaceDir string, preserveText bool) []ContentPart {
+func buildVisionParts(images *imageParts, text, workspaceDir string, preserveText bool, report func(string)) []ContentPart {
 	matches := userMediaTagRe.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return nil
@@ -189,6 +211,7 @@ func buildVisionParts(images *imageParts, text, workspaceDir string, preserveTex
 		}
 		parts = append(parts, attachment...)
 		if err != nil {
+			report(i18n.Tf("log_attachment_delivery_failed", "A visual attachment could not be sent: %v", err))
 			parts = append(parts, ContentPart{Type: "text", Text: fmt.Sprintf("[Failed to attach image: %v]", err)})
 		}
 		cursor = loc[1]

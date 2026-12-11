@@ -10,36 +10,51 @@ import (
 	"time"
 )
 
-func TestTerminalForegroundSlotAndOwner(t *testing.T) {
+func TestParallelForegroundTerminalsHaveScopedSessionIDs(t *testing.T) {
 	t.Cleanup(CloseAllTerminalSessions)
 	dir := t.TempDir()
 	owner := TerminalOwner{Team: dir, Conversation: "chat", Agent: "agent"}
 	ctx := WithTerminalOwner(context.Background(), owner)
-	paused := RunTerminalCommandWithTimeout(ctx, dir, dir, `printf 'Enter value: '; read value; printf 'final:%s\n' "$value"`, 3*time.Second, nil)
-	id := regexp.MustCompile(`term_\d+`).FindString(paused)
-	if id == "" || !strings.Contains(paused, "PAUSED") {
-		t.Fatalf("expected pause: %s", paused)
+	commands := []string{
+		`printf 'Enter first value: '; read value; printf 'first:%s\n' "$value"`,
+		`printf 'Enter second value: '; read value; printf 'second:%s\n' "$value"`,
 	}
-	if got := RunTerminalCommand(ctx, dir, dir, "printf wrong", nil); !strings.Contains(got, "occupied") {
-		t.Fatalf("expected occupied slot: %s", got)
+	results := make([]chan string, len(commands))
+	for i, command := range commands {
+		results[i] = make(chan string, 1)
+		go func() {
+			results[i] <- RunTerminalCommandWithTimeout(ctx, dir, dir, command, 3*time.Second, nil)
+		}()
 	}
-	other := owner
-	other.Worker = "worker"
-	otherCtx := WithTerminalOwner(context.Background(), other)
-	resume := func(ctx context.Context, input string, wait bool) string {
-		return ResumeTerminalCommand(ctx, id, input, true, false, wait, false, "", false, false, 3*time.Second, nil, nil)
+	ids := make([]string, len(results))
+	sessionID := regexp.MustCompile(`term_\d+`)
+	for i, result := range results {
+		paused := <-result
+		ids[i] = sessionID.FindString(paused)
+		if ids[i] == "" || !strings.Contains(paused, "PAUSED") {
+			t.Errorf("terminal %d should pause: %s", i, paused)
+		}
 	}
-	if got := resume(otherCtx, "wrong", false); !strings.Contains(got, "not found") {
-		t.Fatalf("worker resumed another owner: %s", got)
+	if t.Failed() || ids[0] == ids[1] {
+		t.Fatalf("expected two distinct sessions, got %v", ids)
 	}
-	if got := RunTerminalCommand(otherCtx, dir, dir, "printf worker-ok", nil); !strings.Contains(got, "worker-ok") {
-		t.Fatalf("separate worker slot: %s", got)
+	resume := func(ctx context.Context, id, input string) string {
+		return ResumeTerminalCommand(ctx, id, input, true, false, false, false, "", false, false, 3*time.Second, nil, nil)
 	}
-	if got := resume(ctx, "answer", false); !strings.Contains(got, "final:answer") {
-		t.Fatalf("missing final output: %s", got)
+	for _, other := range []TerminalOwner{
+		{Team: dir, Conversation: "chat", Agent: "other"},
+		{Team: dir, Conversation: "chat", Agent: "agent", Worker: "worker"},
+	} {
+		otherCtx := WithTerminalOwner(context.Background(), other)
+		if got := resume(otherCtx, ids[0], "wrong"); !strings.Contains(got, "not found") {
+			t.Fatalf("%+v resumed another owner's terminal: %s", other, got)
+		}
 	}
-	if got := RunTerminalCommand(ctx, dir, dir, "printf new-command", nil); !strings.Contains(got, "new-command") {
-		t.Fatalf("slot was not released: %s", got)
+	if got := resume(ctx, ids[1], "two"); !strings.Contains(got, "second:two") {
+		t.Fatalf("second session output: %s", got)
+	}
+	if got := resume(ctx, ids[0], "one"); !strings.Contains(got, "first:one") {
+		t.Fatalf("first session output: %s", got)
 	}
 }
 
@@ -81,9 +96,9 @@ func TestBackgroundJobSurvivesTurnAndNotifies(t *testing.T) {
 	}
 }
 
-func TestTerminalExitedWhilePausedRetainsSlot(t *testing.T) {
+func TestTerminalExitedWhilePausedRetainsOutput(t *testing.T) {
 	t.Cleanup(CloseAllTerminalSessions)
-	ctx := WithTerminalOwner(context.Background(), TerminalOwner{Agent: "retains-slot"})
+	ctx := WithTerminalOwner(context.Background(), TerminalOwner{Agent: "retains-output"})
 	dir := t.TempDir()
 	s, err := startTerminalSession(ctx, dir, dir, `printf 'final result\n'`, nil, false)
 	if err != nil {
@@ -95,14 +110,11 @@ func TestTerminalExitedWhilePausedRetainsSlot(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("process did not exit")
 	}
-	if got := RunTerminalCommand(ctx, dir, dir, "printf wrong", nil); !strings.Contains(got, "occupied") {
+	if got := RunTerminalCommand(ctx, dir, dir, "printf next", nil); !strings.Contains(got, "next") {
 		t.Fatal(got)
 	}
 	got := ResumeTerminalCommand(ctx, s.id, "", true, false, true, false, "", false, false, time.Second, nil, nil)
 	if !strings.Contains(got, "final result") {
-		t.Fatal(got)
-	}
-	if got := RunTerminalCommand(ctx, dir, dir, "printf next", nil); !strings.Contains(got, "next") {
 		t.Fatal(got)
 	}
 }

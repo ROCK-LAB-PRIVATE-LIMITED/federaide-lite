@@ -2,9 +2,14 @@ package tests
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/fedvoice"
 	"github.com/rock-lab/fedlite/internal/session"
 	"github.com/rock-lab/fedlite/internal/tui"
 )
@@ -444,6 +450,53 @@ func TestAgentSpinnerRendersAboveNotification(t *testing.T) {
 	}
 }
 
+func TestAttachmentWarningsAppearInChat(t *testing.T) {
+	transport := http.DefaultTransport
+	http.DefaultTransport = embeddingTransport(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	photo, err := os.ReadFile("testdata/progressive.jpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, filename, warning string
+		data                    []byte
+		vision, phone           bool
+	}{
+		{"broken PDF", "broken.pdf", "Failed to attach broken.pdf", []byte("invalid PDF"), true, false},
+		{"vision disabled in inline chat", "photo.jpg", "Visual attachments could not be sent", photo, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tui.SetIPhoneMode(tc.phone)
+			t.Cleanup(func() { tui.SetIPhoneMode(false) })
+			m, orch, hooks := newChatTestModel(t)
+			agent := orch.ActiveAgent()
+			agent.IsCapableVision = tc.vision
+			agent.BaseURL = "http://127.0.0.1:9234/v1"
+			if err := orch.Agents.SaveAgent(agent); err != nil {
+				t.Fatal(err)
+			}
+			if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "test-key"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(orch.Paths.WorkspaceDir(), tc.filename), tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, capture := startChatRenderer(t, &m, hooks, tc.phone, 100)
+			defer orch.Abort()
+			if err := orch.SubmitPrompt("Inspect &" + tc.filename); err != nil {
+				t.Fatal(err)
+			}
+			warning := regexp.MustCompile(`WARN +Attachment warning: ` + regexp.QuoteMeta(tc.warning))
+			capture.waitForOutput(t, warning.MatchString, 0)
+		})
+	}
+}
+
 func TestLongErrorBannerClearsWhenUserSendsPrompt(t *testing.T) {
 	transport := http.DefaultTransport
 	http.DefaultTransport = embeddingTransport(func(r *http.Request) (*http.Response, error) {
@@ -562,4 +615,84 @@ func TestParallelAgentStatusQueueAndSeparateErrors(t *testing.T) {
 	offset = len(capture.waitFor(t, "New error while working"))
 	p.Send(tea.ClearScreen())
 	capture.waitForOutput(t, regexp.MustCompile(active.String()+`[^\r\n]*\r?\n +ERROR +New error while working`).MatchString, offset)
+}
+
+func TestPastedMediaPathsChangeChatLabelAfterConversion(t *testing.T) {
+	m, orch, hooks := newChatTestModel(t)
+	photo, err := os.ReadFile("testdata/progressive.jpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orch.Paths.WorkspaceDir(), "photo.jpeg"), photo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p, capture := startChatRenderer(t, &m, hooks, false, 100)
+	defer orch.Abort()
+	p.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("photo.jpeg\nmissing.png"), Paste: true})
+	capture.waitFor(t, "characters pasted")
+	p.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	capture.waitFor(t, "[image pasted]")
+	capture.waitFor(t, "missing.png")
+}
+
+func TestFedVoiceSpeaksFinalReplyWithAssignedVoice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX playback fixture")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ffplay"), []byte("#!/bin/sh\ncat > /dev/null\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	requests := make(chan fedvoice.Speech, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v1/audio/speech" || req.Header.Get("Authorization") != "Bearer test-voice-key" {
+			t.Error("speech request used the wrong endpoint or account")
+		}
+		var speech fedvoice.Speech
+		if err := json.NewDecoder(req.Body).Decode(&speech); err != nil {
+			t.Error(err)
+		}
+		requests <- speech
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = io.WriteString(w, "RIFF test voice")
+	}))
+	defer server.Close()
+
+	transport := http.DefaultTransport
+	http.DefaultTransport = embeddingTransport(func(*http.Request) (*http.Response, error) {
+		return chatResponse("A finished response.")
+	})
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	m, orch, hooks := newChatTestModel(t)
+	settings := config.LoadGlobalSettings()
+	settings.FedVoiceServer, settings.FedVoiceEnabled = server.URL, true
+	if err := config.SaveGlobalSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Keystore.Set(fedvoice.TokenKey(server.URL), "test-voice-key"); err != nil {
+		t.Fatal(err)
+	}
+	agent := orch.ActiveAgent()
+	agent.FedVoice = "account-voice"
+	agent.BaseURL = "http://127.0.0.1:9234/v1"
+	streaming := false
+	agent.EnableStreaming = &streaming
+	if err := orch.Agents.SaveAgent(agent); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Keystore.SetAgentAPIKey(agent.Name, false, "fake-model-key"); err != nil {
+		t.Fatal(err)
+	}
+	startChatRenderer(t, &m, hooks, false, 100)
+	if err := orch.SubmitPrompt("Reply to this."); err != nil {
+		t.Fatal(err)
+	}
+	speech := receiveChatEvent(t, requests)
+	if !speech.Stream || speech.Voice != "account-voice" || speech.Input != "A finished response." {
+		t.Fatalf("unexpected speech request: %+v", speech)
+	}
+	waitForChatIdle(t, orch)
 }

@@ -56,6 +56,12 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 	args := parts[1:]
 
 	switch cmd {
+	case "/voice":
+		return m.handleVoiceCommand(args), false
+	case "/mictest":
+		return m.handleMicTest(args), false
+	case "/readback":
+		return m.readback(), false
 	case "/uninstall":
 		return m.uninstallCommand(args)
 	case "/update":
@@ -132,7 +138,7 @@ func (m *Model) handleSlashCommand(cmdLine string) (tea.Cmd, bool) {
 		}
 		return m.openIDE(path), false
 
-	case "/edit_agent":
+	case "/edit", "/edit_agent", "/edit_agents":
 		return m.handleEditAgentCmd(args)
 
 	case "/delete_agent":

@@ -162,19 +162,38 @@ func (m *Model) handleIDETableKey(key tea.KeyMsg) tea.Cmd {
 		return m.saveIDEPreferences()
 	case "ctrl+c":
 		top, left, bottom, right := t.bounds()
-		s.pending = true
-		return func() tea.Msg {
-			text, err := t.copyCells(s.ctx, top, left, bottom, right)
-			if err == nil {
-				err = copyTextToClipboard(s.ctx, text)
-			}
-			return ideClipboardMsg{screen: s, err: err}
+		if len(s.tableCopies) >= 8 {
+			return nil
 		}
+		s.tableCopies = append(s.tableCopies, ideTableCopy{t, top, left, bottom, right})
+		return s.nextTableCopy()
 	default:
 		return nil
 	}
 	t.move(point, strings.HasPrefix(key.String(), "shift+"))
 	return nil
+}
+
+type ideTableCopy struct {
+	table                    *ideTable
+	top, left, bottom, right int
+}
+
+func (s *ideScreen) nextTableCopy() tea.Cmd {
+	if s.tableCopyActive || len(s.tableCopies) == 0 {
+		return nil
+	}
+	copy := s.tableCopies[0]
+	s.tableCopies[0] = ideTableCopy{}
+	s.tableCopies = s.tableCopies[1:]
+	s.tableCopyActive = true
+	return func() tea.Msg {
+		text, err := copy.table.copyCells(s.ctx, copy.top, copy.left, copy.bottom, copy.right)
+		if err == nil {
+			err = copyTextToClipboard(s.ctx, text)
+		}
+		return ideClipboardMsg{screen: s, tableCopy: true, err: err}
+	}
 }
 
 func (t *ideTable) copyCells(ctx context.Context, top, left, bottom, right int) (string, error) {

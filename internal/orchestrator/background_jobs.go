@@ -73,5 +73,5 @@ func (o *Orchestrator) dispatchJobFollowUps() {
 	if event.NeedsInput {
 		prompt = i18n.Tf("background_job_event_input", "Background job %s may need input. Check its logs and respond appropriately.", event.ID)
 	}
-	go o.runAgentTask(ctx, next.chat, react.ScopeHooks(o.Hooks, next.chat), agent, "", batch, prompt)
+	go o.runAgentTask(ctx, next.chat, react.ScopeHooks(o.Hooks, next.chat), agent, "", batch, turnPrompt{text: prompt})
 }

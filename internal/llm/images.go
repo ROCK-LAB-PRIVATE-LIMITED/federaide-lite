@@ -57,8 +57,7 @@ func (p *imageParts) fromPath(path, workspaceDir string) ([]ContentPart, error) 
 	for _, pngPath := range paths {
 		part, ok := p.readPNG(pngPath)
 		if !ok {
-			parts = append(parts, ContentPart{Type: "text", Text: "[Some image frames could not be included within the request image limit]"})
-			break
+			return parts, fmt.Errorf("some image frames could not be included within the request image limit")
 		}
 		parts = append(parts, part)
 	}

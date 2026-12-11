@@ -68,8 +68,19 @@ const (
 )
 
 type GlobalSettings struct {
-	UILanguage string            `json:"ui_language,omitempty"`
-	Animation  AnimationSettings `json:"animation"`
+	FedVoiceEnabled     bool               `json:"fedvoice_enabled,omitempty"`
+	FedVoiceGuidance    bool               `json:"fedvoice_guidance,omitempty"`
+	FedVoiceServer      string             `json:"fedvoice_server,omitempty"`
+	FedVoiceCertificate string             `json:"fedvoice_certificate,omitempty"`
+	FedVoiceSTTModel    string             `json:"fedvoice_stt_model,omitempty"`
+	FedVoiceSTTEnabled  bool               `json:"fedvoice_stt_enabled,omitempty"`
+	FedVoiceHotword     bool               `json:"fedvoice_hotword,omitempty"`
+	FedVoiceMicDevice   string             `json:"fedvoice_mic_device,omitempty"`
+	FedVoiceSend        bool               `json:"fedvoice_send_on_release,omitempty"`
+	FedVoiceTriggers    map[string]string  `json:"fedvoice_triggers,omitempty"`
+	FedVoiceVAD         map[string]float64 `json:"fedvoice_vad,omitempty"`
+	UILanguage          string             `json:"ui_language,omitempty"`
+	Animation           AnimationSettings  `json:"animation"`
 
 	ActiveTeamDir              string      `json:"active_team_dir"`
 	RegisteredTeams            []TeamEntry `json:"registered_teams"`
@@ -113,6 +124,8 @@ type TeamSettings struct {
 }
 
 type AgentConfig struct {
+	FedVoice                  string   `json:"fedvoice,omitempty"`
+	FedVoiceTTS               *bool    `json:"fedvoice_tts,omitempty"`
 	Name                      string   `json:"name"`
 	OnboardingPersona         string   `json:"onboarding_persona,omitempty"`
 	Model                     string   `json:"model"`

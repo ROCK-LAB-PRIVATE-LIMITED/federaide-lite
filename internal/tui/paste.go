@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/rock-lab/fedlite/internal/tools"
 )
 
 var (
@@ -231,6 +233,8 @@ func expandPastedBlocks(raw string, blocks []pasteBlock) string {
 			out.WriteString(fmt.Sprintf("[ImageBase64: %s]", blk.content))
 		} else if isSlash {
 			out.WriteString(blk.content)
+		} else if marked, ok := tools.WrapMediaPathPaste(blk.content); ok {
+			out.WriteString(marked)
 		} else {
 			label := fmt.Sprintf("[%d characters pasted]", blk.count)
 			out.WriteString(fmt.Sprintf("<!-- FEDLITE_PASTE label=%q -->%s<!-- /FEDLITE_PASTE -->", label, blk.content))

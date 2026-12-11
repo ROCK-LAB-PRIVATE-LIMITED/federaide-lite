@@ -12,6 +12,11 @@ import (
 
 type noMemoryShortcutMsg struct{}
 type openIDEShortcutMsg struct{}
+type microphoneReleaseKey tea.KeyType
+type microphonePressKey struct {
+	key    tea.KeyType
+	repeat bool
+}
 
 // Bubble Tea v1 exposes unhandled CSI input through its formatted message.
 // Decode modified keys here, before the overlay or text input handles them.
@@ -67,14 +72,13 @@ func normalizeTerminalKey(msg tea.Msg, extendedNavigation bool) tea.Msg {
 		}
 	case final == '~' && len(params) == 3 && params[0] == "27":
 		modifierField, keyField = params[1], params[2]
+	case desktopKeys && final == '~' && len(params) == 2 && params[0] == "24":
+		keyField, modifierField = "57375", params[1]
 	default:
 		return msg
 	}
 	keyCode, _, _ := strings.Cut(keyField, ":")
 	modifiers, event, _ := strings.Cut(modifierField, ":")
-	if event == "3" {
-		return nil
-	}
 	code, err := strconv.Atoi(keyCode)
 	mod, modErr := strconv.Atoi(modifiers)
 	if err != nil || modErr != nil || code < 0 || code > utf8.MaxRune || mod < 1 {
@@ -86,6 +90,26 @@ func normalizeTerminalKey(msg tea.Msg, extendedNavigation bool) tea.Msg {
 
 	const shift, alt, ctrl = 1, 2, 4
 	bits := (mod - 1) &^ (64 | 128) // Caps Lock and Num Lock.
+	if !iphoneMode.Load() {
+		var micKey tea.KeyType
+		switch {
+		case code == 57375 && bits == 0:
+			micKey = tea.KeyF12
+		case (code == 'r' || code == 'R') && bits == ctrl:
+			micKey = tea.KeyCtrlR
+		}
+		if micKey != 0 {
+			switch event {
+			case "1", "2":
+				return microphonePressKey{key: micKey, repeat: event == "2"}
+			case "3":
+				return microphoneReleaseKey(micKey)
+			}
+		}
+	}
+	if event == "3" {
+		return nil
+	}
 	if bits&^(shift|alt|ctrl) != 0 {
 		return msg
 	}
@@ -108,6 +132,12 @@ func normalizeTerminalKey(msg tea.Msg, extendedNavigation bool) tea.Msg {
 		}
 	}
 	switch code {
+	case 57364, 57365, 57366, 57367, 57368, 57369, 57370, 57371, 57372, 57373, 57374, 57375:
+		if !desktopKeys || bits != 0 {
+			return msg
+		}
+		km.Type = [...]tea.KeyType{tea.KeyF1, tea.KeyF2, tea.KeyF3, tea.KeyF4, tea.KeyF5, tea.KeyF6,
+			tea.KeyF7, tea.KeyF8, tea.KeyF9, tea.KeyF10, tea.KeyF11, tea.KeyF12}[code-57364]
 	case 8, 127, 57347:
 		km.Type = tea.KeyBackspace
 	case 9, 57346:

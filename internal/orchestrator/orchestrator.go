@@ -80,6 +80,9 @@ type Orchestrator struct {
 	isCompressing  bool
 	backstoryLock  sync.Mutex
 	stopPollerCh   chan struct{}
+	teamGitContext context.Context
+	cancelTeamGit  context.CancelFunc
+	teamGitWorkers sync.WaitGroup
 }
 
 func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
@@ -127,9 +130,8 @@ func New(workspaceDir string, hooks react.Hooks) (*Orchestrator, error) {
 		runningAgents: map[string]bool{},
 		stopPollerCh:  make(chan struct{}),
 	}
-	teamgit.InitTeamGitRepo(paths, ks, db, func(alert string) {
-		o.log("SECURITY", alert)
-	})
+	o.startTeamGit()
+	o.initTeamGit()
 	go func() {
 		defer debuglog.RecoverWorker("orchestrator.autoPublish")
 		_ = mesh.AutoPublishManifest(paths, ks, "", func(alert string) {
@@ -146,13 +148,14 @@ func (o *Orchestrator) InitMCP(ctx context.Context, force bool) error {
 }
 
 func (o *Orchestrator) Close() error {
+	o.chatLock.Lock()
+	defer o.chatLock.Unlock()
 	if o.stopPollerCh != nil {
 		close(o.stopPollerCh)
 		o.stopPollerCh = nil
 	}
-	o.chatLock.Lock()
-	defer o.chatLock.Unlock()
 	o.abort(true, true)
+	o.stopTeamGit()
 	o.MCP.CloseAll()
 	_ = o.DB.PurgeCheckpoints()
 	tools.CloseAllTerminalSessions()
@@ -327,16 +330,22 @@ func (o *Orchestrator) ClearAllContexts(noMemory bool) {
 }
 
 func (o *Orchestrator) SubmitPrompt(prompt string) error {
-	return o.submitPrompt(prompt, nil)
+	return o.submitPrompt(prompt, nil, nil)
+}
+
+// SubmitPromptWithDisplay reports a media-aware display copy once the prompt
+// is prepared, including prompts queued behind an active turn.
+func (o *Orchestrator) SubmitPromptWithDisplay(prompt string, onDisplay func(string)) error {
+	return o.submitPrompt(prompt, nil, onDisplay)
 }
 
 // SubmitFileSelection sends browser-selected files to the active agent.
 // Attachment contents aren't interpreted as agent mentions or & references.
 func (o *Orchestrator) SubmitFileSelection(summary string, files tools.TextSelection) error {
-	return o.submitPrompt(summary, &files)
+	return o.submitPrompt(summary, &files, nil)
 }
 
-func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) error {
+func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection, onDisplay func(string)) error {
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" {
 		return nil
@@ -354,6 +363,11 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 	lower := strings.ToLower(trimmed)
 	isGroup := strings.HasPrefix(lower, "@team") || strings.HasPrefix(lower, "@room")
 	resuming := lower == "@resume"
+	const interruptPrefix = "the User interrupted to say this: "
+	if isGroup && onDisplay != nil {
+		report := onDisplay
+		onDisplay = func(text string) { report(trimmed[:5] + " " + text) }
+	}
 	var destinations, seqMentions, parMentions []string
 	switch {
 	case resuming:
@@ -391,7 +405,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		if isGroup {
 			queueText = strings.TrimSpace(trimmed[5:])
 		}
-		if o.queuePromptLocked(destinations, queueText) {
+		if o.queuePromptLocked(destinations, turnPrompt{text: queueText, onDisplay: onDisplay}) {
 			o.turnLock.Unlock()
 			return nil
 		}
@@ -404,6 +418,10 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 	}
 	if isInterrupt {
 		o.abort(false, false)
+		if onDisplay != nil {
+			report := onDisplay
+			onDisplay = func(text string) { report(strings.TrimPrefix(text, interruptPrefix)) }
+		}
 	}
 
 	o.turnLock.Lock()
@@ -437,7 +455,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		isTeam := strings.HasPrefix(lower, "@team")
 		cleanPrompt = strings.TrimSpace(trimmed[5:])
 		if isInterrupt {
-			cleanPrompt = "the User interrupted to say this: " + cleanPrompt
+			cleanPrompt = interruptPrefix + cleanPrompt
 		}
 		if isTeam {
 			for _, a := range allAgents {
@@ -459,7 +477,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 
 	default:
 		if isInterrupt {
-			cleanPrompt = "the User interrupted to say this: " + cleanPrompt
+			cleanPrompt = interruptPrefix + cleanPrompt
 		}
 
 		actingSet := map[string]bool{}
@@ -515,7 +533,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		return errors.New(i18n.T("error_no_chat_recipients", "No agents are available to receive this message. Select an agent or invite one into the chat."))
 	}
 
-	if files != nil || strings.Contains(cleanPrompt, "&") {
+	if files != nil || tools.HasPromptReferences(cleanPrompt) {
 		var toLaunch []config.AgentConfig
 		var skipped []string
 		o.turnLock.Lock()
@@ -545,7 +563,7 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 				}
 			})
 			logFiles := func(msg string) { logTo(hooks, "Files", msg) }
-			expanded := tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), rawPrompt, logFiles)
+			expanded := o.expandTurnInput(ctx, hooks, turnPrompt{text: rawPrompt, onDisplay: onDisplay})
 			if files != nil {
 				expanded += files.RenderMedia(ctx, logFiles) + llm.ForwardedFileTextStart + files.Text + "\n<!-- /FEDLITE_PASTE -->"
 			}
@@ -572,10 +590,6 @@ func (o *Orchestrator) submitPrompt(prompt string, files *tools.TextSelection) e
 		}(cleanPrompt)
 		return nil
 	}
-
-	cleanPrompt = tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), cleanPrompt, func(msg string) {
-		logTo(hooks, "Files", msg)
-	})
 
 	userName := config.LoadGlobalSettings().UserName
 	if userName == "" {
@@ -615,7 +629,7 @@ func (o *Orchestrator) launchReservedAgents(ctx context.Context, sm *session.Ses
 	}
 	for _, a := range toLaunch {
 		agent := a
-		go o.runAgentTask(ctx, sm, hooks, agent, prompt, batchID, "")
+		go o.runAgentTask(ctx, sm, hooks, agent, prompt, batchID, turnPrompt{})
 	}
 	if !sm.IsNoMemory() {
 		engaged := map[string]bool{}
@@ -650,7 +664,7 @@ func logTurnFailure(hooks react.Hooks, agent string, reason any) {
 	logTo(hooks, agent, i18n.Tf("log_exec_error", "Execution Error (%s): %v", agent, reason))
 }
 
-func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionManager, hooks react.Hooks, agent config.AgentConfig, prompt string, batchID int64, followUp string) {
+func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionManager, hooks react.Hooks, agent config.AgentConfig, prompt string, batchID int64, followUp turnPrompt) {
 	defer func() { go o.dispatchJobFollowUps() }()
 	defer debuglog.RecoverWorker("agentTask:"+agent.Name, func() {
 		if ctx.Err() == nil {
@@ -680,7 +694,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 		var skippedPar []string
 		var seqToDispatch *config.AgentConfig
 		didPauseAskUser := false
-		var nextPrompt string
+		var nextPrompt turnPrompt
 
 		o.turnLock.Lock()
 		isAborted := ctx.Err() != nil
@@ -694,7 +708,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 				input.handlingTool = false
 				if len(input.followUps) > 0 {
 					nextPrompt = input.followUps[0]
-					input.followUps[0] = ""
+					input.followUps[0] = turnPrompt{}
 					input.followUps = input.followUps[1:]
 					o.runningAgents[agent.Name] = true
 				} else {
@@ -736,7 +750,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 		if !isCurrent || isAborted {
 			return
 		}
-		if nextPrompt != "" {
+		if nextPrompt.text != "" {
 			go o.runAgentTask(ctx, sm, hooks, agent, prompt, batchID, nextPrompt)
 		}
 		if didPauseAskUser {
@@ -750,12 +764,12 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 			logTo(hooks, mAgent.Name, i18n.Tf("log_parallel_handoff", ">> Parallel hand-off to %s...", mAgent.Name))
 			sm.JoinConversation(agent.Name, mAgent, allAgents)
 			a := mAgent
-			go o.runAgentTask(ctx, sm, hooks, a, prompt, batchID, "")
+			go o.runAgentTask(ctx, sm, hooks, a, prompt, batchID, turnPrompt{})
 		}
 		if seqToDispatch != nil {
 			logTo(hooks, seqToDispatch.Name, i18n.Tf("log_sequential_handoff", ">> Sequential hand-off to %s...", seqToDispatch.Name))
 			sm.JoinConversation(agent.Name, *seqToDispatch, allAgents)
-			go o.runAgentTask(ctx, sm, hooks, *seqToDispatch, prompt, batchID, "")
+			go o.runAgentTask(ctx, sm, hooks, *seqToDispatch, prompt, batchID, turnPrompt{})
 		}
 	}()
 
@@ -777,7 +791,7 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 	sm.UpdateSystemPrompt(agent.Name, session.BuildFullSystemPrompt(o.Paths, agent, allAgents, cache, sm.IsNoMemory()))
 
 	incoming := prompt
-	if followUp != "" {
+	if followUp.text != "" {
 		incoming = o.expandTurnInput(ctx, hooks, followUp)
 		if ctx.Err() == nil {
 			sm.AppendTargetedUserMessage(agent.Name, incoming)
@@ -832,15 +846,25 @@ func (o *Orchestrator) runAgentTask(ctx context.Context, sm *session.SessionMana
 		if !sm.IsCurrent() {
 			return
 		}
+		if sink, ok := hooks.(interface {
+			OnVoiceReply(config.AgentConfig, string, *affect.AffectSnapshot)
+		}); ok && aiResp != "" {
+			sink.OnVoiceReply(agent, aiResp, res.AffectSnapshot)
+		}
 		go o.triggerBackgroundNaming(ctx, sm, hooks, agent, prompt, aiResp)
 
 		o.turnLock.Lock()
 		hasFollowUp := len(input.followUps) > 0
+		if !hasFollowUp && batchID == o.currentBatchID && ctx.Err() == nil {
+			teamDir := o.Paths.TeamDir()
+			o.runTeamGitLocked("teamgit.autoCommit", func(gitCtx context.Context) {
+				teamgit.AutoCommitState(gitCtx, o.Paths, o.Keystore, o.DB, teamDir, agent.Name+": Completed response turn", func(alert string) {
+					logTo(hooks, "SECURITY", alert)
+				})
+			})
+		}
 		o.turnLock.Unlock()
 		if !hasFollowUp {
-			teamgit.AutoCommitState(o.Paths, o.Keystore, o.DB, agent.Name+": Completed response turn", func(alert string) {
-				logTo(hooks, "SECURITY", alert)
-			})
 			compress.CheckAndRunAutocompress(ctx, o.Paths, o.DB, sm, o.LLMClient, o.Pacer, agent, func(m string) {
 				logTo(hooks, agent.Name, m)
 			})
@@ -1378,6 +1402,8 @@ func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
 	o.abort(true, true)
+	o.stopTeamGit()
+	o.startTeamGit()
 	absDir := config.ExpandPath(teamDir)
 	if err := o.DB.Reconnect(config.TeamDBPath(absDir), func() error {
 		if o.Memory == nil {
@@ -1388,7 +1414,7 @@ func (o *Orchestrator) SwitchTeam(teamDir, displayName string) error {
 		return err
 	}
 	o.Paths.SetTeamDir(absDir)
-	teamgit.InitTeamGitRepo(o.Paths, o.Keystore, o.DB, o.alertFn())
+	o.initTeamGit()
 
 	gs := config.LoadGlobalSettings()
 	gs.ActiveTeamDir = absDir
@@ -1441,6 +1467,8 @@ func (o *Orchestrator) RollbackTeam(stepsOrTarget string) (string, error) {
 	o.chatLock.Lock()
 	defer o.chatLock.Unlock()
 	o.abort(true, true)
+	o.stopTeamGit()
+	o.startTeamGit()
 	target, err := teamgit.Rollback(o.Paths, o.Keystore, o.DB, stepsOrTarget, o.alertFn())
 	if err != nil {
 		return "", err

@@ -280,11 +280,12 @@ func (m *Model) startSettingsForm() tea.Cmd {
 				Title(uiText("keep_verbatim_count")).
 				Value(&sf.keepVerbatimStr).
 				Validate(intValidator(1)),
-			huh.NewConfirm().
-				Title(uiText("use_os_keychain")).
-				Description(uiText("disable_to_force_the_argon2id")).
-				Affirmative(uiText("yes")).
-				Negative(uiText("encrypted_file")).
+			huh.NewSelect[bool]().
+				Title(uiText("credential_storage")).
+				Options(
+					huh.NewOption(uiText("os_keychain_if_available"), true),
+					huh.NewOption(uiText("encrypted_file"), false),
+				).
 				Value(&sf.useOSKeychain),
 		).Title(uiText("page_1_5_identity_memory")),
 

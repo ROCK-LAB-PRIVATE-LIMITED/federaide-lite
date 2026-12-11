@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/rock-lab/fedlite/internal/config"
-	"github.com/rock-lab/fedlite/internal/debuglog"
 	"github.com/rock-lab/fedlite/internal/gitauth"
 	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/store"
@@ -81,31 +80,30 @@ nomem_sessions/**
 **/__pycache__/
 `
 
-func InitTeamGitRepo(paths *config.Paths, ks *config.Keystore, db *store.DB, onAlert func(string)) {
-	teamDir := paths.TeamDir()
-	_ = os.MkdirAll(teamDir, 0o755)
+// InitTeamGitRepo prepares the local repository and reports whether an
+// existing repository is eligible for a background pull.
+func InitTeamGitRepo(teamDir string, db *store.DB) bool {
+	commitMu.Lock()
+	defer commitMu.Unlock()
 
+	_ = os.MkdirAll(teamDir, 0o755)
 	giPath := filepath.Join(teamDir, ".gitignore")
 	if _, err := os.Stat(giPath); os.IsNotExist(err) {
 		_ = os.WriteFile(giPath, []byte(defaultGitignore), 0o644)
 	}
 
-	gitDir := filepath.Join(teamDir, ".git")
-	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
-		runGit(teamDir, nil, "init")
-		runGit(teamDir, nil, "config", "user.name", "FED-LITE")
-		runGit(teamDir, nil, "config", "user.email", "harness@local")
-		if db != nil {
-			_ = db.FlushWAL()
-		}
-		runGit(teamDir, nil, "add", ".")
-		runGit(teamDir, nil, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "commit", "-m", "Initial baseline state")
-	} else {
-		go func() {
-			defer debuglog.RecoverWorker("teamgit.initPull")
-			_, _ = SyncTeamRemote(paths, ks, db, "pull", teamDir, onAlert)
-		}()
+	if _, err := os.Stat(filepath.Join(teamDir, ".git")); !os.IsNotExist(err) {
+		return err == nil
 	}
+	runGit(teamDir, nil, "init")
+	runGit(teamDir, nil, "config", "user.name", "FED-LITE")
+	runGit(teamDir, nil, "config", "user.email", "harness@local")
+	if db != nil {
+		_ = db.FlushWAL()
+	}
+	runGit(teamDir, nil, "add", ".")
+	runGit(teamDir, nil, "-c", "user.name=FED-LITE", "-c", "user.email=harness@local", "commit", "-m", "Initial baseline state")
+	return false
 }
 
 func runGit(dir string, env []string, args ...string) (string, error) {
@@ -220,6 +218,21 @@ func hasUnmergedIndex(dir string) bool {
 }
 
 func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, action, teamDir string, onAlert func(string)) (bool, string) {
+	return SyncTeamRemoteContext(context.Background(), paths, ks, db, action, teamDir, onAlert)
+}
+
+func SyncTeamRemoteContext(ctx context.Context, paths *config.Paths, ks *config.Keystore, db *store.DB, action, teamDir string, onAlert func(string)) (bool, string) {
+	commitMu.Lock()
+	defer commitMu.Unlock()
+	return syncTeamRemote(ctx, paths, ks, db, action, teamDir, onAlert)
+}
+
+// syncTeamRemote runs under commitMu. Cancellation stops remote transfers
+// while any local Git operation already in progress is allowed to finish.
+func syncTeamRemote(ctx context.Context, paths *config.Paths, ks *config.Keystore, db *store.DB, action, teamDir string, onAlert func(string)) (bool, string) {
+	if err := ctx.Err(); err != nil {
+		return false, err.Error()
+	}
 	if teamDir == "" {
 		teamDir = paths.TeamDir()
 	}
@@ -254,7 +267,7 @@ func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, acti
 	}
 
 	runRemote := func(args []string, refspec string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 		defer cancel()
 		pat, err := gitauth.GetToken(ks, "git_pat_"+config.TeamTagForDir(teamDir), remoteURL)
 		defer clear(pat)
@@ -331,34 +344,35 @@ func SyncTeamRemote(paths *config.Paths, ks *config.Keystore, db *store.DB, acti
 	return false, "CONFLICT"
 }
 
-func AutoCommitState(paths *config.Paths, ks *config.Keystore, db *store.DB, message string, onAlert func(string)) {
-	go func() {
-		defer debuglog.RecoverWorker("teamgit.autoCommit")
-		commitMu.Lock()
-		defer commitMu.Unlock()
+// AutoCommitState saves completed work locally even if shutdown has cancelled
+// the subsequent remote sync. The caller owns the lifetime of this operation.
+func AutoCommitState(ctx context.Context, paths *config.Paths, ks *config.Keystore, db *store.DB, teamDir, message string, onAlert func(string)) {
+	commitMu.Lock()
+	defer commitMu.Unlock()
 
-		teamDir := paths.TeamDir()
-		if _, err := os.Stat(filepath.Join(teamDir, ".git")); os.IsNotExist(err) {
-			return
-		}
-		if db != nil {
-			_ = db.FlushWAL()
-		}
-		st, err := runGit(teamDir, nil, "status", "--porcelain")
-		if err != nil || strings.TrimSpace(st) == "" {
-			return
-		}
-		if _, err := runGit(teamDir, nil, "add", "."); err != nil {
-			return
-		}
-		if _, err := runGit(teamDir, nil, "-c", "user.name=Fedlight", "-c", "user.email=harness@local", "commit", "-m", message); err != nil {
-			return
-		}
-		_, _ = SyncTeamRemote(paths, ks, db, "sync", teamDir, onAlert)
-	}()
+	if _, err := os.Stat(filepath.Join(teamDir, ".git")); err != nil {
+		return
+	}
+	if db != nil {
+		_ = db.FlushWAL()
+	}
+	st, err := runGit(teamDir, nil, "status", "--porcelain")
+	if err != nil || strings.TrimSpace(st) == "" {
+		return
+	}
+	if _, err := runGit(teamDir, nil, "add", "."); err != nil {
+		return
+	}
+	if _, err := runGit(teamDir, nil, "-c", "user.name=Fedlight", "-c", "user.email=harness@local", "commit", "-m", message); err != nil {
+		return
+	}
+	_, _ = syncTeamRemote(ctx, paths, ks, db, "sync", teamDir, onAlert)
 }
 
 func Rollback(paths *config.Paths, ks *config.Keystore, db *store.DB, stepsOrTarget string, onAlert func(string)) (string, error) {
+	commitMu.Lock()
+	defer commitMu.Unlock()
+
 	teamDir := paths.TeamDir()
 	if _, err := os.Stat(filepath.Join(teamDir, ".git")); os.IsNotExist(err) {
 		return "", fmt.Errorf("git repository not initialized in %s", teamDir)
@@ -384,6 +398,6 @@ func Rollback(paths *config.Paths, ks *config.Keystore, db *store.DB, stepsOrTar
 	if out, err := runGit(teamDir, nil, "reset", "--hard", target); err != nil {
 		return "", fmt.Errorf("rollback failed: %s (%v)", strings.TrimSpace(out), err)
 	}
-	_, _ = SyncTeamRemote(paths, ks, db, "force-push", teamDir, onAlert)
+	_, _ = syncTeamRemote(context.Background(), paths, ks, db, "force-push", teamDir, onAlert)
 	return target, nil
 }

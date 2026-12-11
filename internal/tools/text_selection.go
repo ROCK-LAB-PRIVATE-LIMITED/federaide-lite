@@ -205,7 +205,7 @@ func (s TextSelection) RenderMedia(ctx context.Context, logFn func(string)) stri
 			break
 		}
 		name := strings.NewReplacer("[", "(", "\n", " ", "\r", " ").Replace(media.name)
-		attachment := renderPromptMedia(ctx, media.path, name, &remaining, logFn)
+		attachment, _ := renderPromptMedia(ctx, media.path, name, &remaining, logFn)
 		out.WriteString("\n")
 		if attachment == "" {
 			fmt.Fprintf(&out, "Unable to render PDF %q.\n", name)

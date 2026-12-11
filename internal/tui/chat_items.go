@@ -153,6 +153,19 @@ func alignDivision(rendered, bar string, onRight bool, cw, totalWidth int) strin
 	return strings.Join(lines, "\n")
 }
 
+func responseHeading(sty Styles, name, color, badge string, onRight bool, width int) (string, string) {
+	ink := ContrastInk(color, sty.Palette.OnPrimary, sty.Palette.FgBase)
+	pill := lipgloss.NewStyle().Background(lipgloss.Color(color)).Foreground(lipgloss.Color(ink)).
+		Padding(0, 1).Bold(true).Render(oneLine(safeChatText(name)))
+	style := lipgloss.NewStyle().Foreground(lipgloss.Color(color))
+	ruleLen := maxInt(0, maxInt(4, width-lipgloss.Width(pill)-5)-lipgloss.Width(badge))
+	rule := style.Render(strings.Repeat("─", ruleLen))
+	if onRight {
+		return rule + " " + badge + pill, style.Bold(true).Render(" ┃")
+	}
+	return pill + badge + " " + rule, style.Bold(true).Render("┃ ")
+}
+
 // --- User Message Item ---
 
 type UserMsgItem struct {
@@ -245,6 +258,7 @@ type AIMsgItem struct {
 	GenAnim       *Anim
 
 	pendingContent string
+	speechWaitMark string
 	overflow       []chatOverflowRow
 
 	cachedThinkSrc   string
@@ -333,7 +347,7 @@ func (a *AIMsgItem) Restyle(sty Styles) {
 func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 	align := GetChatAlignment()
 	pct := GetChatWidthPercent()
-	if !a.Streaming && a.cachedFinalOut != "" &&
+	if !a.Streaming && a.speechWaitMark == "" && a.cachedFinalOut != "" &&
 		a.cachedFinalW == width && a.cachedFinalTheme == sty.ThemeName &&
 		a.cachedFinalExp == expanded && a.cachedFinalAlign == align && a.cachedFinalPct == pct &&
 		a.cachedFinalHighlight == sty.agentMessageHighlight &&
@@ -346,18 +360,8 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 		c = sty.Palette.Success
 	}
 	onRight := isAgentRightAligned()
-	ink := ContrastInk(c, sty.Palette.OnPrimary, sty.Palette.FgBase)
-	agPill := lipgloss.NewStyle().Background(lipgloss.Color(c)).Foreground(lipgloss.Color(ink)).Padding(0, 1).Bold(true).Render(oneLine(safeChatText(a.AgentName)))
-	ruleLen := maxInt(4, cw-lipgloss.Width(agPill)-5)
-	rule := lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(strings.Repeat("─", ruleLen))
-	var bar, agBadge string
-	if onRight {
-		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Bold(true).Render(" ┃")
-		agBadge = rule + " " + agPill
-	} else {
-		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Bold(true).Render("┃ ")
-		agBadge = agPill + " " + rule
-	}
+	mark := lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(a.speechWaitMark)
+	agBadge, bar := responseHeading(sty, a.AgentName, c, mark, onRight, cw)
 
 	var parts []string
 	parts = append(parts, agBadge)
@@ -411,7 +415,7 @@ func (a *AIMsgItem) Render(sty Styles, width int, expanded bool) string {
 	if !a.Streaming && !a.FinishedAt.IsZero() && strings.TrimSpace(a.Content) != "" {
 		out += a.renderFooter(sty, out, bar, onRight, cw, width)
 	}
-	if !a.Streaming {
+	if !a.Streaming && a.speechWaitMark == "" {
 		a.cachedFinalOut = out
 		a.cachedFinalW = width
 		a.cachedFinalTheme = sty.ThemeName

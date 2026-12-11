@@ -48,7 +48,7 @@ var (
 	searchMu         sync.Mutex
 	lastSearchTime   float64
 	b64JunkRe        = regexp.MustCompile(`[A-Za-z0-9+/=]{100,}`)
-	ampersandRefRe   = regexp.MustCompile(`(^|\s)&((?:\\ |\S)+)`)
+	promptRefRe      = regexp.MustCompile(`(?s:` + pathPasteOpen + `(.*?)` + pathPasteClose + `)|(^|\s)&("[^"\r\n]+"|'[^'\r\n]+'|(?:\\ |\S)+)`)
 	protectedPasteRe = regexp.MustCompile(`(?s)<!--\s*FEDLITE_PASTE\b[^>]*-->[\s\S]*?<!--\s*/FEDLITE_PASTE\s*-->|\[ImageBase64:\s*[^\]]+\]`)
 )
 
@@ -89,8 +89,8 @@ func FormatNumberedLines(lines []string, startLineNum int, totalLines int) strin
 
 var (
 	ampersandImageExts = map[string]bool{
-		".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
-		".bmp": true, ".heic": true, ".heif": true,
+		".jpg": true, ".jpeg": true, ".jfif": true, ".jpe": true, ".jif": true,
+		".png": true, ".gif": true, ".webp": true, ".bmp": true, ".heic": true, ".heif": true,
 	}
 	ampersandIgnoreDirs = map[string]bool{
 		".git": true, "node_modules": true, "__pycache__": true,
@@ -106,12 +106,24 @@ func ExpandAmpersandRefs(workspaceDir, prompt string, logFn func(string)) string
 }
 
 func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string, logFn func(string)) string {
-	if !strings.Contains(prompt, "&") {
-		return prompt
+	expanded, _ := expandPromptReferences(ctx, workspaceDir, prompt, logFn, false)
+	return expanded
+}
+
+// ExpandPromptWithDisplay also provides a display copy when a media reference
+// changes what the user should see. The outgoing prompt keeps cached PNG paths
+// until the model client encodes them as base64.
+func ExpandPromptWithDisplay(ctx context.Context, workspaceDir, prompt string, logFn func(string)) (string, string) {
+	return expandPromptReferences(ctx, workspaceDir, prompt, logFn, true)
+}
+
+func expandPromptReferences(ctx context.Context, workspaceDir, prompt string, logFn func(string), withDisplay bool) (string, string) {
+	if !HasPromptReferences(prompt) {
+		return prompt, ""
 	}
-	locs := ampersandRefRe.FindAllStringSubmatchIndex(prompt, -1)
+	locs := promptRefRe.FindAllStringSubmatchIndex(prompt, -1)
 	if len(locs) == 0 {
-		return prompt
+		return prompt, ""
 	}
 
 	protectedRanges := protectedPasteRe.FindAllStringIndex(prompt, -1)
@@ -130,23 +142,40 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 	if lowMem {
 		textBudget, maxLines = 512*1024, 1500
 	}
-	var out strings.Builder
-	cursor := 0
+	var out, display strings.Builder
+	cursor, displayCursor := 0, 0
+	replaceDisplay := func(start, end int, replacement string) {
+		if withDisplay {
+			display.WriteString(prompt[displayCursor:start])
+			display.WriteString(replacement)
+			displayCursor = end
+		}
+	}
 	for _, m := range locs {
 		if ctx != nil && ctx.Err() != nil {
-			return prompt
+			return prompt, ""
 		}
 		out.WriteString(prompt[cursor:m[0]])
 		cursor = m[1]
-		if inProtected(m[4]) {
+		if m[2] >= 0 {
+			if inProtected(m[0]) {
+				out.WriteString(prompt[m[0]:m[1]])
+				continue
+			}
+			attachment, visible := renderPathPaste(ctx, workspaceDir, prompt[m[2]:m[3]], &mediaRemaining, logFn)
+			out.WriteString(attachment)
+			replaceDisplay(m[0], m[1], visible)
+			continue
+		}
+		if inProtected(m[6]) {
 			out.WriteString(prompt[m[0]:m[1]])
 			continue
 		}
 
 		fullMatch := prompt[m[0]:m[1]]
-		leadingWS := prompt[m[2]:m[3]]
-		rawTok := prompt[m[4]:m[5]]
-		rawPath := strings.ReplaceAll(rawTok, `\ `, " ")
+		leadingWS := prompt[m[4]:m[5]]
+		rawTok := prompt[m[6]:m[7]]
+		rawPath := unquoteMediaPath(strings.ReplaceAll(rawTok, `\ `, " "))
 		if rawPath == "" || strings.HasPrefix(rawPath, "&") {
 			out.WriteString(fullMatch)
 			continue
@@ -185,12 +214,17 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 			}
 			if isAttachmentMedia(safePath) {
 				out.WriteString(leadingWS)
-				attachment := renderPromptMedia(ctx, safePath, slashDisp, &mediaRemaining, logFn)
-				if attachment == "" {
-					out.WriteString(strings.TrimPrefix(fullMatch, leadingWS))
-				} else {
+				attachment, attached := renderPromptMedia(ctx, safePath, slashDisp, &mediaRemaining, logFn)
+				if attached {
 					out.WriteString(attachment)
 					out.WriteString(suffix)
+					replaceDisplay(m[5], m[1]-len(suffix), i18n.T("image_pasted_label", "[image pasted]"))
+				} else {
+					out.WriteString(strings.TrimPrefix(fullMatch, leadingWS))
+					if attachment != "" {
+						out.WriteByte('\n')
+						out.WriteString(attachment)
+					}
 				}
 				continue
 			}
@@ -227,7 +261,7 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 		folder, err := readTextFolder(ctx, safePath, false, lowMem, min(textBudget, textFolderBudget(lowMem)))
 		if err != nil {
 			if ctx != nil && ctx.Err() != nil {
-				return prompt
+				return prompt, ""
 			}
 			if logFn != nil {
 				logFn(fmt.Sprintf("Failed to read %s: %v", slashDisp, err))
@@ -256,7 +290,10 @@ func ExpandAmpersandRefsContext(ctx context.Context, workspaceDir, prompt string
 		out.WriteString("\n<!-- /FEDLITE_ATTACH_DIR -->\n" + suffix)
 	}
 	out.WriteString(prompt[cursor:])
-	return out.String()
+	if displayCursor > 0 {
+		display.WriteString(prompt[displayCursor:])
+	}
+	return out.String(), display.String()
 }
 
 // --- save_file & edit_file ---

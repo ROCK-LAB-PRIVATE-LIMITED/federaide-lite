@@ -62,19 +62,80 @@ custom name. **Ctrl+P** goes back and **Ctrl+N** or **Enter** advances.
 On the **Agent Color** step, use the arrow keys to browse named colors and Tab
 to fine-tune RGB. Enter saves the agent. To configure an existing agent, run:
 ```text
-/edit_agent Rita
+/edit Rita
 ```
 
 Type `/help` anytime inside the terminal to explore all commands, shortcuts, and capabilities.
 
 Choose **Input Border** in `/settings` or run `/settings input_border <style>`
 with `rounded`, `double`, `bold`, or `none`. Toggle the theme background with
-**Input Highlight** or `/settings input_highlight true|false`. The borderless
+**Input Highlight** or `/settings input_highlight yes|no`. The borderless
 style keeps the highlight on.
 
 Choose **User Message Highlight** or **Agent Response Highlight** in `/settings`.
 Each has an **Off** option and an **RGB picker**. User messages can also use the
 active theme. Open either picker directly with `/settings user_message_highlight_color` or `/settings agent_message_highlight_color`.
+
+### Images and PDFs in chat
+
+Use `&photo.jpg` or paste a workspace file path into chat. Paths with spaces can
+be quoted, as in `&"my photo.jpg"`. After you send the prompt, each successfully
+converted image or PDF shows as `[image pasted]`. Missing or unreadable files
+keep their original text in the message.
+
+### Credential storage
+
+In `/settings`, choose **Credential Storage → Encrypted File** or run
+`/settings use_os_keychain no` to use FedLite's password-protected keystore at
+`~/.fedlite/keystore.enc.json`, even when the OS keychain is available.
+Existing credentials stay in the backend where they were saved. Run
+`/settings use_os_keychain yes` to use the OS keychain when available.
+The iPhone/iSH build always uses the encrypted file.
+
+### FedVoice
+
+FedVoice is optional. Run `/voice` on a desktop build to see setup and playback
+commands. For a LAN HTTP gateway, use `/voice server http://192.168.29.236:8080`.
+For HTTPS, use the `https://` address and run `/voice cert /path/to/lan-cert.pem`
+if the gateway uses its own certificate. Copy your account token to the clipboard
+and run `/voice key` to save it in the keystore for that address.
+
+Open an agent's settings with `/edit <agent>`. The Agent voice step controls
+whether that agent speaks and which voice it uses. The same actions are
+available with `/edit <agent> voice`. For example, `/edit Rita voice use
+shared/Rita` assigns an existing voice and `/edit Rita voice yes` enables
+playback. Install `ffplay` or `mpv` on the client for audio playback.
+`/readback` plays the last completed response using the replying agent’s voice.
+The response heading shows a spinner until the first speech samples arrive.
+
+Automatic speech reads the reply directly by default. Use `/voice guidance yes`
+to let the replying agent provide delivery directions based on its current
+affect. FedLite uses directions only when the server is serving VoxCPM2 and
+keeps the reply’s wording and punctuation. Qwen Base uses the assigned
+reference voice with the original speech text.
+
+Use `design <id> <directions>` or `reference <id> <wav-file>` in the voice
+settings to make a draft. Use `preview` to hear it and `accept` to save it
+to your private account and assign it to the agent. Finish editing to save
+the agent's settings.
+
+`/voice stt yes` enables microphone recording independently of playback.
+Install `ffmpeg` for capture and hold **F12** or **Ctrl+R** to talk. Release
+to put the transcript in the composer. `/voice send yes` sends on release.
+The mic icon shows a level meter while listening, and the response heading
+shows a spinner while transcription is pending.
+`/voice hotword yes` enables Zipformer wakewords. `/mictest` shows signal
+levels, detected text, and simulated chat actions. Use `/mictest stop` to
+leave the test.
+
+`/voice models` lists available server models. Choose a transcription model
+with `/voice model <id>` or use `/voice transcribe <audio-file>` for a saved
+recording. The server operator manages model downloads. iPhone/iSH omits FedVoice.
+
+Desktop function keys mirror the main FEDERaiDE app. F1 opens Teams, F2
+Sessions, F3 Settings, F4 the active agent's editor, and F5 the agent switcher.
+F6 cycles views, F7 creates a folder, F8 changes the working directory,
+F9 opens Run Settings, and F10 manages the Python virtual environment.
 
 ### Interface language
 

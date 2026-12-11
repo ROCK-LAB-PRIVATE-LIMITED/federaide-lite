@@ -1,8 +1,11 @@
 package tests
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +16,61 @@ import (
 	"github.com/rock-lab/fedlite/internal/llm"
 	"github.com/zalando/go-keyring"
 )
+
+func TestEncryptedKeystorePreferenceOverridesAvailableOSKeychain(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	keyring.MockInit()
+	paths := config.NewPaths(dir)
+	settings := config.LoadGlobalSettings()
+	ks := config.NewKeystore(paths, settings.UseOSKeychain)
+	const key = "storage-selection"
+	if ks.NeedsUnlock() {
+		t.Fatal("expected the mocked OS keychain to be available")
+	}
+	if err := ks.Set(key, "native credential"); err != nil {
+		t.Fatal(err)
+	}
+
+	settings.UseOSKeychain = false
+	if err := config.SaveGlobalSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	ks.SetUseOSKeychain(config.LoadGlobalSettings().UseOSKeychain)
+	if !ks.NeedsUnlock() {
+		t.Fatal("expected the encrypted keystore to require a password")
+	}
+	if _, err := ks.Get(key); !errors.Is(err, config.ErrKeystoreLocked) {
+		t.Fatalf("reading while the encrypted store is locked returned %v", err)
+	}
+	const password = "test master password"
+	const credential = "encrypted credential"
+	if err := ks.Unlock(password); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Set(key, credential); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(config.SysDir(), "keystore.enc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(credential)) {
+		t.Fatal("credential was written as plaintext")
+	}
+	reopened := config.NewKeystore(paths, config.LoadGlobalSettings().UseOSKeychain)
+	if err := reopened.Unlock(password); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopened.Get(key); got != credential || err != nil {
+		t.Fatalf("encrypted credential did not round-trip: %v", err)
+	}
+	reopened.SetUseOSKeychain(true)
+	if got, err := reopened.Get(key); got != "native credential" || err != nil {
+		t.Fatalf("native credential did not survive backend switching: %v", err)
+	}
+}
 
 func TestOSKeyringChunksLongCredentials(t *testing.T) {
 	dir := t.TempDir()

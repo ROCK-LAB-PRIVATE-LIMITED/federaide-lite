@@ -1308,6 +1308,18 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 	var collectedCalls []session.ToolCallRecord
 	var collectedOutputs []session.ToolOutputRecord
 	var serialToolMu sync.Mutex
+	attachmentStart := len(activeMessages)
+	for attachmentStart > 0 && activeMessages[attachmentStart-1].Role != llm.RoleAssistant {
+		attachmentStart--
+	}
+	attachmentWarnings := make(map[string]bool)
+	warnAttachment := func(index int, message string) {
+		if r.hooks == nil || index < attachmentStart || attachmentWarnings[message] {
+			return
+		}
+		attachmentWarnings[message] = true
+		r.hooks.OnLog(agent.Name, i18n.Tf("log_attachment_warning", "Attachment warning: %s", message))
+	}
 
 	for {
 		turnErr := func() error {
@@ -1319,7 +1331,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 					return context.Canceled
 				}
 
-				preprocessed := r.client.PreprocessMessages(ctx, activeMessages, agent.IsCapableVision, r.paths.WorkspaceDir())
+				preprocessed := r.client.PreprocessMessagesWithAttachmentWarnings(ctx, activeMessages, agent.IsCapableVision, r.paths.WorkspaceDir(), warnAttachment)
 				if emotionsActive {
 					for pi := range preprocessed {
 						if preprocessed[pi].Role == llm.RoleAssistant && strings.Contains(strings.ToUpper(preprocessed[pi].Content), "<AFFECT_UPDATE") {
@@ -1698,9 +1710,7 @@ func (r *Runner) run(ctx context.Context, agent config.AgentConfig, mode Operati
 
 			// Self-heal if API rejected an image_url/base64 block
 			if (strings.Contains(errLower, "image_url") || strings.Contains(errLower, "base64")) && imageFailures < maxImageFailures {
-				if r.hooks != nil {
-					r.hooks.OnLog(agent.Name, i18n.T("log_image_stripped_retry", "API rejected image payload; stripping image tags and retrying..."))
-				}
+				warnAttachment(attachmentStart, i18n.T("log_image_stripped_retry", "The provider rejected an image attachment. Retrying without images."))
 				for i := range activeMessages {
 					activeMessages[i].Parts = nil
 					activeMessages[i].Content = strings.ReplaceAll(activeMessages[i].Content, "[ImageBase64:", "[ImageText:")

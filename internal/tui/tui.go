@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -52,6 +53,8 @@ import (
 	"github.com/rock-lab/fedlite/internal/mesh"
 	"github.com/rock-lab/fedlite/internal/orchestrator"
 	"github.com/rock-lab/fedlite/internal/react"
+	"github.com/rock-lab/fedlite/internal/session"
+	"github.com/rock-lab/fedlite/internal/tools"
 )
 
 var (
@@ -146,14 +149,25 @@ func IsIPhoneMode() bool {
 }
 
 type Model struct {
-	providerRetries []*react.ProviderRetry
-	uninstall       *uninstallPlan
-	brand           brandLine
-	appUpdate       *updateJob
-	pendingVersion  string
-	orch            *orchestrator.Orchestrator
-	hooks           *Hooks
-	sty             Styles
+	providerRetries    []*react.ProviderRetry
+	uninstall          *uninstallPlan
+	brand              brandLine
+	appUpdate          *updateJob
+	pendingVersion     string
+	orch               *orchestrator.Orchestrator
+	hooks              *Hooks
+	voice              voicePlayback
+	voiceDraft         agentVoiceDraft
+	voiceDraftScope    *session.SessionManager
+	voiceDraftRequests uint64
+	voicePreview       bool
+	mic                micCapture
+	micHold            micKeyHold
+	voiceWaitSpinner   int
+	micCaptureDone     <-chan struct{}
+	micTest            bool
+	lastVoiceText      string
+	sty                Styles
 
 	sizeReady               bool
 	flushedCount            int
@@ -507,7 +521,7 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) hasSpinning() bool {
-	if m.orch.IsBusy() || m.reindex != nil {
+	if m.orch.IsBusy() || m.reindex != nil || m.mic.phase == "hold" || m.mic.phase == "hotword" || m.mic.transcribing || m.voice.waiting {
 		return true
 	}
 	for _, it := range m.items {
@@ -750,6 +764,21 @@ func (m *Model) flushFinalizedCmd() tea.Cmd {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.voiceDraftScope != nil && !m.voiceDraftScope.IsCurrent() {
+		m.voiceDraftScope = nil
+		m.voiceDraft = agentVoiceDraft{}
+		m.voicePreview = false
+	}
+	if m.voice.session != nil && !m.voice.session.IsCurrent() {
+		m.stopVoice()
+	}
+	if m.mic.scope != nil && !m.mic.scope.IsCurrent() {
+		m.stopMic()
+		m.micTest = false
+		m.lastVoiceText = ""
+		m.voiceDraft = agentVoiceDraft{}
+		m.voicePreview = false
+	}
 	if event, ok := msg.(sessionHookMsg); ok {
 		if !event.session.IsCurrent() {
 			return m, nil
@@ -798,6 +827,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	previousActivityRows := m.activityRows()
 	previousIDEView := m.iphoneIDEView()
 	_, cmd := m.updateInner(msg)
+	if m.mic.scope != nil && (!m.mic.scope.IsCurrent() || m.mode != modeChat || m.overlay != overlayNone) {
+		m.stopMic()
+	}
+	if m.voice.session != nil && !m.voice.session.IsCurrent() {
+		m.stopVoice()
+	}
 	if m.chatViewport != nil {
 		m.updateChatViewport(msg, previousCount, previousExpanded, previousTheme)
 	}
@@ -844,7 +879,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.pendingFocusCmd = nil
 	toastCmd := m.startupToast
 	m.startupToast = nil
-	return m, tea.Batch(cmd, postCmd, animCmd, focusCmd, rollCmd, toastCmd)
+	var micCmd tea.Cmd
+	switch msg.(type) {
+	case tea.KeyMsg, tea.WindowSizeMsg, micEvent, micReleaseTick, voicePlaybackDone, voiceOutputMsg:
+		micCmd = m.maybeWakeword()
+	}
+	return m, tea.Batch(cmd, postCmd, animCmd, focusCmd, rollCmd, toastCmd, micCmd)
 }
 
 func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -943,8 +983,87 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case voiceReplyMsg:
+		if !iphoneMode.Load() && !m.micTest && !m.voicePreview && m.mic.phase != "hold" && m.mic.phase != "transcribing" {
+			if agent, ok := m.orch.Agents.GetAgent(msg.agent.Name); ok && agentVoiceEnabled(agent, config.LoadGlobalSettings()) {
+				return m, m.enqueueVoice(agent.FedVoice, agent.Name, msg.text, &agent, msg.affect)
+			}
+		}
+		return m, nil
+
+	case voicePlaybackDone:
+		return m, m.finishVoicePlayback(msg)
+	case voicePlaybackProgress:
+		if m.voice.cancel != nil && msg.generation == m.voice.generation && m.voice.waiting != msg.waiting {
+			m.setVoiceWaiting(msg.waiting)
+		}
+		return m, nil
+
+	case voiceOutputMsg:
+		return m, m.finishVoiceOutput(msg)
+	case agentVoiceDraftMsg:
+		if msg.draft.request != m.voiceDraftRequests {
+			return m, nil
+		}
+		if msg.err != nil {
+			return m, m.finishVoiceOutput(voiceOutputMsg{err: msg.err})
+		}
+		m.voiceDraft = msg.draft
+		m.voiceDraftScope = m.orch.Sessions.Scope()
+		return m, m.showToast(toastSuccess, uiText("agent_voice_draft_ready"))
+	case agentVoiceAcceptMsg:
+		return m, m.finishAgentVoiceAccept(msg)
+	case idePathActionDone:
+		s := msg.screen
+		s.pending = false
+		if msg.err != nil {
+			s.message = msg.err.Error()
+			return m, nil
+		}
+		s.creating, s.pathAction = false, ""
+		if s.browser != nil && m.ide == s && m.overlay == overlayIDE {
+			return m, m.loadIDEFile(s.browser.dir.path)
+		}
+		if s.buffer == nil && s.table == nil && m.ide == s && m.overlay == overlayIDE {
+			return m, m.loadIDEFile(s.pathBase)
+		}
+		s.message = uiText("ide_action_saved")
+		return m, nil
+	case micReleaseTick:
+		return m, m.releaseMic(msg)
+	case microphoneReleaseKey:
+		return m, m.releaseMicKey(tea.KeyType(msg))
+	case microphonePressKey:
+		return m, m.holdMic(msg.key, true, msg.repeat)
+	case micEvent:
+		return m, m.finishMicEvent(msg)
+
+	case promptDisplayMsg:
+		if index := slices.Index(m.items, ChatItem(msg.item)); index >= 0 {
+			msg.item.Text = cleanReplayUserAttachments(msg.text)
+			msg.item.Restyle(m.sty)
+			if index < m.flushedCount {
+				m.flushedCount = 0
+				m.pendingClearBeforeFlush = true
+			}
+			if m.chatViewport != nil {
+				m.chatViewport.dirty = true
+			}
+			m.syncLayout()
+		}
+		return m, nil
+
 	case ideClipboardMsg:
 		if slices.Contains(m.ideScreens, msg.screen) {
+			if msg.tableCopy {
+				msg.screen.tableCopyActive = false
+				if msg.err != nil {
+					msg.screen.message = msg.err.Error()
+				} else {
+					msg.screen.message = uiText("copied_selection")
+				}
+				return m, msg.screen.nextTableCopy()
+			}
 			m.finishIDEClipboard(msg)
 		}
 		return m, nil
@@ -1222,6 +1341,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if busy {
 			m.statusFrame = (m.statusFrame + 1) % len(brailleFrames)
 		}
+		if m.mic.transcribing || m.voice.waiting {
+			m.voiceWaitSpinner = (m.voiceWaitSpinner + 1) % len(brailleFrames)
+			if m.voice.waiting && m.voice.response != nil {
+				m.setVoiceWaiting(true)
+			}
+		}
 		for _, it := range m.items {
 			if it.IsSpinning() {
 				if m.chatViewport != nil {
@@ -1239,13 +1364,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		executionPrefix, _, _ := strings.Cut(uiText("log_exec_error"), "%")
 		providerPrefix, _, _ := strings.Cut(uiText("log_provider_switch"), "%")
 		emptyReplyPrefix, _, _ := strings.Cut(uiText("log_empty_resp_guardrail"), "%")
+		attachmentPrefix, _, _ := strings.Cut(uiText("log_attachment_warning"), "%")
 		oauthRequired := msg.text == fmt.Sprintf(uiText("log_oauth_required_for"), msg.agent)
 		executionError := strings.HasPrefix(msg.text, "Execution Error (") ||
 			(executionPrefix != "" && strings.HasPrefix(msg.text, executionPrefix))
 		if executionError || strings.HasPrefix(msg.text, "Provider ") ||
 			(providerPrefix != "" && strings.HasPrefix(msg.text, providerPrefix)) ||
 			(emptyReplyPrefix != "" && strings.HasPrefix(msg.text, emptyReplyPrefix)) ||
-			oauthRequired {
+			(attachmentPrefix != "" && strings.HasPrefix(msg.text, attachmentPrefix)) || oauthRequired {
 			m.appendLog(msg.agent, msg.text)
 			m.syncLayout()
 			level := toastWarn
@@ -1663,6 +1789,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if cmd, handled := m.desktopFunctionKey(msg); handled {
+			return m, cmd
+		}
 		if m.mode == modeOnboarding && m.onb != nil && m.onb.saving {
 			return m, nil
 		}
@@ -1737,6 +1866,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "ctrl+a":
+			if m.mode == modeChat && m.voice.cancel != nil {
+				m.stopVoice()
+			}
 			if m.mode == modeOnboarding && m.onb != nil && m.onb.auth != nil {
 				return m, m.cancelGuidedOnboarding()
 			}
@@ -2633,6 +2765,12 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 		return nil, false
 	}
 	actualPrompt := strings.TrimSpace(expandPastedBlocks(displayRaw, pasted))
+	if fields := strings.Fields(actualPrompt); len(fields) >= 2 && strings.EqualFold(fields[0], "/voice") && strings.EqualFold(fields[1], "key") {
+		if len(fields) != 2 {
+			return m.showToast(toastError, uiText("voice_key_needed")), false
+		}
+		return m.handleSlashCommand(actualPrompt)
+	}
 	if isGitCredentialCommand(actualPrompt) {
 		if strings.Contains(actualPrompt, "\n") {
 			return m.showToast(toastError, uiText("git_pat_use_form")), false
@@ -2648,8 +2786,18 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 		return m.handleSlashCommand(actualPrompt)
 	}
 
-	m.appendUserPrompt(displayTrimmed)
-	if err := m.orch.SubmitPrompt(actualPrompt); err != nil {
+	item := m.appendUserPrompt(displayTrimmed)
+	var onDisplay func(string)
+	if m.hooks != nil && tools.HasPromptReferences(actualPrompt) {
+		hooks, session := m.hooks, m.orch.Sessions.Scope()
+		var once sync.Once
+		onDisplay = func(text string) {
+			once.Do(func() {
+				hooks.send(sessionHookMsg{session: session, msg: promptDisplayMsg{item: item, text: text}})
+			})
+		}
+	}
+	if err := m.orch.SubmitPromptWithDisplay(actualPrompt, onDisplay); err != nil {
 		m.appendLog(uiText("system"), uiText("error_214")+err.Error())
 		return m.showToast(toastError, err.Error()), false
 	}
@@ -2658,7 +2806,12 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 	return m.dismissErrorToast(), false
 }
 
-func (m *Model) appendUserPrompt(text string) {
+type promptDisplayMsg struct {
+	item *UserMsgItem
+	text string
+}
+
+func (m *Model) appendUserPrompt(text string) *UserMsgItem {
 	gs := config.LoadGlobalSettings()
 	userName := gs.UserName
 	if userName == "" {
@@ -2668,13 +2821,9 @@ func (m *Model) appendUserPrompt(text string) {
 	if userColor == "" {
 		userColor = m.sty.Palette.Primary
 	}
-	m.items = append(m.items, &UserMsgItem{
-		Author:    userName,
-		Color:     userColor,
-		Text:      text,
-		Timestamp: time.Now(),
-	})
-
+	item := &UserMsgItem{Author: userName, Color: userColor, Text: text, Timestamp: time.Now()}
+	m.items = append(m.items, item)
+	return item
 }
 
 func (m *Model) toggleExpanded() tea.Cmd {
@@ -2860,6 +3009,13 @@ func (m *Model) renderBottomArea() string {
 	var status []string
 	if m.mode == modeChat {
 		status = m.renderAgentStatus(max(1, m.width))
+		if m.mic.transcribing {
+			agent := m.orch.ActiveAgent()
+			parts = append(parts, m.voiceWaitHeading(agent.Name, agent.Color, w))
+		}
+		if m.voice.waiting && m.voice.response == nil {
+			parts = append(parts, m.voiceWaitHeading(m.voice.agent, m.voice.color, w))
+		}
 	}
 
 	if m.reindex != nil && m.mode == modeChat {
@@ -2967,7 +3123,7 @@ func (m *Model) renderBottomArea() string {
 	for _, p := range helpPairs {
 		hStr = append(hStr, m.sty.StatusHelpKey.Render(p.k)+" "+m.sty.StatusHelpDesc.Render(p.d))
 	}
-	prefix := modeBadge + "  "
+	prefix := modeBadge + m.voiceStatus() + "  "
 	shortcuts := strings.Join(hStr, m.sty.StatusHelpSep.Render(" · "))
 	parts = append(parts, prefix+m.rollLine("shortcuts", shortcuts, min(w, m.width)-ansi.StringWidth(prefix), false))
 	if m.chatViewport == nil {
@@ -2982,6 +3138,17 @@ func (m *Model) renderBottomArea() string {
 	}
 
 	return m.bottomWithActivity(parts, w, status)
+}
+
+func (m *Model) voiceWaitHeading(agent, color string, width int) string {
+	color = safeColor(color)
+	if color == "39" {
+		color = m.sty.Palette.Success
+	}
+	cw, right := capChatWidth(width), isAgentRightAligned()
+	frame := lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(brailleFrames[m.voiceWaitSpinner])
+	heading, bar := responseHeading(m.sty, agent, color, frame, right, cw)
+	return alignDivision(heading, bar, right, cw, width)
 }
 
 func (m *Model) renderChatCompletions(width int, bottom []string, statusRows int) string {

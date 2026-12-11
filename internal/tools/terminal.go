@@ -51,16 +51,14 @@ var (
 	replTailPromptRe = regexp.MustCompile(`(?:>>>|\.{3}|[?$#%])\s*$`)
 
 	termMgr = &terminalManager{
-		sessions:   map[string]*terminalSession{},
-		foreground: map[TerminalOwner]*terminalSession{},
+		sessions: map[string]*terminalSession{},
 	}
 )
 
 type terminalManager struct {
-	mu         sync.Mutex
-	seq        atomic.Int64
-	sessions   map[string]*terminalSession
-	foreground map[TerminalOwner]*terminalSession
+	mu       sync.Mutex
+	seq      atomic.Int64
+	sessions map[string]*terminalSession
 }
 
 type terminalSession struct {
@@ -113,7 +111,7 @@ func TerminalOwnerFrom(ctx context.Context) TerminalOwner {
 }
 
 // HasActiveTerminalSessions excludes completed background jobs whose log
-// tails are retained. A foreground slot still needs attention until released.
+// tails are retained. Foreground sessions still count until collected or stopped.
 func HasActiveTerminalSessions() bool {
 	termMgr.mu.Lock()
 	defer termMgr.mu.Unlock()
@@ -157,9 +155,6 @@ func (s *terminalSession) unregister() {
 	termMgr.mu.Lock()
 	defer termMgr.mu.Unlock()
 	delete(termMgr.sessions, s.id)
-	if termMgr.foreground[s.owner] == s {
-		delete(termMgr.foreground, s.owner)
-	}
 }
 
 func cleanTerminalBytes(raw []byte) string {
@@ -247,11 +242,6 @@ func startTerminalSession(ctx context.Context, workspaceDir, teamDir, command st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !background {
-		if previous := termMgr.foreground[owner]; previous != nil {
-			return nil, fmt.Errorf("%s", i18n.Tf("terminal_slot_busy", "Foreground terminal %s is occupied by %q. Resume it to collect the result, answer a prompt, or stop it before starting another command.", previous.id, previous.command))
-		}
-	}
 	p, err := gopty.New()
 	if err != nil {
 		return nil, err
@@ -272,9 +262,6 @@ func startTerminalSession(ctx context.Context, workspaceDir, teamDir, command st
 		notifyCh: make(chan struct{}, 1), procDone: make(chan struct{}), readerDone: make(chan struct{}),
 	}
 	termMgr.sessions[id] = sess
-	if !background {
-		termMgr.foreground[owner] = sess
-	}
 	if !background {
 		sess.actionMu.Lock()
 	}

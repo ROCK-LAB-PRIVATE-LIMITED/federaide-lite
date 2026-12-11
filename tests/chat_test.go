@@ -236,8 +236,8 @@ func TestSettingsRegistryUpdatesAffectSchemaAndAgentAliases(t *testing.T) {
 		t.Fatalf("editing an affect limit changed global_settings.json: %v", err)
 	}
 
-	submit("/edit_agent vision true")
-	submit("/edit_agent streaming true")
+	submit("/edit_agent vision yes")
+	submit("/edit_agent streaming yes")
 	submit("/edit_agent chars_per_token 4.5")
 	submit("/edit_agent enabled_tools add read")
 	agent, ok := orch.Agents.GetAgent("Rita")
@@ -264,7 +264,7 @@ func TestNSFWAffectCanOnlyBeEnabledInAgentJSON(t *testing.T) {
 			t.Fatal("manual-only setting appeared in slash command completions")
 		}
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/edit_agent Rita enable_nsfw_affect true")})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/edit_agent Rita enable_nsfw_affect yes")})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if saved, _ := orch.Agents.GetAgent(agent.Name); saved.EnableNSFWAffect {
 		t.Fatal("slash command enabled the manual-only setting")

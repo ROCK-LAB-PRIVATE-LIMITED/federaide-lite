@@ -16,6 +16,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.6
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/clipperhouse/uax29/v2 v2.5.0
+	github.com/coder/websocket v1.8.14
 	github.com/doug/termtex v0.0.0-20260918165034-c407d5cf5251
 	github.com/go-images/heif v0.1.0
 	github.com/go-opentype/fonts v0.14.0

@@ -80,6 +80,11 @@ func RunRemote(ctx context.Context, dir, remoteURL, username string, pat []byte,
 		"-c", "http." + target + ".sslVerify=true", "-c", "http." + target + ".followRedirects=false",
 		"-c", "http." + target + ".saveCookies=false", "-c", "http." + target + ".cookieFile=",
 		"-c", "core.hooksPath=" + os.DevNull}
+	if u.User != nil {
+		// Git may drop URL userinfo when it asks the credential subsystem to
+		// retry after a challenge. Supply the username for this repository.
+		args = append(args, "-c", "credential."+target+".username="+username)
+	}
 	args = append(args, gitArgs...)
 	args = append(args, "--", u.String())
 	args = append(args, afterURL...)

@@ -13,6 +13,7 @@ import (
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/i18n"
 	"github.com/rock-lab/fedlite/internal/llm"
+	"github.com/rock-lab/fedlite/internal/session"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
 
@@ -142,7 +143,7 @@ func (g *subagentGroup) dispatch(ctx context.Context, args map[string]any, works
 		owner := tools.TerminalOwnerFrom(ctx)
 		owner.Worker = fmt.Sprintf("terminal-worker-%d", workerTerminalSequence.Add(1))
 		w := &subagentWorker{owner: owner, busy: true, messages: []llm.Message{
-			{Role: llm.RoleSystem, Content: subagentInstructions + " Workspace: " + workspace},
+			{Role: llm.RoleSystem, Content: subagentInstructions + " " + session.AttachmentInstructions + " Workspace: " + workspace},
 			{Role: llm.RoleUser, Content: prompt},
 		}}
 		g.workers[id], ids[i], workers[i] = w, id, w

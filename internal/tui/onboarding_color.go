@@ -103,7 +103,11 @@ func (m *Model) handleOnboardingColorKey(key tea.KeyMsg) tea.Cmd {
 	case "ctrl+n", "enter":
 		return m.advanceOnboarding(p.value)
 	case "ctrl+p", "backspace", "alt+left":
-		m.showOnboardingStep(onbStepBackstory)
+		if o.existingName != "" && !iphoneMode.Load() {
+			m.showOnboardingStep(onbStepVoice)
+		} else {
+			m.showOnboardingStep(onbStepBackstory)
+		}
 		return nil
 	case "tab", "shift+tab":
 		if p.channel < 0 {

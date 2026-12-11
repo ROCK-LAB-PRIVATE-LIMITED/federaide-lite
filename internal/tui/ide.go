@@ -22,6 +22,10 @@ type ideScreen struct {
 	cancel           context.CancelFunc
 	path             textinput.Model
 	creating         bool
+	pathAction       string
+	pathBase         string
+	tableCopyActive  bool
+	tableCopies      []ideTableCopy
 	browser          *ideBrowser
 	git              *ideGit
 	gitOwner         *ideScreen
@@ -77,6 +81,7 @@ type ideClipboardMsg struct {
 	screen     *ideScreen
 	text       string
 	paste, cut bool
+	tableCopy  bool
 	err        error
 }
 
@@ -353,6 +358,12 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 	if s.creating && !s.pending {
 		switch key.Type {
 		case tea.KeyEsc:
+			if s.pathAction != "" && (s.browser != nil || s.buffer != nil || s.table != nil) {
+				s.pathAction, s.creating, s.message = "", false, ""
+				s.path.Blur()
+				return nil
+			}
+			s.pathAction = ""
 			if s.browser == nil {
 				m.closeIDE()
 				if m.ide != nil {
@@ -365,6 +376,9 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			}
 			return nil
 		case tea.KeyEnter:
+			if s.pathAction != "" {
+				return m.submitIDEPathAction()
+			}
 			return m.loadIDEFile(s.path.Value())
 		}
 		var cmd tea.Cmd
@@ -770,6 +784,9 @@ func (m *Model) renderIDE(width, height int) string {
 	switch {
 	case s.creating:
 		title = uiText("ide_new_file_title")
+		if s.pathAction != "" {
+			title = idePathActionTitle(s.pathAction)
+		}
 		footer = uiText("ide_new_file_keys")
 		body = []string{s.path.View()}
 	case s.inExecution():

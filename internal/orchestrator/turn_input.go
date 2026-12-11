@@ -3,19 +3,23 @@ package orchestrator
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/react"
 	"github.com/rock-lab/fedlite/internal/tools"
 )
 
+type turnPrompt struct {
+	text      string
+	onDisplay func(string)
+}
+
 // turnInput is owned by turnLock and belongs to the current chat and batch.
 type turnInput struct {
 	started, handlingTool bool
-	beforeTurn            []string
-	toolRemarks           []string
-	followUps             []string
+	beforeTurn            []turnPrompt
+	toolRemarks           []turnPrompt
+	followUps             []turnPrompt
 }
 
 func hasQueuedAgent(queue []config.AgentConfig, name string) bool {
@@ -32,7 +36,7 @@ func (o *Orchestrator) inputForLocked(name string) *turnInput {
 	return o.turnInputs[name]
 }
 
-func (o *Orchestrator) queuePromptLocked(destinations []string, text string) bool {
+func (o *Orchestrator) queuePromptLocked(destinations []string, prompt turnPrompt) bool {
 	if len(destinations) == 0 {
 		return false
 	}
@@ -47,23 +51,27 @@ func (o *Orchestrator) queuePromptLocked(destinations []string, text string) boo
 		input := o.inputForLocked(name)
 		switch {
 		case !o.runningAgents[name] || !input.started:
-			input.beforeTurn = append(input.beforeTurn, text)
+			input.beforeTurn = append(input.beforeTurn, prompt)
 		case input.handlingTool:
-			input.toolRemarks = append(input.toolRemarks, text)
+			input.toolRemarks = append(input.toolRemarks, prompt)
 		default:
-			input.followUps = append(input.followUps, text)
+			input.followUps = append(input.followUps, prompt)
 		}
 	}
 	return true
 }
 
-func (o *Orchestrator) expandTurnInput(ctx context.Context, hooks react.Hooks, text string) string {
-	if !strings.Contains(text, "&") {
-		return text
+func (o *Orchestrator) expandTurnInput(ctx context.Context, hooks react.Hooks, prompt turnPrompt) string {
+	logFiles := func(msg string) { logTo(hooks, "Files", msg) }
+	workspace := o.Paths.WorkspaceDir()
+	if prompt.onDisplay == nil {
+		return tools.ExpandAmpersandRefsContext(ctx, workspace, prompt.text, logFiles)
 	}
-	return tools.ExpandAmpersandRefsContext(ctx, o.Paths.WorkspaceDir(), text, func(msg string) {
-		logTo(hooks, "Files", msg)
-	})
+	expanded, display := tools.ExpandPromptWithDisplay(ctx, workspace, prompt.text, logFiles)
+	if display != "" && ctx.Err() == nil {
+		prompt.onDisplay(display)
+	}
+	return expanded
 }
 
 func (o *Orchestrator) toolInput(ctx context.Context, batchID int64, name string, hooks react.Hooks) func(bool) []string {
@@ -75,14 +83,15 @@ func (o *Orchestrator) toolInput(ctx context.Context, batchID int64, name string
 		}
 		input := o.inputForLocked(name)
 		input.handlingTool = active
-		var remarks []string
+		var remarks []turnPrompt
 		if !active {
 			remarks, input.toolRemarks = input.toolRemarks, nil
 		}
 		o.turnLock.Unlock()
-		for i, remark := range remarks {
-			remarks[i] = o.expandTurnInput(ctx, hooks, remark)
+		var expanded []string
+		for _, remark := range remarks {
+			expanded = append(expanded, o.expandTurnInput(ctx, hooks, remark))
 		}
-		return remarks
+		return expanded
 	}
 }

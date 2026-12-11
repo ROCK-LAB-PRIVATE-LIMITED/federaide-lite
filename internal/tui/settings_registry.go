@@ -96,6 +96,20 @@ func settingOptions(values []string, description string) []cmdNode {
 	return out
 }
 
+func settingBoolText(value bool) string {
+	if value {
+		return uiText("setting_value_yes")
+	}
+	return uiText("setting_value_no")
+}
+
+func settingBoolOptions(yes, no string) []cmdNode {
+	return []cmdNode{
+		{Name: "yes", Desc: yes, AutoGo: true},
+		{Name: "no", Desc: no, AutoGo: true},
+	}
+}
+
 func settingValueHint(placeholder, current string) []cmdNode {
 	return []cmdNode{{Name: placeholder, Desc: fmt.Sprintf(uiText("current_s"), current), HintOnly: true}}
 }
@@ -227,23 +241,24 @@ var globalSettingSpecs = []globalSettingSpec{
 	},
 	{key: "input_highlight",
 		completion: func(gs config.GlobalSettings) cmdNode {
-			highlightValues := []string{"true"}
-			if gs.InputBorder != config.InputBorderNone {
-				highlightValues = append(highlightValues, "false")
+			options := settingBoolOptions(uiText("command_highlight_yes"), uiText("command_highlight_no"))
+			if gs.InputBorder == config.InputBorderNone {
+				options = options[:1]
+				options[0].Desc = uiText("always_on_with_no_border")
 			}
-			return cmdNode{Desc: fmt.Sprintf(uiText("theme_background_behind_input_cur"), boolString(gs.InputHighlight)), NeedsArg: true, Children: settingOptions(highlightValues, uiText("always_on_with_no_border"))}
+			return cmdNode{Desc: fmt.Sprintf(uiText("theme_background_behind_input_cur"), settingBoolText(gs.InputHighlight)), NeedsArg: true, Children: options}
 		},
-		format: func(gs config.GlobalSettings, _ *config.Keystore) string { return boolString(gs.InputHighlight) },
+		format: func(gs config.GlobalSettings, _ *config.Keystore) string { return settingBoolText(gs.InputHighlight) },
 		apply: func(gs *config.GlobalSettings, _ *config.Keystore, v string) (string, bool) {
 			enabled, ok := parseBoolFlag(v)
 			if !ok {
-				return uiText("input_highlight_must_be_true_or_false"), false
+				return uiText("command_choose_yes_or_no"), false
 			}
 			if gs.InputBorder == config.InputBorderNone && !enabled {
 				return uiText("the_input_highlight_stays_on_while_the"), false
 			}
 			gs.InputHighlight = enabled
-			return v, true
+			return settingBoolText(enabled), true
 		},
 	},
 	{key: "chat_width_percent",
@@ -391,18 +406,21 @@ var globalSettingSpecs = []globalSettingSpec{
 			return n, ""
 		},
 	),
-	globalField("use_os_keychain", func(gs *config.GlobalSettings) *bool { return &gs.UseOSKeychain },
-		func(current bool) cmdNode {
-			return cmdNode{Desc: fmt.Sprintf(uiText("use_os_keychain_cur_s"), boolString(current)), NeedsArg: true, Children: settingOptions([]string{"true", "false"}, uiText("toggle_os_keychain_vs_encrypted_file"))}
+	{key: "use_os_keychain",
+		completion: func(gs config.GlobalSettings) cmdNode {
+			return cmdNode{Desc: fmt.Sprintf(uiText("use_os_keychain_cur_s"), settingBoolText(gs.UseOSKeychain)), NeedsArg: true,
+				Children: settingBoolOptions(uiText("command_keychain_yes"), uiText("command_keychain_no"))}
 		},
-		"%t", func(v string) (bool, string) {
-			b, ok := parseBoolFlag(v)
+		format: func(gs config.GlobalSettings, _ *config.Keystore) string { return settingBoolText(gs.UseOSKeychain) },
+		apply: func(gs *config.GlobalSettings, _ *config.Keystore, value string) (string, bool) {
+			useOS, ok := parseBoolFlag(value)
 			if !ok {
-				return false, uiText("use_os_keychain_must_be_true_or")
+				return uiText("command_choose_yes_or_no"), false
 			}
-			return b, ""
+			gs.UseOSKeychain = useOS
+			return settingBoolText(useOS), true
 		},
-	),
+	},
 	{key: "search_provider",
 		completion: func(gs config.GlobalSettings) cmdNode {
 			return cmdNode{Desc: fmt.Sprintf(uiText("web_search_backend_cur_s"), gs.SearchProvider), NeedsArg: true, Children: settingOptions([]string{"duckduckgo", "searxng"}, uiText("web_search_provider"))}
@@ -708,37 +726,39 @@ var agentSettingSpecs = []agentSettingSpec{
 	{key: "is_capable_vision",
 		aliases: []string{"vision"},
 		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {
-			return cmdNode{Desc: fmt.Sprintf(uiText("vision_support_cur_s"), boolString(ag.IsCapableVision)), NeedsArg: true, Children: settingOptions([]string{"true", "false"}, uiText("toggle_vision_capability"))}
+			return cmdNode{Desc: fmt.Sprintf(uiText("vision_support_cur_s"), settingBoolText(ag.IsCapableVision)), NeedsArg: true,
+				Children: settingBoolOptions(uiText("command_vision_yes"), uiText("command_vision_no"))}
 		},
-		format: func(ag config.AgentConfig, _ bool, _ bool) string { return fmt.Sprintf("%v", ag.IsCapableVision) },
+		format: func(ag config.AgentConfig, _ bool, _ bool) string { return settingBoolText(ag.IsCapableVision) },
 		apply: func(edit agentSettingEdit) agentSettingResult {
 			m := edit.model
 			target := edit.agent
 			val := edit.value
 			b, ok := parseBoolFlag(val)
 			if !ok {
-				return agentSettingResult{cmd: m.showToast(toastError, uiText("must_be_true_or_false")), done: true}
+				return agentSettingResult{cmd: m.showToast(toastError, uiText("command_choose_yes_or_no")), done: true}
 			}
 			target.IsCapableVision = b
-			return agentSettingResult{message: fmt.Sprintf("%s is_capable_vision = %v", target.Name, b)}
+			return agentSettingResult{message: fmt.Sprintf(uiText("agent_setting_updated"), target.Name, edit.key, settingBoolText(b))}
 		},
 	},
 	{key: "enable_streaming",
 		aliases: []string{"streaming"},
 		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {
-			return cmdNode{Desc: fmt.Sprintf(uiText("stream_responses_cur_s"), boolString(ag.StreamingEnabled())), NeedsArg: true, Children: settingOptions([]string{"true", "false"}, uiText("toggle_streaming_vs_invoke"))}
+			return cmdNode{Desc: fmt.Sprintf(uiText("stream_responses_cur_s"), settingBoolText(ag.StreamingEnabled())), NeedsArg: true,
+				Children: settingBoolOptions(uiText("command_streaming_yes"), uiText("command_streaming_no"))}
 		},
-		format: func(ag config.AgentConfig, _ bool, _ bool) string { return fmt.Sprintf("%v", ag.StreamingEnabled()) },
+		format: func(ag config.AgentConfig, _ bool, _ bool) string { return settingBoolText(ag.StreamingEnabled()) },
 		apply: func(edit agentSettingEdit) agentSettingResult {
 			m := edit.model
 			target := edit.agent
 			val := edit.value
 			b, ok := parseBoolFlag(val)
 			if !ok {
-				return agentSettingResult{cmd: m.showToast(toastError, uiText("must_be_true_or_false")), done: true}
+				return agentSettingResult{cmd: m.showToast(toastError, uiText("command_choose_yes_or_no")), done: true}
 			}
 			target.EnableStreaming = &b
-			return agentSettingResult{message: fmt.Sprintf("%s enable_streaming = %v", target.Name, b)}
+			return agentSettingResult{message: fmt.Sprintf(uiText("agent_setting_updated"), target.Name, edit.key, settingBoolText(b))}
 		},
 	},
 	{key: "reasoning_effort",
@@ -828,19 +848,20 @@ var agentSettingSpecs = []agentSettingSpec{
 	},
 	{key: "enable_emotions",
 		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {
-			return cmdNode{Desc: fmt.Sprintf(uiText("inner_life_enabled_cur_s"), boolString(ag.EnableEmotions)), NeedsArg: true, Children: settingOptions([]string{"true", "false"}, uiText("toggle_emotions_inner_life"))}
+			return cmdNode{Desc: fmt.Sprintf(uiText("inner_life_enabled_cur_s"), settingBoolText(ag.EnableEmotions)), NeedsArg: true,
+				Children: settingBoolOptions(uiText("command_emotions_yes"), uiText("command_emotions_no"))}
 		},
-		format: func(ag config.AgentConfig, _ bool, _ bool) string { return fmt.Sprintf("%v", ag.EnableEmotions) },
+		format: func(ag config.AgentConfig, _ bool, _ bool) string { return settingBoolText(ag.EnableEmotions) },
 		apply: func(edit agentSettingEdit) agentSettingResult {
 			m := edit.model
 			target := edit.agent
 			val := edit.value
 			b, ok := parseBoolFlag(val)
 			if !ok {
-				return agentSettingResult{cmd: m.showToast(toastError, uiText("must_be_true_or_false")), done: true}
+				return agentSettingResult{cmd: m.showToast(toastError, uiText("command_choose_yes_or_no")), done: true}
 			}
 			target.EnableEmotions = b
-			return agentSettingResult{message: fmt.Sprintf("%s enable_emotions = %v", target.Name, b)}
+			return agentSettingResult{message: fmt.Sprintf(uiText("agent_setting_updated"), target.Name, edit.key, settingBoolText(b))}
 		},
 	},
 	{key: "emotional_expressiveness",
@@ -898,19 +919,20 @@ var agentSettingSpecs = []agentSettingSpec{
 	},
 	{key: "disable_all_tools",
 		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {
-			return cmdNode{Desc: fmt.Sprintf(uiText("disable_external_tools_cur_s"), boolString(ag.DisableAllTools)), NeedsArg: true, Children: settingOptions([]string{"true", "false"}, uiText("lock_external_tools"))}
+			return cmdNode{Desc: fmt.Sprintf(uiText("disable_external_tools_cur_s"), settingBoolText(ag.DisableAllTools)), NeedsArg: true,
+				Children: settingBoolOptions(uiText("command_disable_tools_yes"), uiText("command_disable_tools_no"))}
 		},
-		format: func(ag config.AgentConfig, _ bool, _ bool) string { return fmt.Sprintf("%v", ag.DisableAllTools) },
+		format: func(ag config.AgentConfig, _ bool, _ bool) string { return settingBoolText(ag.DisableAllTools) },
 		apply: func(edit agentSettingEdit) agentSettingResult {
 			m := edit.model
 			target := edit.agent
 			val := edit.value
 			b, ok := parseBoolFlag(val)
 			if !ok {
-				return agentSettingResult{cmd: m.showToast(toastError, uiText("must_be_true_or_false")), done: true}
+				return agentSettingResult{cmd: m.showToast(toastError, uiText("command_choose_yes_or_no")), done: true}
 			}
 			target.DisableAllTools = b
-			return agentSettingResult{message: fmt.Sprintf("%s disable_all_tools = %v", target.Name, b)}
+			return agentSettingResult{message: fmt.Sprintf(uiText("agent_setting_updated"), target.Name, edit.key, settingBoolText(b))}
 		},
 	},
 	{key: "enabled_tools",
@@ -933,19 +955,20 @@ var agentSettingSpecs = []agentSettingSpec{
 	},
 	{key: "use_backup",
 		completion: func(ag config.AgentConfig, _ CompletionContext) cmdNode {
-			return cmdNode{Desc: fmt.Sprintf(uiText("use_backup_model_cur_s"), boolString(ag.UseBackup)), NeedsArg: true, Children: settingOptions([]string{"true", "false"}, uiText("toggle_backup_provider"))}
+			return cmdNode{Desc: fmt.Sprintf(uiText("use_backup_model_cur_s"), settingBoolText(ag.UseBackup)), NeedsArg: true,
+				Children: settingBoolOptions(uiText("command_backup_yes"), uiText("command_backup_no"))}
 		},
-		format: func(ag config.AgentConfig, _ bool, _ bool) string { return fmt.Sprintf("%v", ag.UseBackup) },
+		format: func(ag config.AgentConfig, _ bool, _ bool) string { return settingBoolText(ag.UseBackup) },
 		apply: func(edit agentSettingEdit) agentSettingResult {
 			m := edit.model
 			target := edit.agent
 			val := edit.value
 			b, ok := parseBoolFlag(val)
 			if !ok {
-				return agentSettingResult{cmd: m.showToast(toastError, uiText("must_be_true_or_false")), done: true}
+				return agentSettingResult{cmd: m.showToast(toastError, uiText("command_choose_yes_or_no")), done: true}
 			}
 			target.UseBackup = b
-			return agentSettingResult{message: fmt.Sprintf("%s use_backup = %v", target.Name, b)}
+			return agentSettingResult{message: fmt.Sprintf(uiText("agent_setting_updated"), target.Name, edit.key, settingBoolText(b))}
 		},
 	},
 	{key: "backup_model",

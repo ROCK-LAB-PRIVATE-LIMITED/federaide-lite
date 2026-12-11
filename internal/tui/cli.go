@@ -159,7 +159,7 @@ func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 		}
 		n, err := out.File.WriteString(s)
 		if err == nil {
-			_, err = out.File.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+			_, err = out.File.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(terminalKeyboardFlags()))
 		}
 		return n, err
 	case ansi.ResetAltScreenSaveCursorMode:
@@ -171,6 +171,13 @@ func (out altScreenKeyboardOutput) WriteString(s string) (int, error) {
 		return n, err
 	}
 	return out.File.WriteString(s)
+}
+
+func terminalKeyboardFlags() int {
+	if iphoneMode.Load() {
+		return ansi.KittyDisambiguateEscapeCodes
+	}
+	return ansi.KittyDisambiguateEscapeCodes | ansi.KittyReportEventTypes
 }
 
 func RunCLI(opts CLIOptions) {
@@ -294,9 +301,11 @@ func RunCLI(opts CLIOptions) {
 	// alternate screens and the shell retain their original modes.
 	extendedKeys := inline
 	if extendedKeys {
-		_, _ = os.Stdout.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(ansi.KittyDisambiguateEscapeCodes))
+		_, _ = os.Stdout.WriteString(ansi.ResetModeAutoWrap + ansi.PushKittyKeyboard(terminalKeyboardFlags()))
 	}
 	_, err = p.Run()
+	model.stopVoice()
+	model.stopMic()
 	if model.reindex != nil {
 		model.reindex.cancel()
 	}

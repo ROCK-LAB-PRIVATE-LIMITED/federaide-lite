@@ -74,6 +74,9 @@ func formatAgentSettingsSummary(ag config.AgentConfig, hasKey, hasBackupKey bool
 			fmt.Fprintf(&sb, "\n  %-30s = %s", spec.key, spec.format(ag, hasKey, hasBackupKey))
 		}
 	}
+	if !iphoneMode.Load() {
+		fmt.Fprintf(&sb, "\n  voice = %s · %s", settingBoolText(agentVoiceEnabled(ag, config.LoadGlobalSettings())), ag.FedVoice)
+	}
 	return sb.String()
 }
 
@@ -86,6 +89,11 @@ func (m *Model) editAgentConfiguration(name string) tea.Cmd {
 }
 
 func (m *Model) handleEditAgentCmd(args []string) (tea.Cmd, bool) {
+	if !iphoneMode.Load() {
+		if cmd, handled := m.editAgentVoice(args); handled {
+			return cmd, false
+		}
+	}
 	if len(args) == 0 {
 		return m.editAgentConfiguration(m.orch.ActiveAgent().Name), false
 	}

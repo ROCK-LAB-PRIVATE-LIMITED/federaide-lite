@@ -3,6 +3,9 @@ package react
 import (
 	"context"
 
+	"github.com/rock-lab/fedlite/internal/affect"
+	"github.com/rock-lab/fedlite/internal/config"
+
 	"github.com/rock-lab/fedlite/internal/session"
 )
 
@@ -122,5 +125,13 @@ func (h *sessionHooks) OnTerminalFileChanges(agent, tool, changes string) {
 func (h *sessionHooks) OnSubagentProgress(event SubagentProgress) {
 	if sink, ok := h.Hooks.(subagentProgressSink); ok && h.sm.IsCurrent() {
 		sink.OnSubagentProgress(event)
+	}
+}
+
+func (h *sessionHooks) OnVoiceReply(agent config.AgentConfig, text string, snapshot *affect.AffectSnapshot) {
+	if sink, ok := h.Hooks.(interface {
+		OnVoiceReply(config.AgentConfig, string, *affect.AffectSnapshot)
+	}); ok && h.sm.IsCurrent() {
+		sink.OnVoiceReply(agent, text, snapshot)
 	}
 }

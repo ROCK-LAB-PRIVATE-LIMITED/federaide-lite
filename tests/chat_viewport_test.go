@@ -184,13 +184,13 @@ func TestComposerHighlightCanBeUsedWithOrWithoutBorder(t *testing.T) {
 	}
 
 	check(t, &m, true, false)
-	submit("/settings input_highlight true")
+	submit("/settings input_highlight yes")
 	check(t, &m, true, true)
-	submit("/settings input_highlight false")
+	submit("/settings input_highlight no")
 	check(t, &m, true, false)
 	submit("/settings input_border none")
 	check(t, &m, false, true)
-	submit("/settings input_highlight false")
+	submit("/settings input_highlight no")
 	check(t, &m, false, true)
 	if got := config.LoadGlobalSettings(); got.InputBorder != config.InputBorderNone || !got.InputHighlight {
 		t.Fatalf("borderless style did not save with highlight enabled: %+v", got)
@@ -210,7 +210,7 @@ func TestComposerHighlightCanBeUsedWithOrWithoutBorder(t *testing.T) {
 
 	submit("/settings input_border rounded")
 	check(t, &m, true, true)
-	submit("/settings input_highlight false")
+	submit("/settings input_highlight no")
 	check(t, &m, true, false)
 }
 

@@ -20,7 +20,6 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -47,7 +46,7 @@ var (
 
 func cleanReplayUserAttachments(s string) string {
 	s = replayPasteWrapRe.ReplaceAllString(s, "$1")
-	s = replayImgB64TokenRe.ReplaceAllString(s, "[image pasted]")
+	s = replayImgB64TokenRe.ReplaceAllString(s, uiText("image_pasted_label"))
 	s = replayAttachDirRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := replayAttachDirRe.FindStringSubmatch(m)
 		if len(sub) != 4 {
@@ -63,13 +62,7 @@ func cleanReplayUserAttachments(s string) string {
 		return fmt.Sprintf(uiText("attached_file_lines_fmt"), sub[1], sub[2])
 	})
 	s = replayLegacyFileRe.ReplaceAllString(s, fmt.Sprintf(uiText("attached_file_fmt"), "$1"))
-	s = replayAttachImgRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := replayAttachImgRe.FindStringSubmatch(m)
-		if len(sub) != 2 {
-			return uiText("attached_image_generic")
-		}
-		return fmt.Sprintf(uiText("attached_image_fmt"), filepath.Base(strings.TrimSpace(sub[1])))
-	})
+	s = replayAttachImgRe.ReplaceAllString(s, uiText("image_pasted_label"))
 	return strings.TrimSpace(s)
 }
 

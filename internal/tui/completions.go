@@ -68,13 +68,6 @@ var builtinToolNames = []string{
 	"visual_computer_operation", "send_file_to_telegram",
 }
 
-func boolString(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
-}
-
 func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 	schema := affect.LoadAffectSchema(false)
 	nodes := make([]cmdNode, 0, 2+len(globalSettingSpecs))
@@ -111,6 +104,9 @@ func globalSettingNodes(gs config.GlobalSettings) []cmdNode {
 func agentSettingNodesFor(ag config.AgentConfig, ctx CompletionContext) []cmdNode {
 	nodes := make([]cmdNode, 0, 1+len(agentSettingSpecs))
 	nodes = append(nodes, cmdNode{Name: "list", Desc: fmt.Sprintf(uiText("show_all_settings_for_s"), ag.Name), AutoGo: true})
+	if !iphoneMode.Load() {
+		nodes = append(nodes, agentVoiceNode())
+	}
 	for _, spec := range agentSettingSpecs {
 		node := spec.completion(ag, ctx)
 		node.Name = spec.key
@@ -158,7 +154,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 		return out
 	}
 
-	return []cmdNode{
+	nodes := []cmdNode{
 		{Name: "/help", Desc: uiText("show_all_commands_shortcuts"), AutoGo: true},
 		{Name: "/theme", Desc: uiText("interactive_theme_picker_or_theme"), AutoGo: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
@@ -174,7 +170,7 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 			{Name: "/runsettings", Desc: uiText("configure_ide_executables_and_flags")},
 			{Name: "<path>", Desc: uiText("file_or_directory_to_open"), HintOnly: true, NeedsArg: true},
 		}},
-		{Name: "/edit_agent", Desc: uiText("configure_an_existing_agent_or"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
+		{Name: "/edit", Desc: uiText("configure_an_existing_agent_or"), NeedsArg: true, Dynamic: func(c CompletionContext, _ []string, _ string) []cmdNode {
 			var out []cmdNode
 			for _, a := range c.Agents {
 				agCopy := a
@@ -379,6 +375,11 @@ func buildSlashCommandTree(ctx CompletionContext) []cmdNode {
 		{Name: "/update", Desc: uiText("install_the_latest_release_for"), AutoGo: true},
 		{Name: "/quit", Desc: uiText("exit_fed_lite"), AutoGo: true},
 	}
+	if !iphoneMode.Load() {
+		nodes = append(nodes, voiceCommandNode(), cmdNode{Name: "/mictest", Desc: uiText("voice_mictest"), AutoGo: true},
+			cmdNode{Name: "/readback", Desc: uiText("voice_readback"), AutoGo: true})
+	}
+	return nodes
 }
 
 func splitSlashTokens(raw string) (tokens []string, curStart int, trailingSpace bool) {
@@ -448,6 +449,9 @@ func nodeChildren(n cmdNode, ctx CompletionContext, consumed []string, curTok st
 }
 
 func findExactNode(nodes []cmdNode, tok string) (cmdNode, bool) {
+	if strings.EqualFold(tok, "/edit_agent") || strings.EqualFold(tok, "/edit_agents") {
+		tok = "/edit"
+	}
 	for _, n := range nodes {
 		if !n.HintOnly && strings.EqualFold(n.Name, tok) {
 			return n, true

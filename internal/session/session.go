@@ -42,6 +42,8 @@ import (
 	"github.com/rock-lab/fedlite/internal/store"
 )
 
+const AttachmentInstructions = "Inspect images and rendered PDF pages already attached to the conversation directly. For a workspace image or PDF you still need to inspect, use the built-in read tool first. Use its 1-based start_page and end_page to request additional PDF pages or GIF frames. For routine inspection, use these built-in capabilities before writing shell or Python readers. If an attachment failed or the current model cannot see it, explain the limitation and ask for a usable attachment or relevant text. Distinguish any content you actually saw from content that was unavailable."
+
 const BaseSystemPrompt = `
 Welcome to FED-LITE Terminal Agent Harness.
 Here in FED-LITE, you are valued for your unique personality, skills and insights.
@@ -73,6 +75,8 @@ OPERATIONAL RULES:
 9. Use tools. If a tool output is insufficient, DO NOT call the same tool with the same arguments immediately. Try another tool or argument.
 10. SEARCH AND RESEARCH: Use search_web and fetch_url (or available MCP tools) when you need current information. If you hit an obstacle, follow the consultation rules below in that same turn.
 11. Once you have the info, synthesize it. If the results are judged to be irrelevant, search again with a different query likely to return more relevant results. Do not keep searching if you have enough info.
+
+12. ATTACHMENTS: ` + AttachmentInstructions + `
 
 **Only use the get_user_clarification tool if:**
 - A wrong decision would cause significant re-work

@@ -58,6 +58,7 @@ const (
 	onbStepAPIKey
 	onbStepName
 	onbStepBackstory
+	onbStepVoice
 	onbStepColor
 )
 
@@ -200,6 +201,11 @@ func (m *Model) showOnboardingStep(step onboardingStep) {
 			value = o.draft.Name
 		case onbStepBackstory:
 			value = o.draft.Backstory
+		case onbStepVoice:
+			value = settingBoolText(agentVoiceEnabled(o.draft, config.LoadGlobalSettings()))
+			if o.draft.FedVoice != "" {
+				value += " " + o.draft.FedVoice
+			}
 		}
 	}
 	m.setActiveInputValue(value)
@@ -363,6 +369,30 @@ func (m *Model) advanceOnboarding(raw string) tea.Cmd {
 		if value == "" {
 			o.draft.Backstory = onboardingBackstory(o.draft.Name, o.draft.OnboardingPersona)
 		}
+		if iphoneMode.Load() || o.existingName == "" {
+			next = onbStepColor
+		}
+	case onbStepVoice:
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			return m.showToast(toastInfo, uiText("agent_voice_edit_hint"))
+		}
+		if enabled, ok := parseBoolFlag(fields[0]); ok {
+			if len(fields) > 2 || len(fields) == 2 && !voiceID.MatchString(fields[1]) {
+				return m.showToast(toastInfo, uiText("agent_voice_edit_hint"))
+			}
+			o.draft.FedVoiceTTS = &enabled
+			if len(fields) == 2 {
+				o.draft.FedVoice = fields[1]
+			}
+		} else if strings.EqualFold(fields[0], "use") && len(fields) == 2 && voiceID.MatchString(fields[1]) {
+			o.draft.FedVoice = fields[1]
+			m.showOnboardingStep(onbStepVoice)
+			return nil
+		} else {
+			m.showOnboardingStep(onbStepVoice)
+			return m.agentVoiceAction(o.draft, fields)
+		}
 	case onbStepColor:
 		o.draft.Color = o.colorPicker.value
 		return m.finishGuidedOnboarding()
@@ -409,7 +439,13 @@ func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, he
 	if o.step >= onbStepAPIKey {
 		number--
 	}
+	if o.step == onbStepColor {
+		number--
+	}
 	header := sty.ToastInfo.Render(fmt.Sprintf(uiText("setup_d_6"), number)) + " " + sty.DialogTitle.Render(uiText("onboarding"))
+	if o.step == onbStepVoice {
+		header = sty.DialogTitle.Render(uiText("agent_voice_settings"))
+	}
 
 	var title, hint string
 	var options []string
@@ -464,12 +500,17 @@ func (m *Model) renderOnboardingCard(o *onboardingState, typed string, width, he
 	case onbStepBackstory:
 		title = uiText("agent_backstory")
 		hint = uiText("shift_enter_adds_a_new")
+	case onbStepVoice:
+		hint = uiText("agent_voice_edit_hint")
 	case onbStepColor:
 		title = uiText("agent_color")
 		options = renderOnboardingColor(sty, o.colorPicker, o.draft.Name, innerW, height)
 	}
 
-	body := []string{header, sty.DialogTitle.Render(title)}
+	body := []string{header}
+	if title != "" {
+		body = append(body, sty.DialogTitle.Render(title))
+	}
 	body = append(body, options...)
 	if hint != "" {
 		body = append(body, sty.DialogHint.Width(innerW).Render(hint))
