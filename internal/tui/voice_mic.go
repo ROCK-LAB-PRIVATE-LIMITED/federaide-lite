@@ -242,7 +242,7 @@ func transcribeMic(ctx context.Context, gs config.GlobalSettings, keys *config.K
 	if gs.VoiceSTTProvider == elevenlabs.Provider {
 		return transcribeElevenLabs(ctx, gs, keys, team, fedvoice.WAV(pcm))
 	}
-	client, err := openVoiceClient(gs, keys)
+	client, err := openVoiceClient(ctx, gs, keys)
 	if err != nil {
 		return "", err
 	}
@@ -369,7 +369,7 @@ func transcribeWakewordDictation(ctx context.Context, gs config.GlobalSettings, 
 
 func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, targets map[string]string, testing bool, level *micMeter,
 	report func(string, string, error)) error {
-	client, err := openVoiceClient(gs, keys)
+	client, err := openVoiceClient(ctx, gs, keys)
 	if err != nil {
 		return err
 	}

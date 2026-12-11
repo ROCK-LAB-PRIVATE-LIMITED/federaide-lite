@@ -34,7 +34,32 @@ const guidedSpeechPath = "/v1/audio/speech/guided"
 
 var ErrGuidanceUnavailable = errors.New("FedVoice guidance is unavailable")
 
+type HTTPError struct {
+	Status int
+	Detail string
+}
+
+func (e HTTPError) Error() string {
+	if e.Detail == "" {
+		return fmt.Sprintf("FedVoice HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("FedVoice HTTP %d: %s", e.Status, e.Detail)
+}
+
 var lanHostname = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?$`)
+var voiceIdentifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
+
+func ValidIdentifier(value string) bool { return voiceIdentifier.MatchString(value) }
+
+// AgentVoiceID keeps ordinary agent names and gives other names a stable ID
+// within the account's private voice library.
+func AgentVoiceID(agent string) string {
+	if ValidIdentifier(agent) {
+		return agent
+	}
+	name := sha256.Sum256([]byte(agent))
+	return "agent-" + hex.EncodeToString(name[:12])
+}
 
 type Client struct {
 	endpoint string
@@ -43,7 +68,8 @@ type Client struct {
 }
 
 type Capability struct {
-	Speech struct {
+	Account string `json:"account"`
+	Speech  struct {
 		Model      string `json:"model"`
 		Stream     bool   `json:"stream"`
 		Directions bool   `json:"directions"`
@@ -86,6 +112,26 @@ func ServerAddress(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
+// UserServerAddress accepts a bare LAN address as HTTP on the default gateway port.
+func UserServerAddress(value string) (string, error) {
+	address, err := ServerAddress(value)
+	if err != nil || strings.Contains(value, "://") {
+		return address, err
+	}
+	u, _ := url.Parse(address)
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	ip, ipErr := netip.ParseAddr(host)
+	if host != "fedvoice" && host != "fedvoice.local" && host != "localhost" &&
+		(ipErr != nil || !ip.Unmap().IsPrivate() && !ip.IsLoopback()) {
+		return address, nil
+	}
+	u.Scheme = "http"
+	if u.Port() == "" {
+		u.Host = net.JoinHostPort(u.Hostname(), "8080")
+	}
+	return ServerAddress(u.String())
+}
+
 func privateHTTPError() error {
 	return errors.New(i18n.T("voice_https_required", "Use HTTPS or an explicit HTTP address on the private LAN."))
 }
@@ -113,22 +159,28 @@ func lanAddresses(ctx context.Context, host string, lookup func(context.Context,
 		return nil, privateHTTPError()
 	}
 	addrs, err := lookup(ctx, "ip", host)
-	if err != nil && strings.EqualFold(strings.TrimSuffix(host, "."), "fedvoice") && ctx.Err() == nil {
+	private := privateAddresses(addrs)
+	if (err != nil || len(private) == 0) && strings.EqualFold(strings.TrimSuffix(host, "."), "fedvoice") && ctx.Err() == nil {
 		addrs, err = lookup(ctx, "ip", "fedvoice.local")
+		private = privateAddresses(addrs)
 	}
 	if err != nil {
 		return nil, err
 	}
+	if len(private) == 0 {
+		return nil, privateHTTPError()
+	}
+	return private, nil
+}
+
+func privateAddresses(addrs []netip.Addr) []netip.Addr {
 	private := make([]netip.Addr, 0, len(addrs))
 	for _, ip := range addrs {
 		if privateIP(ip) {
 			private = append(private, ip)
 		}
 	}
-	if len(private) == 0 {
-		return nil, privateHTTPError()
-	}
-	return private, nil
+	return private
 }
 
 func TokenKey(address string) string {
@@ -226,10 +278,10 @@ func (c *Client) request(ctx context.Context, method, path, mime string, body io
 			return nil, ErrGuidanceUnavailable
 		}
 		var problem struct{ Detail string }
-		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem) == nil && problem.Detail != "" {
-			return nil, fmt.Errorf("FedVoice HTTP %d: %s", resp.StatusCode, problem.Detail)
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem); err != nil {
+			problem.Detail = ""
 		}
-		return nil, fmt.Errorf("FedVoice HTTP %d", resp.StatusCode)
+		return nil, HTTPError{Status: resp.StatusCode, Detail: problem.Detail}
 	}
 	return resp, nil
 }

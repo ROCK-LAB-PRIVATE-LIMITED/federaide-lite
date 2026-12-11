@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,52 @@ import (
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/fedvoice"
 )
+
+func TestVoiceServerInputInfersHTTPOnlyForLAN(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"fedvoice", "http://fedvoice:8080"},
+		{"fedvoice.local:8080", "http://fedvoice.local:8080"},
+		{"192.168.1.20:8080", "http://192.168.1.20:8080"},
+		{"https://192.168.1.20:8080", "https://192.168.1.20:8080"},
+		{"voice.example.com", "https://voice.example.com"},
+	} {
+		got, err := fedvoice.UserServerAddress(test.input)
+		if err != nil || got != test.want {
+			t.Errorf("%q produced %q, %v; want %q", test.input, got, err, test.want)
+		}
+	}
+}
+
+func TestVoiceKeySaveVerifiesGatewayAndKeepsPreviousKeyOnRejection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	keys := config.NewKeystore(nil, false)
+	if err := keys.Unlock("fixture-password"); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/capabilities" {
+			t.Errorf("unexpected validation path: %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer expected-key" {
+			http.Error(w, `{"detail":"private fixture detail"}`, http.StatusUnauthorized)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"account":"owner","speech":{"model":"voxcpm2"}}`)
+	}))
+	defer server.Close()
+	gs := config.GlobalSettings{FedVoiceServer: server.URL}
+	message, err := verifyAndSaveVoiceKey(t.Context(), gs, keys, "expected-key")
+	if err != nil || !strings.Contains(message, "owner") || !strings.Contains(message, server.URL) {
+		t.Fatalf("validation result: %q %v", message, err)
+	}
+	if _, err := verifyAndSaveVoiceKey(t.Context(), gs, keys, "wrong-key"); err == nil ||
+		!strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "private fixture detail") {
+		t.Fatalf("unexpected rejection: %v", err)
+	}
+	if got, err := keys.Get(fedvoice.TokenKey(server.URL)); err != nil || got != "expected-key" {
+		t.Fatalf("rejected key replaced the saved key: %v", err)
+	}
+}
 
 type voiceTestCSI string
 

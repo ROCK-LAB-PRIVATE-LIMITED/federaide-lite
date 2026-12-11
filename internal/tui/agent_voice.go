@@ -170,7 +170,7 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 	case "accept":
 		if len(localDraft.audio) != 0 {
 			return m.scopedVoiceTask(func(ctx context.Context) tea.Msg {
-				client, err := openVoiceClient(settings, keys)
+				client, err := openVoiceClient(ctx, settings, keys)
 				if err == nil {
 					defer client.Close()
 					err = client.SaveVoice(ctx, localDraft.id, localDraft.audio, localDraft.sample)
@@ -210,7 +210,7 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 				}
 			} else {
 				var client *fedvoice.Client
-				client, err = openVoiceClient(settings, keys)
+				client, err = openVoiceClient(ctx, settings, keys)
 				if err == nil {
 					defer client.Close()
 					draft.sample = uiText("voice_sample")

@@ -23,7 +23,6 @@ func lookupMDNS(ctx context.Context) ([]netip.Addr, error) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(1400 * time.Millisecond))
 	name := dnsmessage.MustNewName(discoveryName)
 	query := dnsmessage.Message{Header: dnsmessage.Header{ID: 1}, Questions: []dnsmessage.Question{
 		{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
@@ -33,22 +32,29 @@ func lookupMDNS(ctx context.Context) ([]netip.Addr, error) {
 		return nil, err
 	}
 	group := net.UDPAddrFromAddrPort(netip.MustParseAddrPort("224.0.0.251:5353"))
-	if _, err := conn.WriteToUDP(packet, group); err != nil {
-		return nil, err
-	}
 	buffer := make([]byte, 1500)
-	for {
-		n, sender, err := conn.ReadFromUDPAddrPort(buffer)
-		if err != nil {
+	for _, window := range []time.Duration{400 * time.Millisecond, 800 * time.Millisecond, 1200 * time.Millisecond} {
+		_ = conn.SetDeadline(time.Now().Add(window))
+		if _, err := conn.WriteToUDP(packet, group); err != nil {
 			return nil, err
 		}
-		if sender.Port() != 5353 {
-			continue
-		}
-		if ips := mdnsVoiceAddresses(buffer[:n]); len(ips) != 0 {
-			return ips, nil
+		for {
+			n, sender, err := conn.ReadFromUDPAddrPort(buffer)
+			if err != nil {
+				var timeout net.Error
+				if errors.As(err, &timeout) && timeout.Timeout() && ctx.Err() == nil {
+					break
+				}
+				return nil, err
+			}
+			if sender.Port() == 5353 {
+				if ips := mdnsVoiceAddresses(buffer[:n]); len(ips) != 0 {
+					return ips, nil
+				}
+			}
 		}
 	}
+	return nil, &net.DNSError{Name: discoveryName, Err: "no mDNS reply", IsTimeout: true}
 }
 
 func mdnsVoiceAddresses(packet []byte) []netip.Addr {
@@ -75,18 +81,42 @@ func mdnsVoiceAddresses(packet []byte) []netip.Addr {
 
 func lookupVoiceLAN(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	name := strings.TrimSuffix(strings.ToLower(host), ".")
-	if name != "fedvoice" && name != "fedvoice.local" {
+	if name == "fedvoice" {
+		check, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
+		defer cancel()
+		return net.DefaultResolver.LookupNetIP(check, network, host)
+	}
+	if name != "fedvoice.local" {
 		return net.DefaultResolver.LookupNetIP(ctx, network, host)
 	}
-	check, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
-	ips, err := net.DefaultResolver.LookupNetIP(check, network, host)
-	cancel()
-	if err == nil || name == "fedvoice" {
-		return ips, err
+
+	// Try the system resolver and LAN multicast together. Some platforms
+	// route .local through the system resolver while others need raw mDNS.
+	check, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		ips []netip.Addr
+		err error
 	}
-	ips, discoverErr := lookupMDNS(ctx)
-	if discoverErr != nil {
-		return nil, errors.Join(err, discoverErr)
+	results := make(chan result, 2)
+	go func() {
+		ips, err := net.DefaultResolver.LookupNetIP(check, network, host)
+		results <- result{ips, err}
+	}()
+	go func() {
+		ips, err := lookupMDNS(check)
+		results <- result{ips, err}
+	}()
+	var err error
+	for range 2 {
+		res := <-results
+		if ips := privateAddresses(res.ips); res.err == nil && len(ips) != 0 {
+			return ips, nil
+		}
+		err = errors.Join(err, res.err)
 	}
-	return ips, nil
+	if err == nil {
+		err = privateHTTPError()
+	}
+	return nil, err
 }

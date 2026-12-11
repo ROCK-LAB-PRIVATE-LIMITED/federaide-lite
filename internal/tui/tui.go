@@ -2768,11 +2768,12 @@ func (m *Model) handleChatSubmit(displayRaw string, pasted []pasteBlock) (tea.Cm
 		return nil, false
 	}
 	actualPrompt := strings.TrimSpace(expandPastedBlocks(displayRaw, pasted))
-	if fields := strings.Fields(actualPrompt); len(fields) >= 2 && strings.EqualFold(fields[0], "/voice") && strings.EqualFold(fields[1], "key") {
-		if len(fields) != 2 {
+	if fields := strings.Fields(actualPrompt); len(fields) >= 2 && strings.EqualFold(fields[0], "/voice") &&
+		(strings.EqualFold(fields[1], "key") || strings.EqualFold(fields[1], "elevenlabs-key")) {
+		if len(fields) > 2 && (len(fields) != 3 || !strings.EqualFold(fields[1], "key")) {
 			return m.showToast(toastError, uiText("voice_key_needed")), false
 		}
-		return m.handleSlashCommand(actualPrompt)
+		return m.handleVoiceCommand(fields[1:]), false
 	}
 	if isGitCredentialCommand(actualPrompt) {
 		if strings.Contains(actualPrompt, "\n") {

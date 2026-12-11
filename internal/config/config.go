@@ -71,6 +71,7 @@ type GlobalSettings struct {
 	FedVoiceEnabled     bool               `json:"fedvoice_enabled,omitempty"`
 	FedVoiceGuidance    bool               `json:"fedvoice_guidance,omitempty"`
 	FedVoiceServer      string             `json:"fedvoice_server,omitempty"`
+	FedVoiceAccount     string             `json:"fedvoice_account,omitempty"`
 	FedVoiceCertificate string             `json:"fedvoice_certificate,omitempty"`
 	FedVoiceSTTModel    string             `json:"fedvoice_stt_model,omitempty"`
 	FedVoiceSTTEnabled  bool               `json:"fedvoice_stt_enabled,omitempty"`

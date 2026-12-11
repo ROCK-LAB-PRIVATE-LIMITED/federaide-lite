@@ -80,7 +80,7 @@ func (m *Model) enqueueVoice(id, agent, text string, vocalize *config.AgentConfi
 		return nil
 	}
 	if id == "" {
-		id = "shared/" + agent
+		id = "shared/" + fedvoice.AgentVoiceID(agent)
 	}
 	agentConfig, _ := m.orch.Agents.GetAgent(agent)
 	if agentConfig.VoiceProvider != elevenlabs.Provider && !voiceID.MatchString(id) {
@@ -184,12 +184,12 @@ func (m *Model) nextVoicePlayback() tea.Cmd {
 			return result
 		}
 		settings := config.LoadGlobalSettings()
-		client, err := openVoiceClient(settings, keys)
+		client, err := openVoiceClient(ctx, settings, keys)
 		if err == nil {
 			defer client.Close()
 			directions := ""
 			if settings.FedVoiceGuidance && item.vocalize != nil {
-				check, stop := context.WithTimeout(ctx, time.Second)
+				check, stop := context.WithTimeout(ctx, 5*time.Second)
 				caps, err := client.Capabilities(check)
 				stop()
 				if err == nil && caps.Speech.Directions && caps.Speech.Model == "voxcpm2" {
@@ -271,19 +271,40 @@ func voiceServer(gs config.GlobalSettings) string {
 	return gs.FedVoiceServer
 }
 
-func openVoiceClient(gs config.GlobalSettings, ks *config.Keystore) (*fedvoice.Client, error) {
+func openVoiceClient(ctx context.Context, gs config.GlobalSettings, ks *config.Keystore) (*fedvoice.Client, error) {
 	address, err := fedvoice.ServerAddress(voiceServer(gs))
 	if err != nil {
 		return nil, err
 	}
 	token, err := ks.Get(fedvoice.TokenKey(address))
 	if errors.Is(err, config.ErrSecretNotFound) {
-		return nil, errors.New(uiText("voice_key_needed"))
+		return nil, fmt.Errorf(uiText("voice_key_needed_for"), address)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return fedvoice.NewClient(address, gs.FedVoiceCertificate, token)
+	client, err := fedvoice.NewClient(address, gs.FedVoiceCertificate, token)
+	if err != nil || gs.FedVoiceAccount == "" {
+		return client, err
+	}
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	caps, err := client.Capabilities(check)
+	if err == nil {
+		err = voiceAccountMismatch(gs.FedVoiceAccount, caps.Account)
+	}
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+func voiceAccountMismatch(expected, actual string) error {
+	if expected != "" && expected != actual {
+		return fmt.Errorf(uiText("voice_account_mismatch"), expected)
+	}
+	return nil
 }
 
 func voiceCommandNode() cmdNode {
@@ -293,6 +314,7 @@ func voiceCommandNode() cmdNode {
 	}
 	return cmdNode{Name: "/voice", Desc: uiText("voice_description"), AutoGo: true, Children: []cmdNode{
 		{Name: "server", Desc: uiText("voice_server_description"), NeedsArg: true},
+		{Name: "account", Desc: uiText("voice_account_description"), NeedsArg: true},
 		{Name: "cert", Desc: uiText("voice_cert_description"), NeedsArg: true},
 		{Name: "key", Desc: uiText("voice_key_description"), AutoGo: true},
 		{Name: "elevenlabs-key", Desc: uiText("elevenlabs_key_description"), AutoGo: true},
@@ -319,6 +341,9 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 	if len(args) == 0 {
 		m.appendLog(uiText("voice"), fmt.Sprintf(uiText("voice_setup_summary"), voiceServer(gs),
 			settingBoolText(gs.FedVoiceSTTEnabled), settingBoolText(gs.FedVoiceHotword), microphoneModel(gs), settingBoolText(gs.FedVoiceGuidance)))
+		if gs.FedVoiceAccount != "" {
+			m.appendLog(uiText("voice"), fmt.Sprintf(uiText("voice_account_current"), gs.FedVoiceAccount))
+		}
 		m.appendLog(uiText("voice"), uiText("voice_setup_usage"))
 		m.syncLayout()
 		return nil
@@ -361,7 +386,7 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 		return nil
 	case "server":
 		if arg != "" {
-			address, err := fedvoice.ServerAddress(arg)
+			address, err := fedvoice.UserServerAddress(arg)
 			if err != nil {
 				return m.showToast(toastError, fmt.Sprintf(uiText("voice_operation_failed"), err))
 			}
@@ -369,6 +394,11 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 			m.voiceDraft = agentVoiceDraft{}
 			m.voiceDraftRequests++
 			gs.FedVoiceServer = address
+			return save()
+		}
+	case "account":
+		if fedvoice.ValidIdentifier(arg) {
+			gs.FedVoiceAccount = arg
 			return save()
 		}
 	case "cert":
@@ -382,22 +412,27 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 			return save()
 		}
 	case "key", "elevenlabs-key":
-		if len(args) == 1 {
+		if len(args) == 1 || operation == "key" && len(args) == 2 {
 			keys := m.orch.Keystore
 			keyName := elevenlabs.KeyName(m.orch.Paths.TeamDir())
-			return m.voiceCommand(func(_ context.Context) voiceOutputMsg {
-				key, err := clipboard.ReadAll()
-				if err == nil {
-					key = strings.TrimSpace(key)
-					if len(key) == 0 || len(key) > 256 || strings.ContainsAny(key, " \r\n\t") {
-						err = errors.New(uiText("voice_clipboard_invalid"))
-					} else if operation == "elevenlabs-key" {
-						err = keys.Set(keyName, key)
-					} else {
-						err = saveVoiceKey(gs, keys, key)
+			return m.voiceCommand(func(ctx context.Context) voiceOutputMsg {
+				key := strings.Join(args[1:], " ")
+				if key == "" {
+					var err error
+					key, err = clipboard.ReadAll()
+					if err != nil {
+						return voiceOutputMsg{err: err}
 					}
 				}
-				return voiceOutputMsg{text: uiText("voice_key_saved"), newAccount: err == nil, err: err}
+				key = strings.TrimSpace(key)
+				if len(key) == 0 || len(key) > 256 || strings.ContainsFunc(key, func(r rune) bool { return r < 33 || r > 126 }) {
+					return voiceOutputMsg{err: errors.New(uiText("voice_clipboard_invalid"))}
+				}
+				if operation == "elevenlabs-key" {
+					return voiceOutputMsg{text: uiText("voice_key_saved"), err: keys.Set(keyName, key)}
+				}
+				message, err := verifyAndSaveVoiceKey(ctx, gs, keys, key)
+				return voiceOutputMsg{text: message, newAccount: err == nil, err: err}
 			})
 		}
 	case "mic":
@@ -456,7 +491,7 @@ func (m *Model) handleVoiceCommand(args []string) tea.Cmd {
 					text, err := transcribeElevenLabs(ctx, gs, keys, team, audio)
 					return voiceOutputMsg{text: text, transcript: true, err: err}
 				}
-				client, err := openVoiceClient(gs, keys)
+				client, err := openVoiceClient(ctx, gs, keys)
 				if err != nil {
 					return voiceOutputMsg{err: err}
 				}
@@ -480,18 +515,46 @@ func (m *Model) saveVoiceSettings(gs config.GlobalSettings) tea.Cmd {
 	return tea.Batch(m.showToast(toastSuccess, uiText("voice_settings_saved")), m.maybeWakeword())
 }
 
-func saveVoiceKey(gs config.GlobalSettings, keys *config.Keystore, key string) error {
+func verifyAndSaveVoiceKey(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, key string) (string, error) {
 	address, err := fedvoice.ServerAddress(voiceServer(gs))
 	if err != nil {
-		return err
+		return "", err
 	}
-	return keys.Set(fedvoice.TokenKey(address), key)
+	client, err := fedvoice.NewClient(address, gs.FedVoiceCertificate, key)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	caps, err := client.Capabilities(ctx)
+	if err != nil {
+		var status fedvoice.HTTPError
+		if errors.As(err, &status) {
+			status.Detail = ""
+			err = status
+		}
+		return "", fmt.Errorf(uiText("voice_key_verification_failed"), address, err)
+	}
+	if caps.Speech.Model == "" {
+		return "", fmt.Errorf(uiText("voice_key_not_a_gateway"), address)
+	}
+	if err := voiceAccountMismatch(gs.FedVoiceAccount, caps.Account); err != nil {
+		return "", err
+	}
+	if err := keys.Set(fedvoice.TokenKey(address), key); err != nil {
+		return "", err
+	}
+	if caps.Account != "" {
+		return fmt.Sprintf(uiText("voice_key_verified_account"), caps.Account, address), nil
+	}
+	return fmt.Sprintf(uiText("voice_key_verified"), address), nil
 }
 
 func (m *Model) listVoiceOptions(gs config.GlobalSettings, voices bool) tea.Cmd {
 	keys := m.orch.Keystore
 	return m.voiceCommand(func(ctx context.Context) voiceOutputMsg {
-		client, err := openVoiceClient(gs, keys)
+		client, err := openVoiceClient(ctx, gs, keys)
 		if err != nil {
 			return voiceOutputMsg{err: err}
 		}
@@ -552,5 +615,8 @@ func (m *Model) finishVoiceOutput(msg voiceOutputMsg) tea.Cmd {
 	}
 	m.appendLog(uiText("voice"), msg.text)
 	m.syncLayout()
+	if msg.newAccount {
+		return m.maybeWakeword()
+	}
 	return nil
 }
