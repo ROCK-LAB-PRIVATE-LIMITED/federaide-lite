@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 )
 
 const keyringChunkSize = 256
+const keyringEncodedMarker = "fedlite-chunks-b64-v1:"
 const keyringChunkMarker = "fedlite-chunks-v1:"
 
 func splitKeyringValue(value string) []string {
@@ -33,13 +35,17 @@ func splitKeyringValue(value string) []string {
 // The original credential remains the only entry read for short values.
 // For long values it points to a complete set of chunks under a fresh ID.
 type keyringChunks struct {
-	id    string
-	count int
+	id      string
+	count   int
+	encoded bool
 }
 
 func parseKeyringChunks(value string) keyringChunks {
-	payload, ok := strings.CutPrefix(value, keyringChunkMarker)
-	if !ok {
+	payload, encoded := strings.CutPrefix(value, keyringEncodedMarker)
+	if !encoded {
+		payload, _ = strings.CutPrefix(value, keyringChunkMarker)
+	}
+	if payload == value {
 		return keyringChunks{}
 	}
 	id, n, ok := strings.Cut(payload, ":")
@@ -47,7 +53,7 @@ func parseKeyringChunks(value string) keyringChunks {
 	if !ok || len(id) < 26 || strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" || err != nil || count < 1 {
 		return keyringChunks{}
 	}
-	return keyringChunks{id: id, count: count}
+	return keyringChunks{id: id, count: count, encoded: encoded}
 }
 
 func (chunks keyringChunks) key(index int) string {
@@ -79,6 +85,10 @@ func (k *Keystore) getOSSecret(key string) (string, error) {
 		}
 		result.WriteString(part)
 	}
+	if chunks.encoded {
+		decoded, err := base64.RawStdEncoding.DecodeString(result.String())
+		return string(decoded), err
+	}
 	return result.String(), nil
 }
 
@@ -86,8 +96,15 @@ func (k *Keystore) setOSSecret(key, value string) error {
 	k.osMu.Lock()
 	defer k.osMu.Unlock()
 	previous, _ := keyring.Get(AppServiceName, key)
+	// Passwordless GNOME keyrings serialize the secret on one physical line.
+	marker := keyringChunkMarker
+	encoded := strings.ContainsAny(value, "\r\n\x00")
+	if encoded {
+		value = base64.RawStdEncoding.EncodeToString([]byte(value))
+		marker = keyringEncodedMarker
+	}
 	chunks := keyringChunks{}
-	if len(value) > keyringChunkSize || strings.HasPrefix(value, keyringChunkMarker) {
+	if encoded || len(value) > keyringChunkSize || strings.HasPrefix(value, keyringChunkMarker) || strings.HasPrefix(value, keyringEncodedMarker) {
 		chunks.id = rand.Text()
 		for index, part := range splitKeyringValue(value) {
 			if err := keyring.Set(AppServiceName, chunks.key(index), part); err != nil {
@@ -96,7 +113,7 @@ func (k *Keystore) setOSSecret(key, value string) error {
 			}
 			chunks.count++
 		}
-		value = keyringChunkMarker + chunks.id + ":" + strconv.Itoa(chunks.count)
+		value = marker + chunks.id + ":" + strconv.Itoa(chunks.count)
 	}
 	if err := keyring.Set(AppServiceName, key, value); err != nil {
 		chunks.remove()

@@ -145,26 +145,13 @@ func TestAgentVoiceOverrideAndTriggerCleanup(t *testing.T) {
 	}
 }
 
-func TestAgentSTTProviderOverridesGlobalDefaults(t *testing.T) {
-	global := config.GlobalSettings{VoiceSTTProvider: "elevenlabs", FedVoiceSTTModel: "small", ElevenLabsSTTModel: "scribe_v2"}
-	for _, tc := range []struct {
-		override, provider, model string
-		enabled                   bool
-	}{
-		{"", "elevenlabs", "scribe_v2", false},
-		{"off", "elevenlabs", "scribe_v2", false},
-		{"fedvoice", "fedvoice", "small", true},
-		{"elevenlabs", "elevenlabs", "scribe_v2", true},
-	} {
-		settings := agentSTTSettings(config.AgentConfig{VoiceSTTProvider: tc.override}, global)
-		if settings.VoiceSTTProvider != tc.provider || settings.FedVoiceSTTEnabled != tc.enabled || microphoneModel(settings) != tc.model {
-			t.Errorf("override %q selected provider %q, enabled %t, model %q",
-				tc.override, settings.VoiceSTTProvider, settings.FedVoiceSTTEnabled, microphoneModel(settings))
-		}
-	}
-	global.FedVoiceSTTEnabled = true
-	if agentSTTSettings(config.AgentConfig{VoiceSTTProvider: "off"}, global).FedVoiceSTTEnabled {
-		t.Fatal("explicit Off did not override enabled dictation")
+func TestGlobalSTTDoesNotChangeSpeechEndpoint(t *testing.T) {
+	settings := config.GlobalSettings{FedVoiceServer: "https://speech.example", FedVoiceAccount: "speaker",
+		STTEndpoint: &config.SpeechEndpoint{Server: "https://dictation.example", Account: "listener"}}
+	dictation := sttSettings(settings)
+	if dictation.FedVoiceServer != "https://dictation.example" || dictation.FedVoiceAccount != "listener" ||
+		agentFedVoiceEndpoint(config.AgentConfig{}, settings).FedVoiceServer != "https://speech.example" {
+		t.Fatal("dictation changed the legacy speech route")
 	}
 }
 

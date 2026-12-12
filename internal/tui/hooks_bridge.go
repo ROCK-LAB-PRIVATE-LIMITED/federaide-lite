@@ -260,6 +260,7 @@ func (h *Hooks) OnAIMessageDelta(agentName, fullText string) {
 		h.mu.Unlock()
 		return
 	}
+queuedDeltas:
 	for i := len(h.queue) - 1; i >= 0; i-- {
 		queued := h.queue[i]
 		if scoped, ok := queued.(sessionHookMsg); ok {
@@ -276,8 +277,9 @@ func (h *Hooks) OnAIMessageDelta(agentName, fullText string) {
 		if _, ok := queued.(aiStartMsg); ok {
 			break
 		}
-		if _, ok := queued.(aiEndMsg); ok {
-			break
+		switch queued.(type) {
+		case aiEndMsg, toolCallMsg, toolResultMsg, toolErrorMsg:
+			break queuedDeltas
 		}
 	}
 	h.queue = append(h.queue, h.wrap(aiDeltaMsg{agent: agentName, fullText: fullText}))

@@ -63,17 +63,6 @@ var defaultVoiceTriggers = map[string]string{
 
 var defaultVoiceVAD = map[string]float64{"energy": 0.005, "silence": 1.2, "preroll": 0.5, "minimum": 0.4}
 
-func agentSTTSettings(agent config.AgentConfig, settings config.GlobalSettings) config.GlobalSettings {
-	switch agent.VoiceSTTProvider {
-	case "off":
-		settings.FedVoiceSTTEnabled = false
-	case "fedvoice", elevenlabs.Provider:
-		settings.FedVoiceSTTEnabled = true
-		settings.VoiceSTTProvider = agent.VoiceSTTProvider
-	}
-	return settings
-}
-
 func setVoiceVAD(gs *config.GlobalSettings, key, value string) bool {
 	n, err := strconv.ParseFloat(value, 64)
 	if _, ok := defaultVoiceVAD[key]; !ok || err != nil || math.IsNaN(n) || n < 0 || n > 5 || key == "energy" && n > 1 {
@@ -160,7 +149,7 @@ func (m *Model) holdMic(key tea.KeyType, enhanced, repeat bool) tea.Cmd {
 	if iphoneMode.Load() || m.mode != modeChat || m.overlay != overlayNone || m.orch.Keystore.NeedsUnlock() {
 		return nil
 	}
-	gs := agentSTTSettings(m.orch.ActiveAgent(), config.LoadGlobalSettings())
+	gs := sttSettings(config.LoadGlobalSettings())
 	if !gs.FedVoiceSTTEnabled && !m.micTest {
 		return m.showToast(toastInfo, uiText("voice_stt_disabled"))
 	}
@@ -255,7 +244,7 @@ func transcribeMic(ctx context.Context, gs config.GlobalSettings, keys *config.K
 	if gs.VoiceSTTProvider == elevenlabs.Provider {
 		return transcribeElevenLabs(ctx, gs, keys, team, fedvoice.WAV(pcm))
 	}
-	client, err := openVoiceClient(ctx, gs, keys)
+	client, err := openSTTClient(ctx, gs, keys)
 	if err != nil {
 		return "", err
 	}
@@ -264,7 +253,10 @@ func transcribeMic(ctx context.Context, gs config.GlobalSettings, keys *config.K
 }
 
 func transcribeElevenLabs(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, team string, wav []byte) (string, error) {
-	key, err := keys.Get(elevenlabs.KeyName(team))
+	key, err := keys.Get("stt_" + elevenlabs.KeyName(team))
+	if errors.Is(err, config.ErrSecretNotFound) {
+		key, err = keys.Get(elevenlabs.KeyName(team))
+	}
 	if errors.Is(err, config.ErrSecretNotFound) {
 		return "", errors.New(uiText("elevenlabs_key_needed"))
 	}
@@ -291,7 +283,7 @@ func (m *Model) handleMicTest(args []string) tea.Cmd {
 	m.stopVoice()
 	m.stopMic()
 	m.micTest, m.mic.paused = true, false
-	gs := agentSTTSettings(m.orch.ActiveAgent(), config.LoadGlobalSettings())
+	gs := sttSettings(config.LoadGlobalSettings())
 	m.appendLog(uiText("voice_mictest_title"), fmt.Sprintf(uiText("voice_mictest_info"), microphoneModel(gs),
 		micTrigger(gs, "start"), micTrigger(gs, "stop"), micTrigger(gs, "send"), micTrigger(gs, "delete"),
 		micTrigger(gs, "agent"), gs.FedVoiceMicDevice, micVAD(gs, "energy"), micVAD(gs, "silence"),
@@ -306,20 +298,17 @@ func (m *Model) maybeWakeword() tea.Cmd {
 		return nil
 	}
 	global := config.LoadGlobalSettings()
-	gs := agentSTTSettings(m.orch.ActiveAgent(), global)
+	gs := sttSettings(global)
 	if gs.VoiceSTTProvider == elevenlabs.Provider || !m.micTest && !(gs.FedVoiceSTTEnabled && gs.FedVoiceHotword) {
 		return nil
 	}
 	ctx := m.beginMic("connecting")
 	scope, gen, keys := m.mic.scope, m.mic.generation, m.orch.Keystore
 	targets := map[string]string{"TEAM": "@team", "ROOM": "@room"}
-	providers := make(map[string]config.GlobalSettings)
 	for _, agent := range m.orch.Agents.AllAgents() {
 		target := "@" + agent.Name
 		targets[voiceWords(agent.Name)] = target
-		providers[target] = agentSTTSettings(agent, global)
 	}
-	team := m.orch.Paths.TeamDir()
 	hooks, testing, level := m.hooks, m.micTest, m.mic.level
 	previous, done := m.reserveMic()
 	return func() tea.Msg {
@@ -330,7 +319,7 @@ func (m *Model) maybeWakeword() tea.Cmd {
 		report := func(action, text string, err error) {
 			hooks.send(sessionHookMsg{session: scope, msg: micEvent{gen, action, text, err}})
 		}
-		err := streamWakewords(ctx, gs, keys, team, targets, providers, testing, level, report)
+		err := streamWakewords(ctx, gs, keys, targets, testing, level, report)
 		return sessionHookMsg{session: scope, msg: micEvent{gen, "ended", "", err}}
 	}
 }
@@ -385,10 +374,10 @@ func transcribeWakewordDictation(ctx context.Context, gs config.GlobalSettings, 
 	}
 }
 
-func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, team string, targets map[string]string,
-	providers map[string]config.GlobalSettings, testing bool, level *micMeter,
+func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config.Keystore, targets map[string]string,
+	testing bool, level *micMeter,
 	report func(string, string, error)) error {
-	client, err := openVoiceClient(ctx, gs, keys)
+	client, err := openSTTClient(ctx, gs, keys)
 	if err != nil {
 		return err
 	}
@@ -447,15 +436,7 @@ func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config
 	go func() {
 		defer close(done)
 		transcribeWakewordDictation(listen, gs, dictation, func(ctx context.Context, job wakewordDictation) (string, error) {
-			settings, ok := providers[job.target]
-			if !ok || testing {
-				settings = gs
-			}
-			wav := fedvoice.WAV(job.pcm)
-			if settings.VoiceSTTProvider == elevenlabs.Provider {
-				return transcribeElevenLabs(ctx, settings, keys, team, wav)
-			}
-			return client.TranscribeWAV(ctx, microphoneModel(settings), wav)
+			return client.TranscribeWAV(ctx, microphoneModel(gs), fedvoice.WAV(job.pcm))
 		}, report)
 	}()
 	defer func() {
@@ -465,11 +446,6 @@ func streamWakewords(ctx context.Context, gs config.GlobalSettings, keys *config
 	flush := func(action string) {
 		targetDeadline = time.Time{}
 		job := wakewordDictation{action: action, target: target, sequence: sequence}
-		settings, targeted := providers[target]
-		if !testing && targeted && !settings.FedVoiceSTTEnabled && action != "delete" {
-			recording, quiet = nil, 0
-			return
-		}
 		if len(recording) >= max(3200, minimum) {
 			job.pcm = recording
 		}

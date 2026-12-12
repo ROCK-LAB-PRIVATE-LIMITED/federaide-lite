@@ -125,6 +125,7 @@ const (
 
 type agentTurnState struct {
 	startedAt    time.Time
+	firstReply   *AIMsgItem
 	toolDuration time.Duration
 	toolCount    int
 	waitStarted  time.Time
@@ -550,6 +551,25 @@ func (m *Model) appendLog(source, text string) {
 		Text:      text,
 		Timestamp: time.Now(),
 	})
+}
+
+func (m *Model) appendAIItem(agent string, item *AIMsgItem) {
+	if turn := m.agentTurns[agent]; iphoneMode.Load() && turn != nil && turn.firstReply == nil {
+		turn.firstReply = item
+	}
+	m.items = append(m.items, item)
+}
+
+func (m *Model) appendToolItem(agent string, item *ToolCallItem) {
+	if turn := m.agentTurns[agent]; iphoneMode.Load() && turn != nil && turn.firstReply != nil {
+		for index := len(m.items) - 1; index >= 0; index-- {
+			if m.items[index] == turn.firstReply {
+				m.items = slices.Insert(m.items, index, ChatItem(item))
+				return
+			}
+		}
+	}
+	m.items = append(m.items, item)
 }
 
 func (m *Model) finalizeActiveAI(agent string) {
@@ -1065,6 +1085,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ideClipboardMsg:
+		if m.mcpPanel != nil && m.mcpPanel.editor == msg.screen {
+			m.finishIDEClipboard(msg)
+			return m, nil
+		}
 		if slices.Contains(m.ideScreens, msg.screen) {
 			if msg.tableCopy {
 				msg.screen.tableCopyActive = false
@@ -1470,7 +1494,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			agColor, modelName := m.agentMeta(msg.agent)
 			it = NewAIMsgItem(m.sty, msg.agent, agColor, modelName)
 			m.activeAI[msg.agent] = it
-			m.items = append(m.items, it)
+			m.appendAIItem(msg.agent, it)
 		}
 		it.Thinking += msg.text
 		m.syncLayout()
@@ -1496,7 +1520,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_, modelName := m.agentMeta(msg.agent)
 			it := NewAIMsgItem(m.sty, msg.agent, msg.color, modelName)
 			m.activeAI[msg.agent] = it
-			m.items = append(m.items, it)
+			m.appendAIItem(msg.agent, it)
 		}
 		m.syncLayout()
 		if cmd := m.ensureAnimTick(); cmd != nil {
@@ -1510,7 +1534,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			agColor, modelName := m.agentMeta(msg.agent)
 			it = NewAIMsgItem(m.sty, msg.agent, agColor, modelName)
 			m.activeAI[msg.agent] = it
-			m.items = append(m.items, it)
+			m.appendAIItem(msg.agent, it)
 		}
 		it.pendingContent = msg.fullText
 		if !iphoneMode.Load() || time.Since(m.lastDeltaDraw) >= 150*time.Millisecond {
@@ -1530,7 +1554,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		tc := NewToolCallItem(m.sty, msg.agent, msg.color, msg.toolName, msg.args, queued)
 		key := msg.agent + "::" + msg.toolName
 		m.activeTools[key] = append(m.activeTools[key], tc)
-		m.items = append(m.items, tc)
+		m.appendToolItem(msg.agent, tc)
 		m.syncLayout()
 		if cmd := m.ensureAnimTick(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1570,7 +1594,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tc.Summary = msg.summary
 			tc.Status = status
 			tc.FinishedAt = time.Now()
-			m.items = append(m.items, tc)
+			m.appendToolItem(msg.agent, tc)
 		}
 		m.promoteNextQueuedTool(msg.agent)
 		m.syncLayout()
@@ -1600,7 +1624,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tc.Summary = msg.errMsg
 			tc.Status = ToolStatusError
 			tc.FinishedAt = time.Now()
-			m.items = append(m.items, tc)
+			m.appendToolItem(msg.agent, tc)
 		}
 		m.promoteNextQueuedTool(msg.agent)
 		m.syncLayout()
@@ -1748,6 +1772,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMsg:
+		if m.overlay == overlayMCP {
+			return m, m.handleMCPMouse(msg)
+		}
 		if m.overlay == overlayIDE {
 			if g := m.ide.git; g != nil {
 				if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {

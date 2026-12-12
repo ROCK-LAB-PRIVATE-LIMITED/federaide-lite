@@ -3,7 +3,7 @@ package tui
 import tea "github.com/charmbracelet/bubbletea"
 
 func (m *Model) syncIDEMouseCmd() tea.Cmd {
-	capture := m.overlay == overlayIDE && !m.mouseOn
+	capture := (m.overlay == overlayIDE || m.overlay == overlayMCP) && !m.mouseOn
 	if capture == m.ideMouseCapture {
 		return nil
 	}

@@ -642,7 +642,7 @@ func (m *Model) handleIDEKey(key tea.KeyMsg) tea.Cmd {
 			insert = "\t"
 		}
 	case "ctrl+c", "ctrl+x", "ctrl+v":
-		return m.ideClipboard(key.Type)
+		return m.ideClipboard(s, key.Type)
 	default:
 		if key.Type == tea.KeyRunes || key.Type == tea.KeySpace {
 			insert = string(key.Runes)
@@ -690,8 +690,7 @@ func (m *Model) handleIDEJumpKey(key tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func (m *Model) ideClipboard(key tea.KeyType) tea.Cmd {
-	screen := m.ide
+func (m *Model) ideClipboard(screen *ideScreen, key tea.KeyType) tea.Cmd {
 	if key == tea.KeyCtrlV {
 		screen.pending = true
 		return func() tea.Msg {

@@ -35,10 +35,14 @@ func (m *Model) handleIDESelection(event tea.MouseEvent) {
 	if s.buffer == nil || s.inExecution() || s.search != nil || s.jump != nil || s.pending || m.height < 3 {
 		return
 	}
+	s.selectEditorText(event, m.width, m.ideBodyRows(m.ideViewHeight()), 1+m.ideTabRows(m.ideViewHeight()))
+}
+
+func (s *ideScreen) selectEditorText(event tea.MouseEvent, screenWidth, rows, top int) {
 	b := s.buffer
 	gutter := b.gutterWidth()
-	width, rows := max(1, m.width-gutter), m.ideBodyRows(m.ideViewHeight())
-	x, y := min(event.X-gutter, width-1), event.Y-1-m.ideTabRows(m.ideViewHeight())
+	width := max(1, screenWidth-gutter)
+	x, y := min(event.X-gutter, width-1), event.Y-top
 	switch event.Action {
 	case tea.MouseActionPress:
 		s.dragging = false

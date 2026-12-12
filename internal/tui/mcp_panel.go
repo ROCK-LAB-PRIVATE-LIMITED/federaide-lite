@@ -8,8 +8,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/charmbracelet/bubbles/cursor"
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -17,16 +15,16 @@ import (
 )
 
 type mcpPanel struct {
-	editor       textarea.Model
-	results      viewport.Model
-	team         string
-	saved        string
-	status       string
-	report       string
-	showTools    bool
-	loaded       bool
-	confirmClose bool
-	cancel       context.CancelFunc
+	editor        *ideScreen
+	results       viewport.Model
+	team          string
+	savedRevision uint64
+	status        string
+	report        string
+	showTools     bool
+	loaded        bool
+	confirmClose  bool
+	cancel        context.CancelFunc
 }
 
 type mcpPanelLoadedMsg struct {
@@ -39,7 +37,6 @@ type mcpPanelLoadedMsg struct {
 
 type mcpPanelDoneMsg struct {
 	panel   *mcpPanel
-	raw     string
 	saved   bool
 	refresh bool
 	tools   []mcp.BoundTool
@@ -67,15 +64,7 @@ func (m *Model) loadMCPAfterUnlock() tea.Cmd {
 }
 
 func (m *Model) openMCPPanel() tea.Cmd {
-	editor := textarea.New()
-	editor.ShowLineNumbers = true
-	editor.Prompt = ""
-	editor.CharLimit = 0
-	editor.MaxHeight = 0
-	editor.FocusedStyle.CursorLine = editor.BlurredStyle.CursorLine
-	editor.Cursor.SetMode(cursor.CursorStatic)
-	editor.Focus()
-	panel := &mcpPanel{editor: editor, results: viewport.New(0, 0), status: uiText("loading_configuration")}
+	panel := &mcpPanel{editor: &ideScreen{ctx: context.Background()}, results: viewport.New(0, 0), status: uiText("loading_configuration")}
 	m.mcpPanel = panel
 	m.overlay = overlayMCP
 	m.resizeMCPPanel(m.width, m.height)
@@ -98,17 +87,20 @@ func (m *Model) finishMCPLoad(msg mcpPanelLoadedMsg) {
 		panel.status = uiText("load_failed") + msg.err.Error()
 		return
 	}
-	panel.editor.SetValue(msg.raw)
-	panel.editor, _ = panel.editor.Update(tea.KeyMsg{Type: tea.KeyCtrlHome})
-	panel.saved = panel.editor.Value()
+	buffer, err := (ideDiskFile{text: msg.raw, exists: true}).openBuffer(ideFileLimit())
+	if err != nil {
+		panel.status = err.Error()
+		return
+	}
+	buffer.hardWrap = true
+	panel.editor.buffer = buffer
+
 	panel.loaded = true
 	panel.status = ""
 }
 
 func (m *Model) resizeMCPPanel(w, h int) {
 	if panel := m.mcpPanel; panel != nil {
-		panel.editor.SetWidth(max(1, w-1))
-		panel.editor.SetHeight(max(1, h-6))
 		panel.results.Width = max(1, w-1)
 		panel.results.Height = max(1, h-6)
 		panel.updateResults()
@@ -128,7 +120,7 @@ func (m *Model) handleMCPPanelKey(msg tea.KeyMsg) tea.Cmd {
 			panel.status = uiText("canceling")
 			return nil
 		}
-		if panel.loaded && panel.editor.Value() != panel.saved && !panel.confirmClose {
+		if panel.loaded && panel.editor.buffer.revision != panel.savedRevision && !panel.confirmClose {
 			panel.status = uiText("unsaved_edits_press_esc_again")
 			panel.confirmClose = true
 			return nil
@@ -137,13 +129,13 @@ func (m *Model) handleMCPPanelKey(msg tea.KeyMsg) tea.Cmd {
 		m.syncLayout()
 		return nil
 
-	case "tab":
+	case "ctrl+t":
 		panel.confirmClose = false
 		panel.showTools = !panel.showTools
 		return nil
 
 	case "ctrl+s", "ctrl+r":
-		if !panel.loaded || panel.cancel != nil {
+		if !panel.loaded || panel.cancel != nil || panel.editor.pending {
 			return nil
 		}
 		panel.confirmClose = false
@@ -156,17 +148,89 @@ func (m *Model) handleMCPPanelKey(msg tea.KeyMsg) tea.Cmd {
 		panel.results, cmd = panel.results.Update(msg)
 		return cmd
 	}
-	if !panel.loaded || panel.cancel != nil {
+	if !panel.loaded || panel.cancel != nil || panel.editor.pending {
 		return nil
 	}
-	var cmd tea.Cmd
-	panel.editor, cmd = panel.editor.Update(msg)
-	return cmd
+	editor := panel.editor
+	editor.message = ""
+	b := editor.buffer
+	width, rows := m.mcpEditorSize()
+	if b.moveForKey(msg, width, rows) {
+		b.manualScroll = false
+		return nil
+	}
+	var insert string
+	switch msg.String() {
+	case "ctrl+a":
+		b.anchor, b.marked = idePoint{}, true
+		b.row = len(b.lines) - 1
+		b.col = len(b.lines[b.row].text)
+	case "ctrl+c", "ctrl+x", "ctrl+v":
+		return m.ideClipboard(editor, msg.Type)
+	case "ctrl+z", "ctrl+y":
+		if !b.applyHistory(msg.Type == tea.KeyCtrlY) {
+			editor.message = uiText("no_more_edits")
+		}
+	case "backspace", "delete":
+		b.deleteAtCursor(msg.Type == tea.KeyBackspace)
+	case "enter":
+		insert = "\n"
+	case "tab", "shift+tab":
+		if b.selection() != nil || msg.Type == tea.KeyShiftTab {
+			b.indent(msg.Type == tea.KeyShiftTab)
+		} else {
+			insert = "\t"
+		}
+	default:
+		if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+			insert = string(msg.Runes)
+		}
+	}
+	if insert != "" && !b.insert(insert, width, false) {
+		editor.message = uiText("edit_exceeds_the_buffer_limit")
+	}
+	b.manualScroll = false
+	return nil
+}
+
+func (m *Model) mcpEditorSize() (width, rows int) {
+	return max(1, m.width-m.mcpPanel.editor.buffer.gutterWidth()), max(1, m.height-6)
+}
+
+func (m *Model) handleMCPMouse(msg tea.MouseMsg) tea.Cmd {
+	panel := m.mcpPanel
+	if panel.showTools {
+		var cmd tea.Cmd
+		panel.results, cmd = panel.results.Update(msg)
+		return cmd
+	}
+	if !panel.loaded || panel.cancel != nil || panel.editor.pending {
+		return nil
+	}
+	event := tea.MouseEvent(msg)
+	width, rows := m.mcpEditorSize()
+	if !event.IsWheel() {
+		panel.editor.selectEditorText(event, m.width, rows, 2)
+		return nil
+	}
+	if event.Action != tea.MouseActionRelease {
+		delta := 3
+		if event.Button == tea.MouseButtonWheelUp || event.Button == tea.MouseButtonWheelLeft {
+			delta = -3
+		}
+		b := panel.editor.buffer
+		if event.Ctrl || event.Button == tea.MouseButtonWheelLeft || event.Button == tea.MouseButtonWheelRight {
+			b.scrollHorizontal(delta*3, width, rows)
+		} else {
+			b.scrollVertical(delta, width, rows)
+		}
+	}
+	return nil
 }
 
 func (m *Model) saveMCPPanel(refresh bool) tea.Cmd {
 	panel := m.mcpPanel
-	raw := panel.editor.Value()
+	raw := panel.editor.buffer.fileText()
 	orch := m.orch
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	panel.cancel = cancel
@@ -176,7 +240,7 @@ func (m *Model) saveMCPPanel(refresh bool) tea.Cmd {
 	}
 	return func() tea.Msg {
 		defer cancel()
-		result := mcpPanelDoneMsg{panel: panel, raw: raw, refresh: refresh}
+		result := mcpPanelDoneMsg{panel: panel, refresh: refresh}
 		if ctx.Err() != nil {
 			result.err = ctx.Err()
 			return result
@@ -205,7 +269,7 @@ func (m *Model) finishMCPSave(msg mcpPanelDoneMsg) {
 		panel.showTools = false
 		return
 	}
-	panel.saved = msg.raw
+	panel.savedRevision = panel.editor.buffer.revision
 	panel.status = uiText("saved_ctrl_r_applies_the")
 	if msg.refresh {
 		panel.report = mcpToolReport(msg.tools)
@@ -227,19 +291,24 @@ func (m *Model) renderMCPPanel(w int) string {
 	var body string
 	if panel.showTools {
 		tab, body = uiText("tools"), panel.results.View()
-	} else {
-		body = panel.editor.View()
+	} else if panel.loaded {
+		_, rows := m.mcpEditorSize()
+		body = strings.Join(panel.editor.buffer.render(m.sty, w, rows, panel.editor.buffer.selection()), "\n")
 	}
 	title := uiText("mcp") + tab
 	if panel.team != "" {
 		title += " · " + panel.team
 	}
-	if panel.loaded && panel.editor.Value() != panel.saved {
+	if panel.loaded && panel.editor.buffer.revision != panel.savedRevision {
 		title += uiText("mcp_unsaved")
+	}
+	status := panel.status
+	if panel.editor.message != "" {
+		status = panel.editor.message
 	}
 	return strings.Join([]string{
 		m.rollLine("mcp.title", oneLine(cleanMCPText(title)), w, false), "", body,
-		m.rollLine("mcp.status", oneLine(cleanMCPText(panel.status)), w, false),
+		m.rollLine("mcp.status", oneLine(cleanMCPText(status)), w, false),
 		uiText("mcp_tab_keys"),
 		uiText("mcp_save_keys"),
 	}, "\n")

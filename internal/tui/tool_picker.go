@@ -8,12 +8,17 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rock-lab/fedlite/internal/config"
+	"github.com/rock-lab/fedlite/internal/mcp"
 	"github.com/rock-lab/fedlite/internal/mesh"
 )
 
 type manageableTool struct {
 	id, label  string
 	alwaysSafe bool
+	heading    bool
+	group      []manageableTool
+	open       bool
+	child      bool
 }
 
 var externalBuiltinTools = []manageableTool{
@@ -37,11 +42,25 @@ func (m *Model) manageableTools() []manageableTool {
 	if len(mesh.PeerTeamNames(m.orch.Paths, "")) > 0 {
 		items = append(items, manageableTool{id: "send_team_dispatch", label: "send_team_dispatch", alwaysSafe: true})
 	}
-	for _, tool := range m.orch.MCP.AllTools() {
-		items = append(items, manageableTool{
-			id: tool.Name, label: cleanMCPText(tool.ServerName + " / " + tool.RemoteName),
-		})
+	items = append([]manageableTool{{label: uiText("tool_picker_builtin"), heading: true}}, items...)
+	tools := m.orch.MCP.AllTools()
+	if len(tools) != 0 {
+		items = append(items, manageableTool{label: uiText("tool_picker_mcp"), heading: true})
 	}
+	slices.SortFunc(tools, func(a, b mcp.BoundTool) int {
+		if a.ServerName != b.ServerName {
+			return strings.Compare(a.ServerName, b.ServerName)
+		}
+		return strings.Compare(a.RemoteName, b.RemoteName)
+	})
+	for i, tool := range tools {
+		if i == 0 || tool.ServerName != tools[i-1].ServerName {
+			items = append(items, manageableTool{label: cleanMCPText(tool.ServerName)})
+		}
+		group := &items[len(items)-1]
+		group.group = append(group.group, manageableTool{id: tool.Name, label: cleanMCPText(tool.RemoteName), child: true})
+	}
+
 	return items
 }
 
@@ -66,7 +85,7 @@ func (m *Model) openToolPicker() {
 	agent := m.orch.ActiveAgent()
 	m.toolPicker = &toolPicker{
 		team: m.orch.Paths.TeamDir(), agent: agent.Name, items: m.manageableTools(),
-		draft: agent, changed: make(map[string]config.ToolPermission),
+		draft: agent, cursor: 1, changed: make(map[string]config.ToolPermission),
 	}
 	m.overlay = overlayTools
 	m.syncLayout()
@@ -94,22 +113,44 @@ func (m *Model) handleToolPickerKey(msg tea.KeyMsg) tea.Cmd {
 	case "a":
 		p.draft.DisableAllTools = !p.draft.DisableAllTools
 		p.allChanged = !p.allChanged
-	case " ", "enter", "d":
-		item := p.items[p.cursor]
-		current := p.draft.ConfiguredToolPermission(item.id)
-		var next config.ToolPermission
-		if msg.String() == "d" || item.alwaysSafe {
-			next = config.ToolDisabled
-			if current == config.ToolDisabled {
-				next = config.ToolDefault
+	case "enter", "right", "left", " ", "d":
+		item := &p.items[p.cursor]
+		switch {
+		case item.heading:
+		case len(item.group) != 0:
+			switch msg.String() {
+			case "enter", "right", "left":
+				open := msg.String() == "right" || msg.String() == "enter" && !item.open
+				if open != item.open {
+					item.open = open
+					if open {
+						p.items = slices.Insert(p.items, p.cursor+1, item.group...)
+					} else {
+						p.items = slices.Delete(p.items, p.cursor+1, p.cursor+1+len(item.group))
+					}
+				}
+			case " ", "d":
+				next := config.ToolDisabled
+				if p.disabledCount(item.group, false) == len(item.group) {
+					next = config.ToolDefault
+				}
+				for _, tool := range item.group {
+					p.setPermission(tool.id, next)
+				}
 			}
-		} else if current == config.ToolSafe {
-			next = config.ToolDefault
-		} else {
-			next = config.ToolSafe
+		case msg.String() != "right" && msg.String() != "left":
+			current := p.draft.ConfiguredToolPermission(item.id)
+			next := config.ToolDefault
+			if msg.String() == "d" || item.alwaysSafe {
+				if current != config.ToolDisabled {
+					next = config.ToolDisabled
+				}
+			} else if current != config.ToolSafe {
+				next = config.ToolSafe
+			}
+			p.setPermission(item.id, next)
 		}
-		p.draft.SetToolPermission(item.id, next)
-		p.changed[item.id] = next
+
 	case "ctrl+s":
 		return m.saveToolPicker()
 	}
@@ -119,6 +160,21 @@ func (m *Model) handleToolPickerKey(msg tea.KeyMsg) tea.Cmd {
 		p.offset = p.cursor - rows + 1
 	}
 	return nil
+}
+
+func (p *toolPicker) setPermission(id string, value config.ToolPermission) {
+	p.draft.SetToolPermission(id, value)
+	p.changed[id] = value
+}
+
+func (p *toolPicker) disabledCount(group []manageableTool, effective bool) int {
+	count := 0
+	for _, tool := range group {
+		if p.draft.ConfiguredToolPermission(tool.id) == config.ToolDisabled || effective && p.draft.DisableAllTools {
+			count++
+		}
+	}
+	return count
 }
 
 func (m *Model) saveToolPicker() tea.Cmd {
@@ -175,6 +231,27 @@ func (m *Model) renderToolPicker(w, h int) string {
 		if index+start == p.cursor {
 			pointer = "> "
 		}
+		if item.heading {
+			lines = append(lines, pointer+m.sty.DialogTitle.Render(item.label))
+			continue
+		}
+		if len(item.group) != 0 {
+			arrow, mark := "▸", "✓"
+			if item.open {
+				arrow = "▾"
+			}
+			switch count := p.disabledCount(item.group, true); {
+			case count == len(item.group):
+				mark = "✗"
+			case count != 0:
+				mark = "·"
+			}
+			lines = append(lines, pointer+arrow+" "+mark+" "+item.label)
+			continue
+		}
+		if item.child {
+			pointer += "    "
+		}
 		permission := p.draft.ToolPermission(item.id)
 		mark := m.sty.DialogHint.Render("·")
 		if permission == config.ToolDisabled {
@@ -194,7 +271,7 @@ func (m *Model) renderToolPicker(w, h int) string {
 		saveHint = uiText("saving")
 	}
 	lines = append(lines, "", uiText("tool_picker_legend"),
-		m.rollLine("tools.shortcuts", uiText("move_space_safe_d_disable"), w, false), saveHint)
+		m.rollLine("tools.shortcuts", uiText("tool_picker_group_keys"), w, false), saveHint)
 	for i, line := range lines {
 		lines[i] = TruncateANSI(line, w, "…")
 	}

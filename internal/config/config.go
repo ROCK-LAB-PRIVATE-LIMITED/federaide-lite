@@ -67,7 +67,14 @@ const (
 	HighlightColorOff   = "off"
 )
 
+type SpeechEndpoint struct {
+	Server      string `json:"server,omitempty"`
+	Account     string `json:"account,omitempty"`
+	Certificate string `json:"certificate,omitempty"`
+}
+
 type GlobalSettings struct {
+	STTEndpoint         *SpeechEndpoint    `json:"stt_endpoint,omitempty"`
 	FedVoiceEnabled     bool               `json:"fedvoice_enabled,omitempty"`
 	FedVoiceGuidance    bool               `json:"fedvoice_guidance,omitempty"`
 	FedVoiceServer      string             `json:"fedvoice_server,omitempty"`
