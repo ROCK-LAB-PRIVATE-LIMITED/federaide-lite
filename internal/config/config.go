@@ -130,6 +130,11 @@ type AgentConfig struct {
 	FedVoice                  string   `json:"fedvoice,omitempty"`
 	FedVoiceTTS               *bool    `json:"fedvoice_tts,omitempty"`
 	VoiceProvider             string   `json:"voice_provider,omitempty"`
+	VoiceSTTProvider          string   `json:"voice_stt_provider,omitempty"`
+	VoiceTTSEndpoint          string   `json:"voice_tts_endpoint,omitempty"`
+	VoiceTTSAccount           string   `json:"voice_tts_account,omitempty"`
+	VoiceTTSCertificate       string   `json:"voice_tts_certificate,omitempty"`
+	VoiceTTSGuidance          *bool    `json:"voice_tts_guidance,omitempty"`
 	ElevenLabsVoice           string   `json:"elevenlabs_voice,omitempty"`
 	ElevenLabsSpeechModel     string   `json:"elevenlabs_speech_model,omitempty"`
 	Name                      string   `json:"name"`

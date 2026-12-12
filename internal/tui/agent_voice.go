@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rock-lab/fedlite/internal/config"
 	"github.com/rock-lab/fedlite/internal/elevenlabs"
@@ -43,6 +44,16 @@ func agentVoiceNode() cmdNode {
 		settingBoolOptions(uiText("agent_voice_yes"), uiText("agent_voice_no")),
 		cmdNode{Name: "use", Desc: uiText("agent_voice_use"), NeedsArg: true},
 		cmdNode{Name: "provider", Desc: uiText("agent_voice_provider"), NeedsArg: true, Children: voiceProviderOptions()},
+		cmdNode{Name: "server", Desc: uiText("agent_tts_server"), NeedsArg: true},
+		cmdNode{Name: "account", Desc: uiText("voice_account_description"), NeedsArg: true},
+		cmdNode{Name: "cert", Desc: uiText("voice_cert_description"), NeedsArg: true},
+		cmdNode{Name: "key", Desc: uiText("voice_key_description"), AutoGo: true},
+		cmdNode{Name: "guidance", Desc: uiText("voice_guidance_on"), NeedsArg: true,
+			Children: append(settingBoolOptions(uiText("voice_guidance_on"), uiText("voice_guidance_off")),
+				cmdNode{Name: "default", Desc: uiText("agent_tts_guidance_default")})},
+		cmdNode{Name: "stt", Desc: uiText("agent_stt_description"), NeedsArg: true, Children: append(voiceProviderOptions(),
+			cmdNode{Name: "off", Desc: uiText("agent_stt_off")},
+			cmdNode{Name: "default", Desc: uiText("agent_stt_default")})},
 		cmdNode{Name: "model", Desc: uiText("elevenlabs_speech_model"), NeedsArg: true},
 		cmdNode{Name: "list", Desc: uiText("voice_voices_description"), AutoGo: true},
 		cmdNode{Name: "preview", Desc: uiText("voice_preview_description"), AutoGo: true},
@@ -87,10 +98,21 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 	}
 	if len(args) == 0 {
 		m.appendLog(uiText("voice"), fmt.Sprintf(uiText("agent_voice_usage"), agent.Name))
+		settings := config.LoadGlobalSettings()
+		m.logAgentSTT(agent, settings)
+		endpoint := voiceServer(agentFedVoiceEndpoint(agent, settings))
+		if agent.VoiceProvider == elevenlabs.Provider {
+			endpoint, _ = elevenlabs.SpeechEndpoint(agent.VoiceTTSEndpoint)
+		}
+		m.appendLog(uiText("voice"), fmt.Sprintf(uiText("agent_tts_current"), agent.Name, endpoint))
 		m.syncLayout()
 		return nil
 	}
 	settings, keys := config.LoadGlobalSettings(), m.orch.Keystore
+	team := m.orch.Paths.TeamDir()
+	open := func(ctx context.Context) (*fedvoice.Client, error) {
+		return openAgentVoiceClient(ctx, agent, settings, keys, team)
+	}
 	value := strings.TrimSpace(strings.Join(args[1:], " "))
 	localDraft := m.voiceDraft
 	if !strings.EqualFold(localDraft.agent, agent.Name) {
@@ -98,10 +120,89 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 	}
 	operation := strings.ToLower(args[0])
 	switch operation {
+	case "server":
+		endpoint, err := agentVoiceServer(agent.VoiceProvider, value)
+		if err != nil {
+			return m.showToast(toastError, fmt.Sprintf(uiText("voice_operation_failed"), err))
+		}
+		if endpoint != agent.VoiceTTSEndpoint {
+			agent.VoiceTTSEndpoint, agent.VoiceTTSAccount, agent.VoiceTTSCertificate = endpoint, "", ""
+		}
+		return m.saveAgentVoiceRoute(agent)
+	case "account", "cert", "key":
+		if agent.VoiceTTSEndpoint == "" {
+			return m.showToast(toastInfo, uiText("agent_tts_set_server_first"))
+		}
+		if operation == "key" && value == "" {
+			return m.voiceCommand(func(ctx context.Context) voiceOutputMsg {
+				key, err := clipboard.ReadAll()
+				if err != nil {
+					return voiceOutputMsg{err: err}
+				}
+				key = strings.TrimSpace(key)
+				if len(key) == 0 || len(key) > 256 || strings.ContainsFunc(key, func(r rune) bool { return r < 33 || r > 126 }) {
+					return voiceOutputMsg{err: fmt.Errorf("%s", uiText("voice_clipboard_invalid"))}
+				}
+				keyName := agentSpeechKey(agent, settings, team)
+				if agent.VoiceProvider == elevenlabs.Provider {
+					return voiceOutputMsg{text: uiText("voice_key_saved"), err: keys.Set(keyName, key)}
+				}
+				message, err := verifyAndSaveVoiceKeyAs(ctx, agentFedVoiceEndpoint(agent, settings), keys, key, keyName)
+				return voiceOutputMsg{text: message, err: err}
+			})
+		}
+		if agent.VoiceProvider != elevenlabs.Provider {
+			switch {
+			case operation == "account" && (value == "default" || fedvoice.ValidIdentifier(value)):
+				agent.VoiceTTSAccount = value
+				if value == "default" {
+					agent.VoiceTTSAccount = ""
+				}
+				return m.saveAgentVoiceRoute(agent)
+			case operation == "cert" && value != "":
+				agent.VoiceTTSCertificate = ""
+				if value != "default" {
+					agent.VoiceTTSCertificate = config.ExpandPath(value)
+				}
+				return m.saveAgentVoiceRoute(agent)
+			}
+		}
+	case "guidance":
+		if value == "default" {
+			agent.VoiceTTSGuidance = nil
+			return m.saveAgentVoice(agent)
+		}
+		if enabled, ok := parseBoolFlag(value); ok {
+			agent.VoiceTTSGuidance = &enabled
+			return m.saveAgentVoice(agent)
+		}
+	case "stt":
+		switch strings.ToLower(value) {
+		case "off", "fedvoice", elevenlabs.Provider, "default":
+			provider := strings.ToLower(value)
+			if provider == "default" {
+				provider = ""
+			}
+			agent.VoiceSTTProvider = provider
+			cmd := m.saveAgentVoice(agent)
+			if m.orch.ActiveAgent().Name == agent.Name || m.mic.phase == "hotword" || m.mic.phase == "connecting" {
+				m.stopMic()
+				m.mic.paused = false
+				m.syncLayout()
+			}
+			return cmd
+		case "":
+			m.logAgentSTT(agent, settings)
+			m.syncLayout()
+			return nil
+		}
 	case "provider":
 		if value == "fedvoice" || value == elevenlabs.Provider {
+			if (agent.VoiceProvider == elevenlabs.Provider) != (value == elevenlabs.Provider) {
+				agent.VoiceTTSEndpoint, agent.VoiceTTSAccount, agent.VoiceTTSCertificate = "", "", ""
+			}
 			agent.VoiceProvider = value
-			return m.saveAgentVoice(agent)
+			return m.saveAgentVoiceRoute(agent)
 		}
 	case "model":
 		if agent.VoiceProvider == elevenlabs.Provider && len(value) <= 200 {
@@ -136,7 +237,7 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 			return m.saveAgentVoice(agent)
 		}
 	case "list":
-		return m.listVoiceOptions(settings, true)
+		return m.listVoiceOptionsWith(open, true)
 	case "preview":
 		if agent.VoiceProvider == elevenlabs.Provider {
 			if value == "default" {
@@ -170,7 +271,7 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 	case "accept":
 		if len(localDraft.audio) != 0 {
 			return m.scopedVoiceTask(func(ctx context.Context) tea.Msg {
-				client, err := openVoiceClient(ctx, settings, keys)
+				client, err := open(ctx)
 				if err == nil {
 					defer client.Close()
 					err = client.SaveVoice(ctx, localDraft.id, localDraft.audio, localDraft.sample)
@@ -210,7 +311,7 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 				}
 			} else {
 				var client *fedvoice.Client
-				client, err = openVoiceClient(ctx, settings, keys)
+				client, err = open(ctx)
 				if err == nil {
 					defer client.Close()
 					draft.sample = uiText("voice_sample")
@@ -221,6 +322,44 @@ func (m *Model) agentVoiceAction(agent config.AgentConfig, args []string) tea.Cm
 		})
 	}
 	return m.showToast(toastInfo, fmt.Sprintf(uiText("agent_voice_usage"), agent.Name))
+}
+
+func agentVoiceServer(provider, value string) (string, error) {
+	if value == "default" {
+		return "", nil
+	}
+	if value == "" {
+		return "", fmt.Errorf("%s", uiText("agent_tts_server"))
+	}
+	if provider == elevenlabs.Provider {
+		endpoint, err := elevenlabs.SpeechEndpoint(value)
+		if err != nil {
+			return "", fmt.Errorf("%s", uiText("agent_tts_https"))
+		}
+		return endpoint, nil
+	}
+	return fedvoice.UserServerAddress(value)
+}
+
+func (m *Model) saveAgentVoiceRoute(agent config.AgentConfig) tea.Cmd {
+	m.voiceDraftRequests++
+	if strings.EqualFold(m.voiceDraft.agent, agent.Name) {
+		m.voiceDraft = agentVoiceDraft{}
+	}
+	return m.saveAgentVoice(agent)
+}
+
+func (m *Model) logAgentSTT(agent config.AgentConfig, settings config.GlobalSettings) {
+	active := agentSTTSettings(agent, settings)
+	provider := active.VoiceSTTProvider
+	if !active.FedVoiceSTTEnabled {
+		provider = uiText("voice_dictation_off")
+	} else if provider == elevenlabs.Provider {
+		provider = "ElevenLabs"
+	} else {
+		provider = "FedVoice"
+	}
+	m.appendLog(uiText("voice"), fmt.Sprintf(uiText("agent_stt_current"), agent.Name, provider))
 }
 
 func (m *Model) saveAgentVoice(agent config.AgentConfig) tea.Cmd {

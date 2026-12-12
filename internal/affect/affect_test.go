@@ -28,6 +28,18 @@ import (
 	"github.com/rock-lab/fedlite/internal/config"
 )
 
+func TestSpeechStageDirectionsDoNotInterfereWithAffectUpdates(t *testing.T) {
+	filter := NewAffectStreamFilter()
+	visible := filter.Feed(`[laughs] That's a relief. <AFFECT_UPDATE relief="+0.18" target="User" /> [sighs]`)
+	tail, updates := filter.FinalizeSegment()
+	if got := visible + tail; got != "[laughs] That's a relief.  [sighs]" {
+		t.Fatalf("unexpected visible text: %q", got)
+	}
+	if len(updates) != 1 || updates[0].Deltas["relief"] != 0.18 {
+		t.Fatalf("unexpected affect updates: %+v", updates)
+	}
+}
+
 func TestStreamFilterPartialAndComplete(t *testing.T) {
 	f := NewAffectStreamFilter()
 	chunks := []string{

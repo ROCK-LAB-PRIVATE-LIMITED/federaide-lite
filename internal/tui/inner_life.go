@@ -90,6 +90,13 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 		m.ilEntityIdx = 0
 	}
 	selEntity := ents[m.ilEntityIdx]
+	userName := config.LoadGlobalSettings().UserName
+	relationLabel := func(entity string) string {
+		if entity == "User" && userName != "" {
+			return userName
+		}
+		return entity
+	}
 
 	box, innerW := fullWidthDialog(m.sty.DialogBox, w)
 	barW := 18
@@ -107,7 +114,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 	}
 
 	var lines []string
-	ctrlLine := fmt.Sprintf(uiText("affect_axis_summary"), ag.Name, selAxis.Label, selAxis.LayerGroup, selEntity)
+	ctrlLine := fmt.Sprintf(uiText("affect_axis_summary"), ag.Name, selAxis.Label, selAxis.LayerGroup, relationLabel(selEntity))
 	lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color(m.sty.Palette.Info)).Bold(true).Render(ctrlLine))
 
 	if !info.Enabled {
@@ -224,7 +231,7 @@ func (m *Model) renderInnerLifeOverlay(w, h int) string {
 				if rdata == nil {
 					rdata = affect.MakeFreshRelation(info.Schema, 0)
 				}
-				lines = append(lines, lipgloss.NewStyle().Bold(true).Render(uiText("toward")+ent+":"))
+				lines = append(lines, lipgloss.NewStyle().Bold(true).Render(uiText("toward")+relationLabel(ent)+":"))
 				for _, ax := range relAxes {
 					mVal := ax.Baseline
 					if v, ok := rdata.Mood[ax.ID]; ok {

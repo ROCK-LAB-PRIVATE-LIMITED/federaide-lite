@@ -31,6 +31,30 @@ func TestVoiceServerInputInfersHTTPOnlyForLAN(t *testing.T) {
 	}
 }
 
+func TestAgentSpeechCredentialsAreScopedToRoute(t *testing.T) {
+	settings := config.GlobalSettings{FedVoiceServer: "http://fedvoice:8080", FedVoiceAccount: "owner"}
+	agent := config.AgentConfig{Name: "Rita", VoiceProvider: "fedvoice", VoiceTTSEndpoint: "https://voice.example", VoiceTTSAccount: "rita"}
+	key := agentSpeechKey(agent, settings, "/team")
+	effective := agentFedVoiceEndpoint(agent, settings)
+	if effective.FedVoiceServer != agent.VoiceTTSEndpoint || effective.FedVoiceAccount != "rita" {
+		t.Fatalf("unexpected effective speech route: %s, %s", effective.FedVoiceServer, effective.FedVoiceAccount)
+	}
+	variants := []config.AgentConfig{agent, agent, agent, agent, agent}
+	variants[0].Name = "Gary"
+	variants[1].VoiceTTSEndpoint = "https://other.example"
+	variants[2].VoiceTTSAccount = "owner"
+	variants[3].VoiceProvider = "elevenlabs"
+	variants[4].VoiceTTSEndpoint = ""
+	for _, variant := range variants {
+		if agentSpeechKey(variant, settings, "/team") == key {
+			t.Fatal("different speech route reused Rita's key")
+		}
+	}
+	if agentSpeechKey(agent, settings, "/other-team") == key {
+		t.Fatal("another team reused Rita's key")
+	}
+}
+
 func TestVoiceKeySaveVerifiesGatewayAndKeepsPreviousKeyOnRejection(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	keys := config.NewKeystore(nil, false)
@@ -118,6 +142,29 @@ func TestAgentVoiceOverrideAndTriggerCleanup(t *testing.T) {
 	}
 	if text := trimVoiceTrigger(config.GlobalSettings{}, "Computer, check the build. Send it!"); text != "check the build." {
 		t.Fatalf("control phrases leaked into dictation: %q", text)
+	}
+}
+
+func TestAgentSTTProviderOverridesGlobalDefaults(t *testing.T) {
+	global := config.GlobalSettings{VoiceSTTProvider: "elevenlabs", FedVoiceSTTModel: "small", ElevenLabsSTTModel: "scribe_v2"}
+	for _, tc := range []struct {
+		override, provider, model string
+		enabled                   bool
+	}{
+		{"", "elevenlabs", "scribe_v2", false},
+		{"off", "elevenlabs", "scribe_v2", false},
+		{"fedvoice", "fedvoice", "small", true},
+		{"elevenlabs", "elevenlabs", "scribe_v2", true},
+	} {
+		settings := agentSTTSettings(config.AgentConfig{VoiceSTTProvider: tc.override}, global)
+		if settings.VoiceSTTProvider != tc.provider || settings.FedVoiceSTTEnabled != tc.enabled || microphoneModel(settings) != tc.model {
+			t.Errorf("override %q selected provider %q, enabled %t, model %q",
+				tc.override, settings.VoiceSTTProvider, settings.FedVoiceSTTEnabled, microphoneModel(settings))
+		}
+	}
+	global.FedVoiceSTTEnabled = true
+	if agentSTTSettings(config.AgentConfig{VoiceSTTProvider: "off"}, global).FedVoiceSTTEnabled {
+		t.Fatal("explicit Off did not override enabled dictation")
 	}
 }
 

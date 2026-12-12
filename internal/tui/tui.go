@@ -774,6 +774,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.voice.session != nil && !m.voice.session.IsCurrent() {
 		m.stopVoice()
 	}
+	if m.mic.scope != nil && m.mic.agent != "" && m.mic.agent != m.orch.ActiveAgent().Name {
+		m.stopMic()
+		m.mic.paused = false
+	}
 	if m.mic.scope != nil && !m.mic.scope.IsCurrent() {
 		m.stopMic()
 		m.micTest = false
@@ -829,6 +833,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	previousActivityRows := m.activityRows()
 	previousIDEView := m.iphoneIDEView()
 	_, cmd := m.updateInner(msg)
+	if m.mic.scope != nil && m.mic.agent != "" && m.mic.agent != m.orch.ActiveAgent().Name {
+		m.stopMic()
+		m.mic.paused = false
+		m.syncLayout()
+	}
 	if m.mic.scope != nil && (!m.mic.scope.IsCurrent() || m.mode != modeChat || m.overlay != overlayNone) {
 		m.stopMic()
 	}

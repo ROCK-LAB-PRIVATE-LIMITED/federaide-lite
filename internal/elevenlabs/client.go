@@ -13,13 +13,15 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/rock-lab/fedlite/internal/fedvoice"
 )
 
 const (
 	DefaultSpeechModel = "eleven_v4_turbo"
 	DefaultSTTModel    = "scribe_v2"
 	Provider           = "elevenlabs"
-	api                = "https://api.elevenlabs.io"
+	DefaultEndpoint    = "https://api.elevenlabs.io"
 	MP3Limit           = 12 << 20
 )
 
@@ -36,6 +38,7 @@ func (e HTTPError) Error() string { return fmt.Sprintf("ElevenLabs HTTP %d", int
 
 type Client struct {
 	key  string
+	base string
 	http *http.Client
 }
 
@@ -46,18 +49,37 @@ func KeyName(team string) string {
 func ValidVoiceID(id string) bool { return voiceID.MatchString(id) }
 
 func NewClient(key string) (*Client, error) {
+	return NewClientAt(key, DefaultEndpoint)
+}
+
+func SpeechEndpoint(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return DefaultEndpoint, nil
+	}
+	address, err := fedvoice.ServerAddress(value)
+	if err != nil || !strings.HasPrefix(address, "https://") {
+		return "", errors.New("an HTTPS ElevenLabs-compatible API origin is required")
+	}
+	return address, nil
+}
+
+func NewClientAt(key, endpoint string) (*Client, error) {
 	key = strings.TrimSpace(key)
 	if key == "" || len(key) > 2048 || strings.ContainsAny(key, "\r\n") {
 		return nil, ErrKey
 	}
-	return &Client{key: key, http: &http.Client{
+	endpoint, err := SpeechEndpoint(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{key: key, base: endpoint, http: &http.Client{
 		Timeout:       90 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
 
 func (c *Client) request(ctx context.Context, method, path, contentType string, body io.Reader, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, api+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return nil, err
 	}
