@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,15 +19,22 @@ import (
 )
 
 func TestUpdateInstallsOnlyVerifiedRelease(t *testing.T) {
-	const asset = "fedlite-iphone-v999.0.0"
+	const asset = "federaide-iphone-v999.0.0"
 	const payload = "release binary"
 	for _, downloaded := range []string{payload, payload[:4], strings.Repeat("!", len(payload))} {
 		t.Run(downloaded, func(t *testing.T) {
-			dest := filepath.Join(t.TempDir(), "fedlite")
+			suffix := ""
+			if runtime.GOOS == "windows" {
+				suffix = ".exe"
+			}
+			dest := filepath.Join(t.TempDir(), "fedlite"+suffix)
 			if err := os.WriteFile(dest, []byte("original"), 0755); err != nil {
 				t.Fatal(err)
 			}
 			client := &http.Client{Transport: embeddingTransport(func(req *http.Request) (*http.Response, error) {
+				if !strings.Contains(req.URL.Path, "/ROCK-LAB-PRIVATE-LIMITED/federaide/releases/") {
+					t.Fatal(req.URL)
+				}
 				var data string
 				switch filepath.Base(req.URL.Path) {
 				case "latest":
@@ -44,6 +52,13 @@ func TestUpdateInstallsOnlyVerifiedRelease(t *testing.T) {
 			tag, err := selfupdate.InstallLatest(t.Context(), client, dest, true, &progress)
 			want := "original"
 			if downloaded == payload {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := progress.Retire(); err != nil {
+					t.Fatal(err)
+				}
+				dest = filepath.Join(filepath.Dir(dest), "federaide"+suffix)
 				want = payload
 				if err != nil || tag != "v999.0.0" {
 					t.Fatalf("install: tag %q, error %v", tag, err)

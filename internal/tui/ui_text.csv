@@ -1,4 +1,9 @@
 "id","en","bn","hi"
+"migration_offer","Final Fedlite release. Run /update to switch to Federaide.","Fedlite-এর শেষ সংস্করণ। Federaide-এ যেতে /update চালান।","Fedlite का अंतिम संस्करण। Federaide पर जाने के लिए /update चलाएँ।"
+"migration_done","Federaide %s installed. Launch with federaide.","Federaide %s ইনস্টল হয়েছে। federaide চালান।","Federaide %s इंस्टॉल हुआ। federaide चलाएँ।"
+"migration_conflict","federaide already exists. Move it before retrying /update.","federaide আগে থেকেই আছে। এটি সরিয়ে /update চালান।","federaide पहले से मौजूद है। इसे हटाकर /update फिर चलाएँ।"
+"migration_unavailable","No Federaide v3 or later release available.","Federaide v3 বা পরবর্তী সংস্করণ পাওয়া যায়নি।","Federaide v3 या बाद का संस्करण उपलब्ध नहीं है।"
+"migration_cleanup","Could not retire fedlite (%v).","fedlite সরানো যায়নি (%v)।","fedlite को हटा नहीं सके (%v)।"
 "schedule_title","Scheduled jobs","নির্ধারিত কাজ","निर्धारित काम"
 "schedule_usage","Use /schedule to open the schedule editor.","সময়সূচি সম্পাদক খুলতে /schedule ব্যবহার করুন।","काम का संपादक खोलने के लिए /schedule इस्तेमाल करें।"
 "schedule_add","Add scheduled job","নির্ধারিত কাজ যোগ করুন","निर्धारित काम जोड़ें"
@@ -203,10 +208,7 @@ Usage: /settings ","
 "nomem"," [nomem]"," [স্মৃতিহীন]"," [स्मृतिरहित]"
 "as_text"," as text"," পাঠ্য হিসেবে"," पाठ के रूप में"
 "asks"," asks:"," জিজ্ঞাসা করছে:"," पूछ रहा है:"
-"is_installed_and_will_start"," is installed and will start on the next run."," ইনস্টল হয়েছে এবং পরের বার চালু হবে।"," इंस्टॉल हो गया है और अगली बार चलने पर शुरू होगा।"
-"is_up_to_date"," is up to date."," হালনাগাদ আছে।"," अद्यतित है।"
 "verified"," verified"," যাচাইকৃত"," सत्यापित"
-"will_start_on_the_next"," will start on the next run."," পরের বার চালু হবে।"," अगली बार चलने पर शुरू होगा।"
 "within_the_size_limit"," within the size limit"," আকারের সীমার মধ্যে"," आकार सीमा के भीतर"
 "wrap_ctrl_w_ctrl_l"," wrap [Ctrl+W]  Ctrl+L Line  Ctrl+F Find/Replace  Shift+Arrows Select  Ctrl+R Run  Ctrl+S Save"," মোড়ানো [Ctrl+W]  Ctrl+L লাইন  Ctrl+F খুঁজুন/বদলান  Shift+Arrows নির্বাচন  Ctrl+R চালান  Ctrl+S সংরক্ষণ"," रैप [Ctrl+W]  Ctrl+L पंक्ति  Ctrl+F खोजें/बदलें  Shift+Arrows चुनें  Ctrl+R चलाएँ  Ctrl+S सहेजें"
 "d_marks_enter_open_space","%d marks  ·  Enter Open  ·  Space Expand/Collapse","%d চিহ্নিত  ·  Enter খুলুন  ·  Space প্রসারিত/গুটান","%d चिह्नित  ·  Enter खोलें  ·  Space फैलाएँ/समेटें"
@@ -335,7 +337,7 @@ Usage: /settings ","
   /send_team <t> <msg>   Send encrypted dispatch to a peer team
   /rollback [N]          Roll back active team Git history by N commits
   /oauth [device|local]  Authenticate ChatGPT OAuth (device flow default on iPhone)
-	  /update                Download and install the latest release for the next run
+	  /update                Switch to Federaide (federaide)
 	  /quit                  Purge checkpoints and exit (Ctrl+Q)
 	  Ctrl+A                 Cancel the active chat prompt
 	  Esc                    Jump to the latest message in the chat viewport","কমান্ডসমূহ:
@@ -374,7 +376,7 @@ Usage: /settings ","
   /send_team <t> <msg>   সহকর্মী দলে এনক্রিপ্টেড বার্তা পাঠান
   /rollback [N]          সক্রিয় দলের Git ইতিহাস N কমিট পেছনে নিন
   /oauth [device|local]  ChatGPT OAuth যাচাই করুন (iPhone-এ ডিভাইস ফ্লো ডিফল্ট)
-	  /update                পরের বারের জন্য সর্বশেষ রিলিজ ডাউনলোড ও ইনস্টল করুন
+	  /update                Federaide-এ যান (federaide)
 	  /quit                  চেকপয়েন্ট মুছে প্রস্থান করুন (Ctrl+Q)
 	  Ctrl+A                 সক্রিয় চ্যাট প্রম্পট বাতিল করুন
 	  Esc                    চ্যাট ভিউপোর্টের সর্বশেষ বার্তায় যান","कमांड:
@@ -413,7 +415,7 @@ Usage: /settings ","
   /send_team <t> <msg>   सहकर्मी टीम को एन्क्रिप्टेड प्रेषण भेजें
   /rollback [N]          सक्रिय टीम का Git इतिहास N कमिट पीछे ले जाएँ
   /oauth [device|local]  ChatGPT OAuth प्रमाणित करें (iPhone पर डिवाइस फ़्लो डिफ़ॉल्ट)
-	  /update                अगली बार के लिए नवीनतम रिलीज़ डाउनलोड और इंस्टॉल करें
+	  /update                Federaide पर जाएँ (federaide)
 	  /quit                  चेकपॉइंट हटाएँ और बाहर निकलें (Ctrl+Q)
 	  Ctrl+A                 सक्रिय चैट प्रॉम्प्ट रद्द करें
 	  Esc                    चैट व्यूपोर्ट में नवीनतम संदेश पर जाएँ"
@@ -509,7 +511,6 @@ Usage: /settings ","
 "expressiveness_cur_s","Expressiveness (cur: %s)","প্রকাশভঙ্গি (বর্তমান: %s)","अभिव्यक्ति (वर्तमान: %s)"
 "expressiveness_s_sensitivity_2f_resilience","Expressiveness: %s  |  Sensitivity: %.2f  |  Resilience: %.2f","প্রকাশভঙ্গি: %s  |  সংবেদনশীলতা: %.2f  |  সহনশীলতা: %.2f","अभिव्यक्ति: %s  |  संवेदनशीलता: %.2f  |  लचीलापन: %.2f"
 "external_change","External change: ","বাহ্যিক পরিবর্তন: ","बाहरी परिवर्तन: "
-"fed_lite","FED-LITE ","FED-LITE ","FED-LITE "
 "failed_to_save_agent_227","Failed to save agent: ","এজেন্ট সংরক্ষণ ব্যর্থ: ","एजेंट सहेजना विफल: "
 "failed_to_save_settings","Failed to save settings","সেটিংস সংরক্ষণ ব্যর্থ","सेटिंग्स सहेजना विफल"
 "failed_to_update_agent","Failed to update agent: ","এজেন্ট হালনাগাদ ব্যর্থ: ","एजेंट अपडेट करना विफल: "
@@ -640,7 +641,7 @@ Usage: /settings ","
 "input_box_border_cur_s","Input box border (cur: %s)","ইনপুট বাক্সের বর্ডার (বর্তমান: %s)","इनपुट बॉक्स बॉर्डर (वर्तमान: %s)"
 "inspect_tune_4_timescale_emotions","Inspect & tune 4-timescale emotions, drives & sentiments","৪-সময়সীমার আবেগ, তাড়না ও অনুভূতি দেখুন ও সমন্বয় করুন","4-समयसीमा की भावनाएँ, प्रेरणाएँ और अनुभूतियाँ देखें और समायोजित करें"
 "inspect_active_agent_core_memory","Inspect active agent core memory & skills","সক্রিয় এজেন্টের মূল স্মৃতি ও দক্ষতা দেখুন","सक्रिय एजेंट की मुख्य स्मृति और कौशल देखें"
-"install_the_latest_release_for","Install the latest release for the next run","পরের বারের জন্য সর্বশেষ সংস্করণ ইনস্টল করুন","अगली बार के लिए नवीनतम रिलीज़ इंस्टॉल करें"
+"install_the_latest_release_for","Switch to Federaide (federaide)","Federaide-এ যান (federaide)","Federaide पर जाएँ (federaide)"
 "interactive_agent_switcher_editor","Interactive agent switcher & editor","এজেন্ট বদলান ও সম্পাদনা করুন","एजेंट बदलें और संपादित करें"
 "interactive_theme_picker_or_theme","Interactive theme picker or /theme <name>","ইন্টারেক্টিভ থিম নির্বাচক বা /theme <name>","इंटरैक्टिव थीम चयनकर्ता या /theme <name>"
 "intercom_contagion_gain","Intercom Contagion Gain","ইন্টারকম সংক্রমণ মাত্রা","इंटरकॉम संक्रामकता गुणांक"

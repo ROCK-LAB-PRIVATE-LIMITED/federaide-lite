@@ -374,6 +374,12 @@ func RunCLI(opts CLIOptions) {
 		os.Exit(1)
 	}
 	debuglog.SetPhase("shutdown")
+	if model.retireFedlite != nil && (model.uninstall == nil || !model.uninstall.confirmed) {
+		if err := model.retireFedlite(); err != nil {
+			fmt.Fprintf(os.Stderr, uiText("migration_cleanup")+"\n", err)
+		}
+		fmt.Println(fmt.Sprintf(uiText("migration_done"), model.pendingVersion))
+	}
 	if model.uninstall != nil && model.uninstall.confirmed {
 		hooks.Close()
 		_ = orch.Close()

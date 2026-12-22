@@ -36,7 +36,7 @@ func TestRegressionIncompleteUpdate(t *testing.T) {
 	asset, e := assetName(tag, false)
 	iphone := e != nil
 	if e != nil {
-		asset = "fedlite-iphone-" + tag
+		asset = "federaide-iphone-" + tag
 	}
 	for _, failure := range []string{"network", "release", "manifest", "bad manifest", "missing dest", "asset", "stream", "cancel", "replace"} {
 		t.Run(failure, func(t *testing.T) {
@@ -96,7 +96,7 @@ func TestRegressionIncompleteUpdate(t *testing.T) {
 			want := 3
 			if failure == "network" || failure == "release" {
 				want = 1
-			} else if failure == "manifest" || failure == "bad manifest" || failure == "missing dest" {
+			} else if failure == "manifest" || failure == "bad manifest" || failure == "missing dest" || failure == "replace" {
 				want = 2
 			}
 			if calls != want {

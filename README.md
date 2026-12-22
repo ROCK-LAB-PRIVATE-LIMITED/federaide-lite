@@ -1,5 +1,7 @@
 # FEDERaiDE-Lite (`fedlite`)
 
+**v1.1.62 is the final Fedlite release.** Run `/update` in your existing Fedlite, restart `fedlite`, then run `/update` again to install [Federaide](https://github.com/ROCK-LAB-PRIVATE-LIMITED/federaide). Exit normally and launch `federaide`. Your workspace and settings stay in place. If that command already exists, check which installation it belongs to before proceeding.
+
 > A lightweight, beautiful TUI swarm harness that runs (almost) everywhere—from Linux servers and macOS, to Windows workstations, Android (Termux), and iOS (iSH).
 
 ---

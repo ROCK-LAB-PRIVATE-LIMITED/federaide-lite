@@ -20,13 +20,14 @@ import (
 	"github.com/rock-lab/fedlite"
 )
 
-const repo = "ROCK-LAB-PRIVATE-LIMITED/federaide-lite"
+const repo = "ROCK-LAB-PRIVATE-LIMITED/federaide"
 
 var tagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 type Progress struct {
-	Bytes atomic.Int64
-	Total atomic.Int64
+	Bytes  atomic.Int64
+	Total  atomic.Int64
+	Retire func() error // Called after the TUI and its executable-based workers stop.
 }
 
 func (p *Progress) Write(b []byte) (int, error) {
@@ -37,14 +38,14 @@ func (p *Progress) Write(b []byte) (int, error) {
 func assetName(tag string, iphone bool) (string, error) {
 	switch {
 	case iphone:
-		return "fedlite-iphone-" + tag, nil
+		return "federaide-iphone-" + tag, nil
 	case (runtime.GOOS == "android" || runtime.GOOS == "linux") && (runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"),
 		runtime.GOOS == "darwin" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64"):
-		return "fedlite-" + runtime.GOOS + "-" + runtime.GOARCH + "-" + tag, nil
+		return "federaide-" + runtime.GOOS + "-" + runtime.GOARCH + "-" + tag, nil
 	case runtime.GOOS == "windows" && runtime.GOARCH == "amd64":
-		return "fedlite-" + tag + ".exe", nil
+		return "federaide-" + tag + ".exe", nil
 	case runtime.GOOS == "linux" && runtime.GOARCH == "amd64":
-		return "fedlite-" + tag, nil
+		return "federaide-" + tag, nil
 	}
 	return "", fmt.Errorf("no published binary for %s/%s", runtime.GOOS, runtime.GOARCH)
 }
@@ -120,7 +121,7 @@ func InstallLatest(ctx context.Context, client *http.Client, dest string, iphone
 	if !tagPattern.MatchString(release.Tag) || !tagPattern.MatchString(fedlite.Version()) {
 		return "", errors.New("invalid release version")
 	}
-	if !newer(release.Tag, fedlite.Version()) {
+	if newer("v3.0.0", release.Tag) {
 		return "", nil
 	}
 	name, err := assetName(release.Tag, iphone)
@@ -142,7 +143,7 @@ func InstallLatest(ctx context.Context, client *http.Client, dest string, iphone
 	if err != nil {
 		return "", err
 	}
-	dest, err = filepath.EvalSymlinks(dest)
+	dest, err = filepath.Abs(dest)
 	if err != nil {
 		return "", err
 	}
@@ -150,6 +151,14 @@ func InstallLatest(ctx context.Context, client *http.Client, dest string, iphone
 	if err != nil {
 		return "", err
 	}
+	if !info.Mode().IsRegular() {
+		return "", os.ErrInvalid
+	}
+	command := "federaide"
+	if runtime.GOOS == "windows" {
+		command += ".exe"
+	}
+	target := filepath.Join(filepath.Dir(dest), command)
 	stage, err := os.MkdirTemp(filepath.Dir(dest), ".fedlite-update-*")
 	if err != nil {
 		return "", err
@@ -181,14 +190,34 @@ func InstallLatest(ctx context.Context, client *http.Client, dest string, iphone
 	if err = f.Sync(); err != nil {
 		return "", err
 	}
+	installed, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
 	if err = f.Close(); err != nil {
 		return "", err
 	}
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
-	if err = replaceBinary(path, dest); err != nil {
+	// Publish atomically without replacing another installation or a dangling symlink.
+	if err = os.Link(path, target); err != nil {
 		return "", err
+	}
+	progress.Retire = func() error {
+		if filepath.Base(dest) != "fedlite"+filepath.Ext(command) {
+			return nil
+		}
+		for file, expected := range map[string]os.FileInfo{dest: info, target: installed} {
+			current, err := os.Stat(file)
+			if err != nil {
+				return err
+			}
+			if !os.SameFile(expected, current) {
+				return os.ErrInvalid
+			}
+		}
+		return retireBinary(dest)
 	}
 	return release.Tag, nil
 }

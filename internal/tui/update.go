@@ -2,11 +2,15 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rock-lab/fedlite"
+
 	"github.com/rock-lab/fedlite/internal/selfupdate"
 )
 
@@ -21,7 +25,7 @@ type updateResult struct {
 
 func (m *Model) startUpdate() tea.Cmd {
 	if m.pendingVersion != "" {
-		return m.showToast(toastInfo, uiText("fed_lite")+m.pendingVersion+uiText("will_start_on_the_next"))
+		return m.showToast(toastInfo, fmt.Sprintf(uiText("migration_done"), m.pendingVersion))
 	}
 	if m.appUpdate != nil {
 		return m.showToast(toastInfo, uiText("update_already_in_progress"))
@@ -30,6 +34,9 @@ func (m *Model) startUpdate() tea.Cmd {
 	m.appUpdate = job
 	iphone := IsIPhoneMode()
 	return func() tea.Msg {
+		if path, _ := exec.LookPath("federaide"); path != "" {
+			return updateResult{err: os.ErrExist}
+		}
 		dest, err := selfupdate.Executable()
 		if err != nil {
 			return updateResult{err: err}
@@ -42,15 +49,20 @@ func (m *Model) startUpdate() tea.Cmd {
 }
 
 func (m *Model) finishUpdate(result updateResult) tea.Cmd {
+	job := m.appUpdate
 	m.appUpdate = nil
+	if errors.Is(result.err, os.ErrExist) {
+		return m.showToast(toastError, uiText("migration_conflict"))
+	}
 	if result.err != nil {
 		return m.showToast(toastError, uiText("update_failed")+result.err.Error())
 	}
-	message := uiText("fed_lite") + fedlite.Version() + uiText("is_up_to_date")
-	if result.tag != "" {
-		m.pendingVersion = result.tag
-		message = uiText("fed_lite") + result.tag + uiText("is_installed_and_will_start")
+	if result.tag == "" {
+		return m.showToast(toastWarn, uiText("migration_unavailable"))
 	}
+	m.pendingVersion = result.tag
+	m.retireFedlite = job.progress.Retire
+	message := fmt.Sprintf(uiText("migration_done"), result.tag)
 	m.appendLog(uiText("update"), message)
 	return m.showToast(toastSuccess, message)
 }

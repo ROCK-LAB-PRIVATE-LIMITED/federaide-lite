@@ -23,7 +23,25 @@ func executableFinder() func() (string, error) {
 			return func() (string, error) { return launched, err }
 		}
 	}
-	return os.Executable
+	// Keep the launch directory when fedlite is a symlink on PATH.
+	launched, err := exec.LookPath(os.Args[0])
+	if err != nil || filepath.Base(launched) != "fedlite" {
+		return os.Executable
+	}
+	path, err := filepath.Abs(launched)
+	if err != nil {
+		return os.Executable
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return os.Executable
+	}
+	a, ea := os.Stat(path)
+	b, eb := os.Stat(exe)
+	if ea != nil || eb != nil || !os.SameFile(a, b) {
+		return os.Executable
+	}
+	return func() (string, error) { return path, nil }
 }
 
 func isAndroidLinker(path string) bool {

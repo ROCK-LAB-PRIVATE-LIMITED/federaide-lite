@@ -163,6 +163,7 @@ type Model struct {
 	brand              brandLine
 	appUpdate          *updateJob
 	pendingVersion     string
+	retireFedlite      func() error
 	orch               *orchestrator.Orchestrator
 	hooks              *Hooks
 	voice              voicePlayback
@@ -368,6 +369,7 @@ func NewModel(orch *orchestrator.Orchestrator, hooks *Hooks) Model {
 		m.passInput.Focus()
 	} else {
 		m.items = m.initialChatItems()
+		m.appendLog(uiText("update"), uiText("migration_offer"))
 		m.maybeStartOnboarding()
 	}
 	m.refreshPromptAndSuggestions()
@@ -2901,6 +2903,7 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 			m.items = m.initialChatItems()
 			m.flushedCount = 0
 			m.pendingClearBeforeFlush = true
+			m.appendLog(uiText("update"), uiText("migration_offer"))
 			oCmd := m.maybeStartOnboarding()
 			if m.pendingResumeOffset > 0 {
 				off := m.pendingResumeOffset
@@ -2919,6 +2922,7 @@ func (m *Model) handleSubmit(raw string) (tea.Cmd, bool) {
 		m.items = m.initialChatItems()
 		m.flushedCount = 0
 		m.pendingClearBeforeFlush = true
+		m.appendLog(uiText("update"), uiText("migration_offer"))
 		oCmd := m.maybeStartOnboarding()
 		if m.pendingResumeOffset > 0 {
 			off := m.pendingResumeOffset

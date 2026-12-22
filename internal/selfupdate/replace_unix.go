@@ -4,6 +4,6 @@ package selfupdate
 
 import "os"
 
-func replaceBinary(staged, dest string) error {
-	return os.Rename(staged, dest)
+func retireBinary(dest string) error {
+	return os.Remove(dest)
 }

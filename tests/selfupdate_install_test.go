@@ -16,17 +16,18 @@ import (
 )
 
 func TestInstallOnlyReplacesVerifiedTarget(t *testing.T) {
-	const tag = "v9999.0.0"
-	const name = "fedlite-iphone-" + tag
+	const tag = "v3.0.0"
+	const name = "federaide-iphone-" + tag
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("new")))
 	for _, tc := range []struct {
 		label, version, asset, body, manifest string
 		requests                              int
 		success, skip                         bool
 	}{
+		{"existing command", tag, name, "new", digest + "  " + name, 3, false, false},
 		{"verified", tag, name, "new", digest + "  " + name, 3, true, false},
-		{"older", "v0.0.0", name, "", "", 1, false, true},
-		{"invalid", "v9999.0.0-beta", name, "", "", 1, false, false},
+		{"older", "v2.2.3", name, "", "", 1, false, true},
+		{"invalid", "v3.0.0-beta", name, "", "", 1, false, false},
 		{"missing platform", tag, "other", "", "", 1, false, false},
 		{"wrong checksum entry", tag, name, "new", digest + "  " + name + ".bak", 2, false, false},
 		{"truncated", tag, name, "ne", digest + "  " + name, 3, false, false},
@@ -41,6 +42,14 @@ func TestInstallOnlyReplacesVerifiedTarget(t *testing.T) {
 			}
 			if err := os.Symlink(dest, link); err != nil {
 				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "federaide")
+			expectedFiles := 2
+			if tc.label == "existing command" {
+				if err := os.WriteFile(target, []byte("python"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				expectedFiles++
 			}
 			calls := 0
 			client := &http.Client{Transport: embeddingTransport(func(r *http.Request) (*http.Response, error) {
@@ -65,7 +74,11 @@ func TestInstallOnlyReplacesVerifiedTarget(t *testing.T) {
 			}
 			want, version := "old", ""
 			if tc.success {
-				want, version = "new", tag
+				expectedFiles++
+				version = tag
+				if b, e := os.ReadFile(filepath.Join(dir, "federaide")); e != nil || string(b) != "new" {
+					t.Fatal(string(b), e)
+				}
 				if progress.Bytes.Load() != 3 || progress.Total.Load() != 3 {
 					t.Error("incorrect download progress")
 				}
@@ -82,8 +95,24 @@ func TestInstallOnlyReplacesVerifiedTarget(t *testing.T) {
 			if target, err := os.Readlink(link); err != nil || target != dest {
 				t.Error("launcher symlink replaced")
 			}
-			if files, err := os.ReadDir(dir); err != nil || len(files) != 2 {
+			if tc.label == "existing command" {
+				if b, e := os.ReadFile(target); e != nil || string(b) != "python" || progress.Retire != nil {
+					t.Fatal("existing command changed", string(b), e)
+				}
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != expectedFiles {
 				t.Errorf("staging residue %v %v", files, err)
+			}
+			if tc.success {
+				if err := progress.Retire(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(link); !os.IsNotExist(err) {
+					t.Fatal("old launcher remains")
+				}
+				if b, err := os.ReadFile(dest); err != nil || string(b) != "old" {
+					t.Fatal("symlink target changed")
+				}
 			}
 		})
 	}
